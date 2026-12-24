@@ -1,8 +1,9 @@
-# Projects and `Fast.toml`
+# Projects and `Lama.toml`
 
-FastLang projects are directories with a `Fast.toml` manifest. The compiler
-looks for `Fast.toml` in the current directory and then in its parents. A
-lowercase `fast.toml` is also accepted.
+Lama projects use a `Lama.toml` manifest. The compiler looks for it in the
+current directory and then in its parents. `Fast.toml` and `fast.toml` remain
+legacy fallbacks and produce a deprecation warning; `Lama.toml` takes priority
+when both names exist.
 
 ## Minimal manifest
 
@@ -11,13 +12,14 @@ lowercase `fast.toml` is also accepted.
 name = "hello"
 version = "0.1.0"
 type = "bin"
-main = "src/main.fast"
+main = "src/main.lc"
 backend = "cpp"
 ```
 
 `type` may be `bin` for an executable package or `module`/`lib` for a library
-package. A binary defaults to `src/main.fast`; a module defaults to
-`src/lib.fast` when `main` is omitted.
+package. A binary defaults to `src/main.lc`; a module defaults to
+`src/lib.lc` when `main` is omitted. Legacy `.fast` and `.fs` entry files are
+accepted with a deprecation warning.
 
 ## Package fields
 
@@ -26,8 +28,8 @@ package. A binary defaults to `src/main.fast`; a module defaults to
 name = "my_app"
 version = "0.1.0"
 type = "bin"
-main = "src/main.fast"
-description = "An example FastLang application"
+main = "src/main.lc"
+description = "An example Lama application"
 authors = ["Author Name"]
 license = "MIT"
 backend = "cpp"
@@ -43,8 +45,8 @@ Project scripts are named commands stored in the manifest:
 
 ```toml
 [scripts]
-dev = "fast run"
-release = "fast build --clean"
+dev = "lama run"
+release = "lama build --clean"
 ```
 
 Scripts are project conveniences; they do not introduce new language syntax.
@@ -65,17 +67,20 @@ project-local native library search paths.
 
 ## Global compiler configuration
 
-The compiler keeps optional global settings in `.fast/config.toml`. The path
-can be overridden with `FAST_CONFIG_PATH`.
+The compiler keeps optional global settings in `.lama/config.toml`. The path
+can be overridden with `LAMA_CONFIG_PATH`; `LAMA_STD_PATH` overrides the
+standard-library location. If the Lama settings are absent, legacy
+`.fast/config.toml`, `FAST_CONFIG_PATH`, `FAST_STD_PATH`, and
+`/usr/share/fastlang/std` are still read with deprecation warnings.
 
 ```toml
 default_backend = "cpp"
 cxx_compiler = "g++"
 library_paths = ["C:/libs"]
-std_path = "C:/fastlang/std"
-packages_dir = "C:/fastlang/packages"
+std_path = "C:/lama/std"
+packages_dir = "C:/lama/packages"
 ```
 
 Global configuration is for toolchain and search-path defaults. Project
-settings in `Fast.toml` take precedence where both are provided.
+settings in `Lama.toml` take precedence where both are provided.
 

@@ -426,7 +426,7 @@ impl CodeGenerator {
                     format!("{}{}", operator, op_code)
                 }
             }
-            Expr::MacroCall { callee, args } => {
+            Expr::MacroCall { callee, args, .. } => {
                 let callee_code = self.visit_expression(callee);
                 let args_code = self.visit_call_arguments(args);
                 format!("{}({})", callee_code, args_code.join(", "))
@@ -843,59 +843,56 @@ impl CodeGenerator {
             }
             Expr::Instantiate { target, args } => {
                 let target_code = self.visit_expression(target);
-                if args.len() == 1 && let Expr::ObjectLiteral(ref stmts) = args[0] {
+                if args.len() == 1
+                    && let Expr::ObjectLiteral(ref stmts) = args[0]
+                {
                     if target_code.contains("::") {
-                            let parts: Vec<&str> = target_code.split("::").collect();
-                            if parts.len() == 2 && self.enum_types.contains(parts[0]) {
-                                let enum_name = parts[0];
-                                let variant_name = parts[1].trim_end_matches("()");
-                                let mut struct_code = format!(
-                                    "([&]() {{\n    typename {}::{}_Payload __payload;\n",
-                                    enum_name, variant_name
-                                );
-                                let old_indent = self.indent_level;
-                                self.indent_level += 1;
-                                let captured = self.capture_output(|r#gen| {
-                                    for s in stmts {
-                                        match s {
-                                            Stmt::Declaration(Decl::VarDecl {
-                                                name,
-                                                value,
-                                                assign_op,
-                                                ..
-                                            }) => {
-                                                let v = r#gen.visit_expression(value);
-                                                if !matches!(value, Expr::Default(None))
-                                                    && v != "{}"
-                                                {
-                                                    let op = if assign_op.is_empty() {
-                                                        "="
-                                                    } else {
-                                                        assign_op.as_str()
-                                                    };
-                                                    r#gen.emit(&format!(
-                                                        "__payload.{} {} {};",
-                                                        name, op, v
-                                                    ));
-                                                }
-                                            }
-                                            Stmt::ReassignStmt { target, value, op } => {
-                                                let t = r#gen.visit_expression(target);
-                                                let v = r#gen.visit_expression(value);
+                        let parts: Vec<&str> = target_code.split("::").collect();
+                        if parts.len() == 2 && self.enum_types.contains(parts[0]) {
+                            let enum_name = parts[0];
+                            let variant_name = parts[1].trim_end_matches("()");
+                            let mut struct_code = format!(
+                                "([&]() {{\n    typename {}::{}_Payload __payload;\n",
+                                enum_name, variant_name
+                            );
+                            let old_indent = self.indent_level;
+                            self.indent_level += 1;
+                            let captured = self.capture_output(|r#gen| {
+                                for s in stmts {
+                                    match s {
+                                        Stmt::Declaration(Decl::VarDecl {
+                                            name,
+                                            value,
+                                            assign_op,
+                                            ..
+                                        }) => {
+                                            let v = r#gen.visit_expression(value);
+                                            if !matches!(value, Expr::Default(None)) && v != "{}" {
+                                                let op = if assign_op.is_empty() {
+                                                    "="
+                                                } else {
+                                                    assign_op.as_str()
+                                                };
                                                 r#gen.emit(&format!(
                                                     "__payload.{} {} {};",
-                                                    t, op, v
+                                                    name, op, v
                                                 ));
                                             }
-                                            _ => {
-                                                r#gen.visit_statement(s);
-                                            }
+                                        }
+                                        Stmt::ReassignStmt { target, value, op } => {
+                                            let t = r#gen.visit_expression(target);
+                                            let v = r#gen.visit_expression(value);
+                                            r#gen.emit(&format!("__payload.{} {} {};", t, op, v));
+                                        }
+                                        _ => {
+                                            r#gen.visit_statement(s);
                                         }
                                     }
-                                });
-                                self.indent_level = old_indent;
-                                struct_code.push_str(&captured);
-                                struct_code.push_str(&format!(
+                                }
+                            });
+                            self.indent_level = old_indent;
+                            struct_code.push_str(&captured);
+                            struct_code.push_str(&format!(
                                     "{} {} __obj({}::__no_init_t{{}});\n{}__obj.tag = {}::Tag::{};\n{}new (&__obj.storage.v_{}) typename {}::{}_Payload(std::move(__payload));\n{}return __obj;\n{}}}())",
                                     "    ".repeat(self.indent_level + 1),
                                     enum_name,
@@ -910,98 +907,98 @@ impl CodeGenerator {
                                     "    ".repeat(self.indent_level + 1),
                                     "    ".repeat(self.indent_level)
                                 ));
-                                return struct_code;
-                            }
+                            return struct_code;
                         }
-                        let mut struct_code = format!("([&]() {{\n    {} __obj;\n", target_code);
-                        let old_indent = self.indent_level;
-                        self.indent_level += 1;
-                        let captured = self.capture_output(|r#gen| {
-                            for s in stmts {
-                                match s {
-                                    Stmt::Declaration(Decl::VarDecl {
-                                        name,
-                                        value,
-                                        assign_op,
-                                        ..
-                                    }) => {
-                                        let v = r#gen.visit_expression(value);
-                                        if !matches!(value, Expr::Default(None)) && v != "{}" {
-                                            let op = if assign_op.is_empty() {
-                                                "="
-                                            } else {
-                                                assign_op.as_str()
-                                            };
-                                            r#gen.emit(&format!("__obj.{} {} {};", name, op, v));
-                                        }
-                                    }
-                                    Stmt::ReassignStmt { target, value, op } => {
-                                        let t = r#gen.visit_expression(target);
-                                        let v = r#gen.visit_expression(value);
-                                        r#gen.emit(&format!("__obj.{} {} {};", t, op, v));
-                                    }
-                                    Stmt::ExpressionStmt(Expr::Spread { operand: src, .. })
-                                    | Stmt::CallStmt(Expr::Spread { operand: src, .. }) => {
-                                        // Positional struct spread: copy fields
-                                        // whose name and type match the target.
-                                        let src_code = r#gen.visit_expression(src);
-                                        let src_type = r#gen
-                                            .extract_cpp_type_from_expr(src)
-                                            .filter(|t| !t.is_empty())
-                                            .or_else(|| {
-                                                if matches!(&**src, Expr::This) {
-                                                    r#gen.current_type_name.clone()
-                                                } else {
-                                                    None
-                                                }
-                                            })
-                                            .unwrap_or_default();
-                                        let src_key = src_type
-                                            .rsplit("::")
-                                            .next()
-                                            .unwrap_or(&src_type)
-                                            .to_string();
-                                        let target_key = target_code
-                                            .rsplit("::")
-                                            .next()
-                                            .unwrap_or(&target_code)
-                                            .to_string();
-                                        let target_fields = r#gen
-                                            .struct_field_types
-                                            .get(&target_key)
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        let src_fields = r#gen
-                                            .struct_field_types
-                                            .get(&src_key)
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        for (fname, ftype) in &target_fields {
-                                            if src_fields.get(fname) == Some(ftype) {
-                                                let rhs = if matches!(&**src, Expr::This) {
-                                                    format!("this->{}", fname)
-                                                } else {
-                                                    format!("{}.{}", src_code, fname)
-                                                };
-                                                r#gen.emit(&format!("__obj.{} = {};", fname, rhs));
-                                            }
-                                        }
-                                    }
-                                    _ => {
-                                        r#gen.visit_statement(s);
+                    }
+                    let mut struct_code = format!("([&]() {{\n    {} __obj;\n", target_code);
+                    let old_indent = self.indent_level;
+                    self.indent_level += 1;
+                    let captured = self.capture_output(|r#gen| {
+                        for s in stmts {
+                            match s {
+                                Stmt::Declaration(Decl::VarDecl {
+                                    name,
+                                    value,
+                                    assign_op,
+                                    ..
+                                }) => {
+                                    let v = r#gen.visit_expression(value);
+                                    if !matches!(value, Expr::Default(None)) && v != "{}" {
+                                        let op = if assign_op.is_empty() {
+                                            "="
+                                        } else {
+                                            assign_op.as_str()
+                                        };
+                                        r#gen.emit(&format!("__obj.{} {} {};", name, op, v));
                                     }
                                 }
+                                Stmt::ReassignStmt { target, value, op } => {
+                                    let t = r#gen.visit_expression(target);
+                                    let v = r#gen.visit_expression(value);
+                                    r#gen.emit(&format!("__obj.{} {} {};", t, op, v));
+                                }
+                                Stmt::ExpressionStmt(Expr::Spread { operand: src, .. })
+                                | Stmt::CallStmt(Expr::Spread { operand: src, .. }) => {
+                                    // Positional struct spread: copy fields
+                                    // whose name and type match the target.
+                                    let src_code = r#gen.visit_expression(src);
+                                    let src_type = r#gen
+                                        .extract_cpp_type_from_expr(src)
+                                        .filter(|t| !t.is_empty())
+                                        .or_else(|| {
+                                            if matches!(&**src, Expr::This) {
+                                                r#gen.current_type_name.clone()
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .unwrap_or_default();
+                                    let src_key = src_type
+                                        .rsplit("::")
+                                        .next()
+                                        .unwrap_or(&src_type)
+                                        .to_string();
+                                    let target_key = target_code
+                                        .rsplit("::")
+                                        .next()
+                                        .unwrap_or(&target_code)
+                                        .to_string();
+                                    let target_fields = r#gen
+                                        .struct_field_types
+                                        .get(&target_key)
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    let src_fields = r#gen
+                                        .struct_field_types
+                                        .get(&src_key)
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    for (fname, ftype) in &target_fields {
+                                        if src_fields.get(fname) == Some(ftype) {
+                                            let rhs = if matches!(&**src, Expr::This) {
+                                                format!("this->{}", fname)
+                                            } else {
+                                                format!("{}.{}", src_code, fname)
+                                            };
+                                            r#gen.emit(&format!("__obj.{} = {};", fname, rhs));
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    r#gen.visit_statement(s);
+                                }
                             }
-                        });
-                        self.indent_level = old_indent;
-                        struct_code.push_str(&captured);
-                        struct_code.push_str(&format!(
-                            "{}return __obj;\n{}}}())",
-                            "    ".repeat(self.indent_level + 1),
-                            "    ".repeat(self.indent_level)
-                        ));
-                        return struct_code;
-                    }
+                        }
+                    });
+                    self.indent_level = old_indent;
+                    struct_code.push_str(&captured);
+                    struct_code.push_str(&format!(
+                        "{}return __obj;\n{}}}())",
+                        "    ".repeat(self.indent_level + 1),
+                        "    ".repeat(self.indent_level)
+                    ));
+                    return struct_code;
+                }
                 let mut args_code = Vec::new();
                 for arg in args {
                     args_code.push(self.visit_expression(arg));
@@ -1355,16 +1352,50 @@ impl CodeGenerator {
                 statements,
                 final_expr,
             } => {
+                if final_expr.is_none()
+                    && let [Stmt::ExpressionStmt(expr)] = statements.as_slice()
+                {
+                    return format!("({})", self.visit_expression(expr));
+                }
+
                 let old_out = take(&mut self.output);
                 let old_indent = self.indent_level;
                 self.indent_level += 1;
 
-                for s in statements {
-                    self.visit_statement(s);
+                let trailing_expr = statements.last().and_then(|stmt| match stmt {
+                    Stmt::ExpressionStmt(expr) => Some(expr),
+                    _ => None,
+                });
+                let trailing_expr_returns_value = trailing_expr.is_some_and(|expr| {
+                    self.extract_cpp_type_from_expr(expr).is_some_and(|ty| {
+                        let ty = ty.trim();
+                        !ty.is_empty() && ty != "void" && !ty.ends_with('&')
+                    })
+                });
+
+                for (index, stmt) in statements.iter().enumerate() {
+                    if final_expr.is_none()
+                        && index + 1 == statements.len()
+                        && trailing_expr_returns_value
+                        && let Stmt::ExpressionStmt(expr) = stmt
+                    {
+                        let code = self.visit_expression(expr);
+                        self.emit(&format!("return {};", code));
+                    } else {
+                        self.visit_statement(stmt);
+                    }
                 }
                 if let Some(f) = final_expr {
                     let fc = self.visit_expression(f);
-                    self.emit(&format!("return {};", fc));
+                    if matches!(**f, Expr::LiteralVoid)
+                        || self
+                            .extract_cpp_type_from_expr(f)
+                            .is_some_and(|ty| ty.trim() == "void")
+                    {
+                        self.emit(&format!("{};", fc));
+                    } else {
+                        self.emit(&format!("return {};", fc));
+                    }
                 }
 
                 let body_code = take(&mut self.output);
@@ -1491,7 +1522,7 @@ impl CodeGenerator {
         }
     }
 
-    /// `__fl_*` concrete type names whose FastLang source name matches
+    /// `__fl_*` concrete type names whose Lama source name matches
     /// `source` (compared on the last `::` segment, generic args stripped).
     fn mono_types_for_source(&self, source: &str) -> Vec<String> {
         let leaf = source

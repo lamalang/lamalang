@@ -59,7 +59,7 @@ pub struct PathsConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FastManifest {
+pub struct LamaManifest {
     pub package: PackageConfig,
     #[serde(default)]
     pub scripts: Option<HashMap<String, String>>,
@@ -69,16 +69,16 @@ pub struct FastManifest {
     pub paths: Option<PathsConfig>,
 }
 
-impl FastManifest {
-    pub const MANIFEST_FILENAME: &'static str = "Fast.toml";
+impl LamaManifest {
+    pub const MANIFEST_FILENAME: &'static str = "Lama.toml";
 
     pub fn new(name: String, project_type: ProjectType) -> Self {
         let main_file = match project_type {
-            ProjectType::Bin => "src/main.fast",
-            ProjectType::Module => "src/lib.fast",
+            ProjectType::Bin => "src/main.lc",
+            ProjectType::Module => "src/lib.lc",
         };
 
-        FastManifest {
+        LamaManifest {
             package: PackageConfig {
                 name,
                 version: "0.1.0".to_string(),
@@ -135,10 +135,16 @@ impl FastManifest {
                 }
             }
 
-            // Also check lowercase fast.toml for convenience
-            let lowercase_path = curr.join("fast.toml");
-            if lowercase_path.is_file() {
-                if let Ok(manifest) = Self::load_from_file(&lowercase_path) {
+            for legacy_name in ["Fast.toml", "fast.toml"] {
+                let legacy_path = curr.join(legacy_name);
+                if legacy_path.is_file()
+                    && let Ok(manifest) = Self::load_from_file(&legacy_path)
+                {
+                    eprintln!(
+                        "Warning: '{}' is deprecated; rename it to '{}'",
+                        legacy_path.display(),
+                        Self::MANIFEST_FILENAME
+                    );
                     return Some((manifest, curr));
                 }
             }
@@ -164,8 +170,54 @@ impl FastManifest {
             return project_root.join(m);
         }
         match self.package.project_type {
-            ProjectType::Bin => project_root.join("src").join("main.fast"),
-            ProjectType::Module => project_root.join("src").join("lib.fast"),
+            ProjectType::Bin => {
+                let primary = project_root.join("src").join("main.lc");
+                if primary.exists() {
+                    primary
+                } else {
+                    let legacy = project_root.join("src").join("main.fast");
+                    if legacy.exists() {
+                        eprintln!(
+                            "Warning: source extension '.fast' is deprecated for '{}'; rename it to '.lc'",
+                            legacy.display()
+                        );
+                        legacy
+                    } else if project_root.join("src").join("main.fs").exists() {
+                        let legacy = project_root.join("src").join("main.fs");
+                        eprintln!(
+                            "Warning: source extension '.fs' is deprecated for '{}'; rename it to '.lc'",
+                            legacy.display()
+                        );
+                        legacy
+                    } else {
+                        primary
+                    }
+                }
+            }
+            ProjectType::Module => {
+                let primary = project_root.join("src").join("lib.lc");
+                if primary.exists() {
+                    primary
+                } else {
+                    let legacy = project_root.join("src").join("lib.fast");
+                    if legacy.exists() {
+                        eprintln!(
+                            "Warning: source extension '.fast' is deprecated for '{}'; rename it to '.lc'",
+                            legacy.display()
+                        );
+                        legacy
+                    } else if project_root.join("src").join("lib.fs").exists() {
+                        let legacy = project_root.join("src").join("lib.fs");
+                        eprintln!(
+                            "Warning: source extension '.fs' is deprecated for '{}'; rename it to '.lc'",
+                            legacy.display()
+                        );
+                        legacy
+                    } else {
+                        primary
+                    }
+                }
+            }
         }
     }
 }

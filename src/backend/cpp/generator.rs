@@ -198,7 +198,7 @@ fn scan_expr_value_types(expr: &Expr, out: &mut Vec<BaseType>) {
                 scan_expr_value_types(a, out);
             }
         }
-        Expr::MacroCall { callee, args } => {
+        Expr::MacroCall { callee, args, .. } => {
             scan_expr_value_types(callee, out);
             for a in args {
                 scan_expr_value_types(a, out);
@@ -615,7 +615,7 @@ pub struct CodeGenerator {
     /// C++ spelling of the type expected by the expression currently being
     /// emitted (e.g. a `__fl_*` monomorphized enum). Used to resolve bare
     /// enum variant constructors (`Some(42)`, `None`) that have no type
-    /// qualifier in FastLang source.
+    /// qualifier in Lama source.
     pub(crate) expected_type_name: Option<String>,
     /// Names of type declarations already emitted by the dependency-ordered
     /// monomorphized-type pass; later emission sections skip them.
@@ -1270,6 +1270,9 @@ impl CodeGenerator {
                     if let Some(last) = module_path.last() {
                         self.namespaces.insert(last.clone());
                     }
+                    if let Some(first) = module_path.first() {
+                        self.namespaces.insert(first.replace('-', "_"));
+                    }
                     self.namespaces.insert(module_path.join("_"));
                     self.namespaces.insert(module_path.join("::"));
                     if let Some(alias) = alias {
@@ -1914,64 +1917,63 @@ impl CodeGenerator {
                 && !body.is_empty()
                 && detect_execution_mode(body) != ExecutionMode::FullyCompilable
             {
-                    let has_variadic_param = params.iter().any(|p| p.is_variadic);
-                    let has_variadic_generic = generics
-                        .iter()
-                        .any(|generic| generic.as_str().starts_with("..."));
-                    let mut gen_names: Vec<String> = generics
-                        .iter()
-                        .map(|g| {
-                            let s = g.as_str();
-                            if s.starts_with("...") {
-                                format!("typename... {}", s.trim_start_matches('.'))
-                            } else {
-                                format!("typename {}", s)
-                            }
-                        })
-                        .collect();
-                    if has_variadic_param && !has_variadic_generic {
-                        gen_names.push("typename... __Args".to_string());
-                    }
-                    if !gen_names.is_empty() {
-                        self.emit(&format!("template <{}>", gen_names.join(", ")));
-                    }
-                    let ret_type_str = type_to_cpp(return_type);
-                    let mut param_strs = Vec::new();
-                    for p in params {
-                        let cpp_t = type_to_cpp(&p.type_node);
-                        if p.is_variadic {
-                            if has_variadic_generic {
-                                let base_pack =
-                                    if cpp_t.is_empty() || cpp_t == "any" || cpp_t == "auto" {
-                                        "__Args".to_string()
-                                    } else {
-                                        cpp_t.trim_start_matches('.').trim().to_string()
-                                    };
-                                param_strs.push(format!("{}... {}", base_pack, p.name));
-                            } else {
-                                param_strs.push(format!("__Args... __fast_pack_{}", p.name));
-                            }
-                        } else if let Some(ref def_val) = p.default_value {
-                            let def_code = self.visit_expression(def_val);
-                            param_strs.push(format!("{} {} = {}", cpp_t, p.name, def_code));
+                let has_variadic_param = params.iter().any(|p| p.is_variadic);
+                let has_variadic_generic = generics
+                    .iter()
+                    .any(|generic| generic.as_str().starts_with("..."));
+                let mut gen_names: Vec<String> = generics
+                    .iter()
+                    .map(|g| {
+                        let s = g.as_str();
+                        if s.starts_with("...") {
+                            format!("typename... {}", s.trim_start_matches('.'))
                         } else {
-                            param_strs.push(format!("{} {}", cpp_t, p.name));
+                            format!("typename {}", s)
                         }
+                    })
+                    .collect();
+                if has_variadic_param && !has_variadic_generic {
+                    gen_names.push("typename... __Args".to_string());
+                }
+                if !gen_names.is_empty() {
+                    self.emit(&format!("template <{}>", gen_names.join(", ")));
+                }
+                let ret_type_str = type_to_cpp(return_type);
+                let mut param_strs = Vec::new();
+                for p in params {
+                    let cpp_t = type_to_cpp(&p.type_node);
+                    if p.is_variadic {
+                        if has_variadic_generic {
+                            let base_pack = if cpp_t.is_empty() || cpp_t == "any" || cpp_t == "auto"
+                            {
+                                "__Args".to_string()
+                            } else {
+                                cpp_t.trim_start_matches('.').trim().to_string()
+                            };
+                            param_strs.push(format!("{}... {}", base_pack, p.name));
+                        } else {
+                            param_strs.push(format!("__Args... __fast_pack_{}", p.name));
+                        }
+                    } else if let Some(ref def_val) = p.default_value {
+                        let def_code = self.visit_expression(def_val);
+                        param_strs.push(format!("{} {} = {}", cpp_t, p.name, def_code));
+                    } else {
+                        param_strs.push(format!("{} {}", cpp_t, p.name));
                     }
-                    let safe_name = cpp_safe_name(name);
-                    self.emit(&format!(
-                        "inline {} {}({});",
-                        ret_type_str,
-                        safe_name,
-                        param_strs.join(", ")
-                    ));
-                    self.forward_declared_fns.insert(name.clone());
-                    let pts: Vec<String> =
-                        params.iter().map(|p| type_to_cpp(&p.type_node)).collect();
-                    self.fn_param_types
-                        .entry(name.clone())
-                        .or_default()
-                        .push(pts);
+                }
+                let safe_name = cpp_safe_name(name);
+                self.emit(&format!(
+                    "inline {} {}({});",
+                    ret_type_str,
+                    safe_name,
+                    param_strs.join(", ")
+                ));
+                self.forward_declared_fns.insert(name.clone());
+                let pts: Vec<String> = params.iter().map(|p| type_to_cpp(&p.type_node)).collect();
+                self.fn_param_types
+                    .entry(name.clone())
+                    .or_default()
+                    .push(pts);
             }
         }
 
@@ -2008,6 +2010,10 @@ impl CodeGenerator {
                         } else {
                             let cpp_namespace = if first == "std" {
                                 "fast_std".to_string()
+                            } else if module_path.len() > 1 {
+                                // Module headers use their first path segment as the
+                                // C++ namespace, so nested imports must match it.
+                                first.replace('-', "_")
                             } else {
                                 let joined = module_path.join("_");
                                 if self.is_known_namespace(&joined) {
@@ -2202,14 +2208,12 @@ impl CodeGenerator {
                 self.indent_level -= 1;
                 self.emit("} catch (const std::exception& __e) {");
                 self.indent_level += 1;
-                self.emit("std::fprintf(stderr, \"\\n[FastLang Runtime Panic] Fatal Exception: %s\\n\", __e.what());");
+                self.emit("std::fprintf(stderr, \"\\n[Lama Runtime Panic] Fatal Exception: %s\\n\", __e.what());");
                 self.emit("return 1;");
                 self.indent_level -= 1;
                 self.emit("} catch (...) {");
                 self.indent_level += 1;
-                self.emit(
-                    "std::fprintf(stderr, \"\\n[FastLang Runtime Panic] Uncaught Error\\n\");",
-                );
+                self.emit("std::fprintf(stderr, \"\\n[Lama Runtime Panic] Uncaught Error\\n\");");
                 self.emit("return 1;");
                 self.indent_level -= 1;
                 self.emit("}");
@@ -2224,6 +2228,261 @@ impl CodeGenerator {
                 &generated,
             ));
         generated
+    }
+
+    /// Emits the `share` copy-constructor/assignment hook and the `ptr`-field
+    /// smart-pointer members (`T(p)` constructors, `operator*`/`->`, call,
+    /// nullptr comparisons) shared by `blueprint` and opt-in `struct`
+    /// declarations. `fields` is the type's field list (`BlueprintField`
+    /// view); structs synthesize it from their `VarDecl`/`ArrayDecl` members.
+    pub(crate) fn emit_share_ptr_members(
+        &mut self,
+        name: &str,
+        fields: &[crate::frontend::parser::ast::BlueprintField],
+        generics: &[BaseType],
+        share_directive: &Option<BlueprintShareDirective>,
+        handles: &[Decl],
+    ) {
+        let pointer_field = fields.iter().find(|field| {
+            matches!(
+                field.type_node,
+                BaseType::RawPointer(_) | BaseType::Address(_)
+            )
+        }).map(|field| field.name.clone());
+        let immutable_deref = handles.iter().any(|decl| {
+            matches!(decl, Decl::FnDecl { name, return_type: BaseType::Address(_), .. }
+                if name == "deref")
+        });
+        if let Some(sd) = share_directive
+            && let Some(pointer_field) = pointer_field.as_deref()
+        {
+            let target_f = &sd.target_field;
+            let cond_str = if let Some(ref c) = sd.condition {
+                let mut cond_code = self.visit_expression(c);
+                cond_code = cond_code.replace("this.", "this->");
+                format!("if ({}) ", cond_code)
+            } else {
+                String::new()
+            };
+            // A `then` block may write back to the source (e.g. `unique<T>`
+            // copy-steal nulls `other.ptr`), so `other` must be a mutable
+            // reference — `const&` would not compile.
+            let other_ref = if sd.then_block.as_ref().is_some_and(|b| !b.is_empty()) {
+                format!("{name}& other")
+            } else {
+                format!("const {name}& other")
+            };
+
+            self.emit(&format!("{name}() = default;"));
+            self.emit(&format!(
+                "{name}({other_ref}) : {pointer_field}(other.{pointer_field}), {target_f}(other.{target_f}) {{"
+            ));
+            self.indent_level += 1;
+            for f in fields {
+                if f.name != pointer_field && f.name != *target_f {
+                    self.emit(&format!("this->{} = other.{};", f.name, f.name));
+                }
+            }
+            if !cond_str.is_empty() {
+                self.emit(&format!("{cond_str}{{"));
+                self.indent_level += 1;
+            }
+            self.emit(&format!(
+                "if (this->{target_f}) {{ this->{target_f}->share(); }}"
+            ));
+            if let Some(ref stmts) = sd.then_block {
+                for stmt in stmts {
+                    self.visit_statement(stmt);
+                }
+            }
+            if !cond_str.is_empty() {
+                self.indent_level -= 1;
+                self.emit("}");
+            }
+            self.indent_level -= 1;
+            self.emit("}");
+
+            self.emit(&format!("{name}& operator=({other_ref}) {{"));
+            self.indent_level += 1;
+            self.emit("if (this != &other) {");
+            self.indent_level += 1;
+            self.emit(&format!("this->{pointer_field} = other.{pointer_field};"));
+            self.emit(&format!("this->{target_f} = other.{target_f};"));
+            for f in fields {
+                if f.name != pointer_field && f.name != *target_f {
+                    self.emit(&format!("this->{} = other.{};", f.name, f.name));
+                }
+            }
+            if !cond_str.is_empty() {
+                self.emit(&format!("{cond_str}{{"));
+                self.indent_level += 1;
+            }
+            self.emit(&format!(
+                "if (this->{target_f}) {{ this->{target_f}->share(); }}"
+            ));
+            if let Some(ref stmts) = sd.then_block {
+                for stmt in stmts {
+                    self.visit_statement(stmt);
+                }
+            }
+            if !cond_str.is_empty() {
+                self.indent_level -= 1;
+                self.emit("}");
+            }
+            self.indent_level -= 1;
+            self.emit("}");
+            self.emit("return *this;");
+            self.indent_level -= 1;
+            self.emit("}");
+        }
+
+        let ptr_field = pointer_field
+            .as_deref()
+            .and_then(|name| fields.iter().find(|field| field.name == name));
+        if let Some(pf) = ptr_field {
+            let pointer_field = pf.name.as_str();
+            let inner_t = match &pf.type_node {
+                BaseType::RawPointer(inner) | BaseType::Address(inner) => type_to_cpp(inner),
+                _ => {
+                    if !generics.is_empty() {
+                        generics[0].as_str().trim_start_matches('.').to_string()
+                    } else {
+                        "void".to_string()
+                    }
+                }
+            };
+            let inner_t = inner_t.trim_start_matches('.').to_string();
+            if inner_t != "void" {
+                if let Some(sd) = share_directive {
+                    let target_f = &sd.target_field;
+                    self.emit(&format!("using _ShareTargetT_{target_f} = std::remove_pointer_t<decltype({target_f})>;"));
+                    self.emit(&format!("{name}({inner_t}* p) : {pointer_field}(p), {target_f}(p ? new _ShareTargetT_{target_f}{{1}} : nullptr) {{}}"));
+                    self.emit(&format!("{name}(const {inner_t}* p) : {pointer_field}(const_cast<{inner_t}*>(p)), {target_f}(p ? new _ShareTargetT_{target_f}{{1}} : nullptr) {{}}"));
+                    self.emit(&format!("{name}({inner_t}& r) : {pointer_field}(&r), {target_f}(new _ShareTargetT_{target_f}{{1}}) {{}}"));
+                    self.emit(&format!("{name}(const {inner_t}& r) : {pointer_field}(const_cast<{inner_t}*>(&r)), {target_f}(new _ShareTargetT_{target_f}{{1}}) {{}}"));
+                    self.emit(&format!(
+                        "{name}& operator=({inner_t}* p) {{ *this = {name}(p); return *this; }}"
+                    ));
+                    self.emit(&format!("{name}& operator=(const {inner_t}* p) {{ *this = {name}(p); return *this; }}"));
+                    self.emit(&format!(
+                        "{name}& operator=({inner_t}& r) {{ *this = {name}(&r); return *this; }}"
+                    ));
+                    self.emit(&format!("{name}& operator=(const {inner_t}& r) {{ *this = {name}(r); return *this; }}"));
+                    self.emit(&format!("template <typename _Fn, typename = std::enable_if_t<std::is_function_v<_Fn>>> {name}(_Fn* p) : {pointer_field}(new {inner_t}(p)), {target_f}(new _ShareTargetT_{target_f}{{1}}) {{}}"));
+                    self.emit(&format!("template <typename _Fn, typename = std::enable_if_t<std::is_function_v<_Fn>>> {name}& operator=(_Fn* p) {{ *this = {name}(p); return *this; }}"));
+                } else {
+                    self.emit(&format!("{name}() : {pointer_field}(nullptr) {{}}"));
+                    self.emit(&format!("{name}({inner_t}* p) : {pointer_field}(p) {{}}"));
+                    self.emit(&format!(
+                        "{name}(const {inner_t}* p) : {pointer_field}(const_cast<{inner_t}*>(p)) {{}}"
+                    ));
+                    self.emit(&format!("{name}({inner_t}& r) : {pointer_field}(&r) {{}}"));
+                    self.emit(&format!(
+                        "{name}(const {inner_t}& r) : {pointer_field}(const_cast<{inner_t}*>(&r)) {{}}"
+                    ));
+                    self.emit(&format!(
+                        "{name}& operator=({inner_t}* p) {{ {pointer_field} = p; return *this; }}"
+                    ));
+                    self.emit(&format!(
+                        "{name}& operator=({inner_t}& r) {{ {pointer_field} = &r; return *this; }}"
+                    ));
+                    self.emit(&format!("template <typename _Fn, typename = std::enable_if_t<std::is_function_v<_Fn>>> {name}(_Fn* p) : {pointer_field}(new {inner_t}(p)) {{}}"));
+                    self.emit(&format!("template <typename _Fn, typename = std::enable_if_t<std::is_function_v<_Fn>>> {name}& operator=(_Fn* p) {{ *this = {name}(p); return *this; }}"));
+                }
+                // A dereference handle returning an address marks this
+                // pointer-field view as immutable; otherwise it is mutable.
+                if !immutable_deref {
+                    self.emit(&format!("{inner_t}& operator*() const {{ return *{pointer_field}; }}"));
+                }
+                if immutable_deref {
+                    self.emit(&format!(
+                        "const {inner_t}* operator->() const {{ return {pointer_field}; }}"
+                    ));
+                } else {
+                    self.emit(&format!("{inner_t}* operator->() const {{ return {pointer_field}; }}"));
+                }
+                self.emit(&format!("template <typename... __Args> auto operator()(__Args&&... args) -> decltype((*{pointer_field})(std::forward<__Args>(args)...)) {{ return (*{pointer_field})(std::forward<__Args>(args)...); }}"));
+                if immutable_deref {
+                    self.emit(&format!(
+                        "operator const {inner_t}*() const {{ return {pointer_field}; }}"
+                    ));
+                    self.emit(&format!(
+                        "operator const {inner_t}&() const {{ return *{pointer_field}; }}"
+                    ));
+                } else {
+                    self.emit(&format!("operator {inner_t}*() const {{ return {pointer_field}; }}"));
+                    self.emit(&format!("operator {inner_t}&() {{ return *{pointer_field}; }}"));
+                    self.emit(&format!(
+                        "operator const {inner_t}&() const {{ return *{pointer_field}; }}"
+                    ));
+                }
+                self.emit(&format!("explicit operator bool() const {{ return {pointer_field} != nullptr; }}"));
+                self.emit(&format!("bool operator==(std::nullptr_t) const {{ return {pointer_field} == nullptr; }}"));
+                self.emit(&format!("bool operator!=(std::nullptr_t) const {{ return {pointer_field} != nullptr; }}"));
+            }
+        }
+    }
+
+    pub(crate) fn emit_drop_move_ops(
+        &mut self,
+        name: &str,
+        fields: &[crate::frontend::parser::ast::BlueprintField],
+    ) {
+        let fields = fields
+            .iter()
+            .filter(|field| !field.is_static)
+            .collect::<Vec<_>>();
+        let initializers = fields
+            .iter()
+            .map(|field| format!("{}(std::move(_other.{}))", field.name, field.name))
+            .collect::<Vec<_>>();
+        let moved_pointer_fields = fields
+            .iter()
+            .filter(|field| {
+                matches!(
+                    &field.type_node,
+                    crate::frontend::parser::ast::BaseType::RawPointer(_)
+                )
+            })
+            .map(|field| field.name.as_str())
+            .collect::<Vec<_>>();
+        let initializer_list = if initializers.is_empty() {
+            String::new()
+        } else {
+            format!(" : {}", initializers.join(", "))
+        };
+        self.emit(&format!(
+            "{}({}&& _other) noexcept{} {{",
+            name, name, initializer_list
+        ));
+        self.indent_level += 1;
+        self.emit("_other._fastlang_dropped = true;");
+        for field in &moved_pointer_fields {
+            self.emit(&format!("_other.{} = nullptr;", field));
+        }
+        self.indent_level -= 1;
+        self.emit("}");
+        self.emit(&format!(
+            "{}& operator=({}&& _other) noexcept {{",
+            name, name
+        ));
+        self.indent_level += 1;
+        self.emit("if (this != &_other) {");
+        self.indent_level += 1;
+        self.emit("this->_fastlang_call_drop();");
+        for field in &fields {
+            self.emit(&format!("this->{0} = std::move(_other.{0});", field.name));
+        }
+        for field in &moved_pointer_fields {
+            self.emit(&format!("_other.{} = nullptr;", field));
+        }
+        self.emit("_other._fastlang_dropped = true;");
+        self.emit("this->_fastlang_dropped = false;");
+        self.indent_level -= 1;
+        self.emit("}");
+        self.emit("return *this;");
+        self.indent_level -= 1;
+        self.emit("}");
     }
 
     fn emit_blueprint_decl(
@@ -2298,142 +2557,11 @@ impl CodeGenerator {
                     }
                 }
 
-                if let Some(sd) = share_directive {
-                    let target_f = &sd.target_field;
-                    let cond_str = if let Some(ref c) = sd.condition {
-                        let mut cond_code = self.visit_expression(c);
-                        cond_code = cond_code.replace("this.", "this->");
-                        format!("if ({}) ", cond_code)
-                    } else {
-                        String::new()
-                    };
-
-                    self.emit(&format!("{name}() = default;"));
-                    self.emit(&format!("{name}(const {name}& other) : ptr(other.ptr), {target_f}(other.{target_f}) {{"));
-                    self.indent_level += 1;
-                    for f in fields {
-                        if f.name != "ptr" && f.name != *target_f {
-                            self.emit(&format!("this->{} = other.{};", f.name, f.name));
-                        }
-                    }
-                    if !cond_str.is_empty() {
-                        self.emit(&format!("{cond_str}{{"));
-                        self.indent_level += 1;
-                    }
-                    self.emit(&format!(
-                        "if (this->{target_f}) {{ this->{target_f}->share(); }}"
-                    ));
-                    if let Some(ref stmts) = sd.then_block {
-                        for stmt in stmts {
-                            self.visit_statement(stmt);
-                        }
-                    }
-                    if !cond_str.is_empty() {
-                        self.indent_level -= 1;
-                        self.emit("}");
-                    }
-                    self.indent_level -= 1;
-                    self.emit("}");
-
-                    self.emit(&format!("{name}& operator=(const {name}& other) {{"));
-                    self.indent_level += 1;
-                    self.emit("if (this != &other) {");
-                    self.indent_level += 1;
-                    self.emit("this->ptr = other.ptr;");
-                    self.emit(&format!("this->{target_f} = other.{target_f};"));
-                    for f in fields {
-                        if f.name != "ptr" && f.name != *target_f {
-                            self.emit(&format!("this->{} = other.{};", f.name, f.name));
-                        }
-                    }
-                    if !cond_str.is_empty() {
-                        self.emit(&format!("{cond_str}{{"));
-                        self.indent_level += 1;
-                    }
-                    self.emit(&format!(
-                        "if (this->{target_f}) {{ this->{target_f}->share(); }}"
-                    ));
-                    if let Some(ref stmts) = sd.then_block {
-                        for stmt in stmts {
-                            self.visit_statement(stmt);
-                        }
-                    }
-                    if !cond_str.is_empty() {
-                        self.indent_level -= 1;
-                        self.emit("}");
-                    }
-                    self.indent_level -= 1;
-                    self.emit("}");
-                    self.emit("return *this;");
-                    self.indent_level -= 1;
-                    self.emit("}");
-                }
-
-                let ptr_field = fields.iter().find(|f| f.name == "ptr");
-                if let Some(pf) = ptr_field {
-                    let inner_t = match &pf.type_node {
-                        BaseType::RawPointer(inner) | BaseType::Address(inner) => {
-                            type_to_cpp(inner)
-                        }
-                        _ => {
-                            if !generics.is_empty() {
-                                generics[0].as_str().trim_start_matches('.').to_string()
-                            } else {
-                                "void".to_string()
-                            }
-                        }
-                    };
-                    let inner_t = inner_t.trim_start_matches('.').to_string();
-                    if inner_t != "void" {
-                        if let Some(sd) = share_directive {
-                            let target_f = &sd.target_field;
-                            self.emit(&format!("using _ShareTargetT_{target_f} = std::remove_pointer_t<decltype({target_f})>;"));
-                            self.emit(&format!("{name}({inner_t}* p) : ptr(p), {target_f}(p ? new _ShareTargetT_{target_f}{{1}} : nullptr) {{}}"));
-                            self.emit(&format!("{name}(const {inner_t}* p) : ptr(const_cast<{inner_t}*>(p)), {target_f}(p ? new _ShareTargetT_{target_f}{{1}} : nullptr) {{}}"));
-                            self.emit(&format!("{name}({inner_t}& r) : ptr(&r), {target_f}(new _ShareTargetT_{target_f}{{1}}) {{}}"));
-                            self.emit(&format!("{name}(const {inner_t}& r) : ptr(const_cast<{inner_t}*>(&r)), {target_f}(new _ShareTargetT_{target_f}{{1}}) {{}}"));
-                            self.emit(&format!("{name}& operator=({inner_t}* p) {{ *this = {name}(p); return *this; }}"));
-                            self.emit(&format!("{name}& operator=(const {inner_t}* p) {{ *this = {name}(p); return *this; }}"));
-                            self.emit(&format!("{name}& operator=({inner_t}& r) {{ *this = {name}(&r); return *this; }}"));
-                            self.emit(&format!("{name}& operator=(const {inner_t}& r) {{ *this = {name}(r); return *this; }}"));
-                            self.emit(&format!("template <typename _Fn, typename = std::enable_if_t<std::is_function_v<_Fn>>> {name}(_Fn* p) : ptr(new {inner_t}(p)), {target_f}(new _ShareTargetT_{target_f}{{1}}) {{}}"));
-                            self.emit(&format!("template <typename _Fn, typename = std::enable_if_t<std::is_function_v<_Fn>>> {name}& operator=(_Fn* p) {{ *this = {name}(p); return *this; }}"));
-                        } else {
-                            self.emit(&format!("{name}() : ptr(nullptr) {{}}"));
-                            self.emit(&format!("{name}({inner_t}* p) : ptr(p) {{}}"));
-                            self.emit(&format!(
-                                "{name}(const {inner_t}* p) : ptr(const_cast<{inner_t}*>(p)) {{}}"
-                            ));
-                            self.emit(&format!("{name}({inner_t}& r) : ptr(&r) {{}}"));
-                            self.emit(&format!(
-                                "{name}(const {inner_t}& r) : ptr(const_cast<{inner_t}*>(&r)) {{}}"
-                            ));
-                            self.emit(&format!(
-                                "{name}& operator=({inner_t}* p) {{ ptr = p; return *this; }}"
-                            ));
-                            self.emit(&format!(
-                                "{name}& operator=({inner_t}& r) {{ ptr = &r; return *this; }}"
-                            ));
-                            self.emit(&format!("template <typename _Fn, typename = std::enable_if_t<std::is_function_v<_Fn>>> {name}(_Fn* p) : ptr(new {inner_t}(p)) {{}}"));
-                            self.emit(&format!("template <typename _Fn, typename = std::enable_if_t<std::is_function_v<_Fn>>> {name}& operator=(_Fn* p) {{ *this = {name}(p); return *this; }}"));
-                        }
-                        self.emit(&format!("{inner_t}& operator*() const {{ return *ptr; }}"));
-                        self.emit(&format!("{inner_t}* operator->() const {{ return ptr; }}"));
-                        self.emit("template <typename... __Args> auto operator()(__Args&&... args) -> decltype((*ptr)(std::forward<__Args>(args)...)) { return (*ptr)(std::forward<__Args>(args)...); }");
-                        self.emit(&format!("operator {inner_t}*() const {{ return ptr; }}"));
-                        self.emit(&format!("operator {inner_t}&() {{ return *ptr; }}"));
-                        self.emit(&format!(
-                            "operator const {inner_t}&() const {{ return *ptr; }}"
-                        ));
-                        self.emit("explicit operator bool() const { return ptr != nullptr; }");
-                        self.emit(
-                            "bool operator==(std::nullptr_t) const { return ptr == nullptr; }",
-                        );
-                        self.emit(
-                            "bool operator!=(std::nullptr_t) const { return ptr != nullptr; }",
-                        );
-                    }
-                }
+                let handles = blueprint_handles
+                    .get(name)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                self.emit_share_ptr_members(name, fields, generics, share_directive, handles);
 
                 if let Some(methods) = impls.get(name) {
                     for m in methods {
@@ -2576,7 +2704,11 @@ impl CodeGenerator {
                                     self.indent_level -= 1;
                                     self.emit("}");
                                 }
-                            } else if fn_name == "call" && !fields.iter().any(|f| f.name == "ptr") {
+                            } else if fn_name == "call"
+                                && !fields.iter().any(|field| {
+                                    matches!(field.type_node, BaseType::RawPointer(_) | BaseType::Address(_))
+                                })
+                            {
                                 let param_sigs: Vec<String> = params
                                     .iter()
                                     .map(|p| {
@@ -2633,8 +2765,7 @@ impl CodeGenerator {
                             self.emit(&format!("{}(const {}&) = default;", name, name));
                             self.emit(&format!("{}& operator=(const {}&) = default;", name, name));
                         }
-                        self.emit(&format!("{}({}&& _other) noexcept {{ *this = _other; _other._fastlang_dropped = true; }}", name, name));
-                        self.emit(&format!("{}& operator=({}&& _other) noexcept {{ if (this != &_other) {{ this->_fastlang_call_drop(); *this = _other; _other._fastlang_dropped = true; this->_fastlang_dropped = false; }} return *this; }}", name, name));
+                        self.emit_drop_move_ops(name, fields);
                     }
                 }
 

@@ -59,9 +59,13 @@ impl CodeGenerator {
                 }
             }
             Stmt::Block(stmts) | Stmt::ThisBlock(stmts) => {
+                self.emit("{");
+                self.indent_level += 1;
                 for s in stmts {
                     self.visit_statement(s);
                 }
+                self.indent_level -= 1;
+                self.emit("}");
             }
             Stmt::Declaration(decl) => {
                 self.visit_declaration(decl);

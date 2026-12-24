@@ -9,7 +9,7 @@ use crate::frontend::parser::ast::*;
 use crate::frontend::parser::parser::Parser;
 
 impl Parser {
-    fn parse_attributes(&mut self) -> Result<Vec<Attribute>, String> {
+    pub(crate) fn parse_attributes(&mut self) -> Result<Vec<Attribute>, String> {
         let mut attributes = Vec::new();
         while self.peek().kind == TokenKind::Hash
             && self.peek_ahead(1).map(|t| &t.kind) == Some(&TokenKind::LBracket)
@@ -44,7 +44,10 @@ impl Parser {
                             _ => "_".to_string(),
                         };
                         self.advance();
-                        self.consume(TokenKind::Colon, "Expected ':' after attribute item binding")?;
+                        self.consume(
+                            TokenKind::Colon,
+                            "Expected ':' after attribute item binding",
+                        )?;
                         let mut targets = Vec::new();
                         if self.peek().kind == TokenKind::LBracket {
                             self.advance();
@@ -67,10 +70,8 @@ impl Parser {
                             targets.push(self.attribute_target_name()?);
                         }
                         if binding.replace((item_name, targets)).is_some() {
-                            return Err(
-                                "Syntax Error: duplicate target binding in #[attribute]"
-                                    .to_string(),
-                            );
+                            return Err("Syntax Error: duplicate target binding in #[attribute]"
+                                .to_string());
                         }
                     } else {
                         args.push(self.parse_expression()?);
@@ -96,7 +97,7 @@ impl Parser {
         Ok(attributes)
     }
 
-    fn attach_attributes(
+    pub(crate) fn attach_attributes(
         &mut self,
         mut decl: Decl,
         attributes: Vec<Attribute>,
@@ -126,24 +127,29 @@ impl Parser {
                 );
             }
         }
-        if let Decl::MacroDecl { .. } = &mut decl {
-            if let Some(Decl::MacroDecl { name, .. }) = self.macro_patterns.last()
-                && let Decl::MacroDecl {
-                    name: decl_name, ..
-                } = &decl
-                && name == decl_name
-            {
-                self.macro_patterns.pop();
+        if let Decl::MacroDecl {
+            attributes: slot,
+            sealed,
+            ..
+        } = &mut decl
+        {
+            if attributes.iter().any(|a| a.name == "sealed") {
+                *sealed = true;
             }
-            self.validate_macro_definition(&decl)?;
-            self.push_macro_pattern(decl.clone());
+            *slot = attributes.clone();
+            let id = self.last_macro_decl_id.clone();
+            self.validate_macro_definition_with_id(&decl, id.as_ref())?;
+            self.push_macro_pattern_with_id(decl.clone(), id);
         }
         Ok(decl)
     }
 
     fn is_user_attribute_decl_ahead(&self) -> bool {
         matches!(&self.peek().kind, TokenKind::Identifier(name) if name == "attribute")
-            && matches!(self.peek_ahead(1).map(|token| &token.kind), Some(TokenKind::Identifier(_)))
+            && matches!(
+                self.peek_ahead(1).map(|token| &token.kind),
+                Some(TokenKind::Identifier(_))
+            )
             && matches!(
                 self.peek_ahead(2).map(|token| &token.kind),
                 Some(TokenKind::LParen | TokenKind::For)
@@ -151,6 +157,7 @@ impl Parser {
     }
 
     fn parse_user_attribute_decl(&mut self) -> Result<Decl, String> {
+        let def_span = self.peek().span;
         self.advance(); // contextual identifier `attribute`
         let name = self.get_identifier("Expected user attribute name")?;
         let mut params = Vec::new();
@@ -164,7 +171,10 @@ impl Parser {
                     false
                 };
                 let param_name = self.get_identifier("Expected user-attribute parameter name")?;
-                self.consume(TokenKind::Colon, "Expected ':' after user-attribute parameter")?;
+                self.consume(
+                    TokenKind::Colon,
+                    "Expected ':' after user-attribute parameter",
+                )?;
                 let type_node = self.parse_type()?;
                 params.push(Param {
                     name: param_name,
@@ -174,16 +184,26 @@ impl Parser {
                 });
                 if self.peek().kind == TokenKind::Comma {
                     if is_variadic {
-                        return Err("Syntax Error: variadic user-attribute parameter must be last".into());
+                        return Err(
+                            "Syntax Error: variadic user-attribute parameter must be last".into(),
+                        );
                     }
                     self.advance();
                 } else if self.peek().kind != TokenKind::RParen {
-                    return Err("Syntax Error: expected ',' or ')' in user-attribute parameters".into());
+                    return Err(
+                        "Syntax Error: expected ',' or ')' in user-attribute parameters".into(),
+                    );
                 }
             }
-            self.consume(TokenKind::RParen, "Expected ')' after user-attribute parameters")?;
+            self.consume(
+                TokenKind::RParen,
+                "Expected ')' after user-attribute parameters",
+            )?;
         }
-        self.consume(TokenKind::For, "Expected 'for' after user-attribute signature")?;
+        self.consume(
+            TokenKind::For,
+            "Expected 'for' after user-attribute signature",
+        )?;
         let item_binding = match self.peek().kind.clone() {
             TokenKind::Identifier(id) => {
                 self.advance();
@@ -195,8 +215,14 @@ impl Parser {
             }
             _ => return Err("Expected item binding after 'for'".to_string()),
         };
-        self.consume(TokenKind::Colon, "Expected ':' before user-attribute targets")?;
-        self.consume(TokenKind::LBracket, "Expected '[' before user-attribute targets")?;
+        self.consume(
+            TokenKind::Colon,
+            "Expected ':' before user-attribute targets",
+        )?;
+        self.consume(
+            TokenKind::LBracket,
+            "Expected '[' before user-attribute targets",
+        )?;
         let mut targets = Vec::new();
         while !self.is_at_end() && self.peek().kind != TokenKind::RBracket {
             targets.push(self.attribute_target_name()?);
@@ -206,12 +232,18 @@ impl Parser {
                 return Err("Syntax Error: expected ',' or ']' in user-attribute targets".into());
             }
         }
-        self.consume(TokenKind::RBracket, "Expected ']' after user-attribute targets")?;
+        self.consume(
+            TokenKind::RBracket,
+            "Expected ']' after user-attribute targets",
+        )?;
         if targets.is_empty() {
             return Err("Syntax Error: user attribute must declare at least one target".into());
         }
         self.consume(TokenKind::Arrow, "Expected '->' before user-attribute body")?;
-        self.consume(TokenKind::LBrace, "Expected '{' to open user-attribute body")?;
+        self.consume(
+            TokenKind::LBrace,
+            "Expected '{' to open user-attribute body",
+        )?;
         let mut body = Vec::new();
         while !self.is_at_end() && self.peek().kind != TokenKind::RBrace {
             let start = self.current;
@@ -221,17 +253,23 @@ impl Parser {
                 self.advance();
             }
         }
-        self.consume(TokenKind::RBrace, "Expected '}' to close user-attribute body")?;
+        self.consume(
+            TokenKind::RBrace,
+            "Expected '}' to close user-attribute body",
+        )?;
         if self.peek().kind == TokenKind::SemiColon {
             self.advance();
         }
-        Ok(crate::middle_end::interpreter::eval::user_attributes::encode_attribute_definition(
-            name,
-            item_binding,
-            targets,
-            params,
-            body,
-        ))
+        Ok(
+            crate::middle_end::interpreter::eval::user_attributes::encode_attribute_definition(
+                name,
+                item_binding,
+                targets,
+                params,
+                body,
+                def_span,
+            ),
+        )
     }
 
     /// Parse one target name inside `#[attribute(item : ...)]` bindings and
@@ -261,6 +299,10 @@ impl Parser {
             let attributes = self.parse_attributes()?;
             if attributes.is_empty() {
                 return Err("Syntax Error: expected an attribute inside '#[]'".to_string());
+            }
+            if self.peek().kind == TokenKind::TypeMacro {
+                let decl = self.parse_macro_decl_inner(false, true, attributes)?;
+                return Ok(Some(Stmt::Declaration(decl)));
             }
             let statement = self.parse_statement(scope)?;
             if let Some(Stmt::Declaration(decl)) = statement {
@@ -308,7 +350,6 @@ impl Parser {
             TokenKind::LabelName(label)
                 if label.eq_ignore_ascii_case("@compile")
                     || label.eq_ignore_ascii_case("@sys")
-                    || label.eq_ignore_ascii_case("@dependency")
         ) && let Some(stmt) = self.try_match_macro_statement()?
         {
             return Ok(Some(stmt));
@@ -634,69 +675,6 @@ impl Parser {
 
             TokenKind::Throw => self.parse_throw_stmt(),
             TokenKind::Try => self.parse_try_catch_stmt(),
-
-            TokenKind::LabelName(lbl) if lbl.eq_ignore_ascii_case("@dependency") => {
-                let _directive = lbl.clone();
-                self.advance(); // consume directive
-                let mut block_text = String::new();
-                if self.peek().kind == TokenKind::Hash {
-                    self.advance(); // consume '#'
-                }
-                if self.peek().kind == TokenKind::LBrace {
-                    self.advance(); // consume '{'
-                    let mut depth = 1;
-                    while !self.is_at_end() && depth > 0 {
-                        if self.peek().kind == TokenKind::LBrace {
-                            depth += 1;
-                            block_text.push('{');
-                        } else if self.peek().kind == TokenKind::RBrace {
-                            depth -= 1;
-                            if depth == 0 {
-                                self.advance(); // consume '}'
-                                break;
-                            }
-                            block_text.push('}');
-                        } else {
-                            let temp_str;
-                            let tok_str = match &self.peek().kind {
-                                TokenKind::TemplateText(t) => t.as_str(),
-                                other => {
-                                    temp_str = other.as_str();
-                                    &temp_str
-                                }
-                            };
-                            if !block_text.is_empty()
-                                && !block_text.ends_with('\n')
-                                && !block_text.ends_with(' ')
-                            {
-                                block_text.push(' ');
-                            }
-                            block_text.push_str(tok_str);
-                        }
-                        self.advance();
-                    }
-                }
-                if self.peek().kind == TokenKind::SemiColon {
-                    self.advance();
-                }
-                // ! remove this shit
-                if self.macro_metadata.contains("@dependency")
-                    || self.macro_metadata.iter().any(|m| m.contains("dependency"))
-                {
-                    let macro_name = self
-                        .macro_metadata
-                        .iter()
-                        .find(|m| m.as_str() == "@dependency" || m.contains("dependency"))
-                        .cloned()
-                        .unwrap_or_else(|| "@dependency".to_string());
-                    return Ok(Some(Stmt::ExpressionStmt(Expr::Call {
-                        callee: Box::new(Expr::Identifier(macro_name)),
-                        args: vec![Expr::LiteralString(block_text.trim().to_string())],
-                        generics: vec![],
-                    })));
-                }
-                return Ok(None);
-            }
 
             // `@c::fn(...)` / `@cpp::fn(...)` ABI-namespace calls are
             // expressions; the same spellings are also legal user label

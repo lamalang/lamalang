@@ -22,6 +22,7 @@ impl Parser {
         let mut protected_block_ast: Vec<Decl> = Vec::new();
         let mut layout_fields: Vec<Decl> = Vec::new();
         let mut static_block_ast: Vec<Decl> = Vec::new();
+        let mut share_directive: Option<BlueprintShareDirective> = None;
         self.advance(); // consume 'struct'
         let name = self.get_identifier("Expected struct name")?;
         let mut generics = Vec::new();
@@ -67,6 +68,20 @@ impl Parser {
         while !self.is_at_end() && self.peek().kind != TokenKind::RBrace {
             // we need to check if the token is valid for the setting
             let t = self.peek().kind.clone();
+            // Opt-in `share <field> [if (<cond>)] [{ ... }]` directive —
+            // same syntax/pipeline as `blueprint` share declarations.
+            if t == TokenKind::Share {
+                if share_directive.is_some() {
+                    return Err(format!(
+                        "Syntax Error: Duplicate 'share' directive in struct '{}' at line {}, column {}",
+                        name,
+                        self.peek().line,
+                        self.peek().column
+                    ));
+                }
+                share_directive = Some(self.parse_share_directive()?);
+                continue;
+            }
             // Inline visibility modifier on a single member:
             // `public int32 code = 0;` (modifier not followed by `->`).
             if matches!(
@@ -303,6 +318,7 @@ impl Parser {
             layout_fields,
             handle_block,
             static_block: static_block_ast,
+            share_directive,
         })
     }
 }

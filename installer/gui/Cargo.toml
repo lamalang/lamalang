@@ -1,10 +1,10 @@
 [package]
-name = "fastlang_setup_linux"
+name = "lama_setup_linux"
 version = "0.1.6-a8nf"
 edition = "2021"
 
 [[bin]]
-name = "fastlang-setup-linux-x64"
+name = "lama-setup-linux-x64"
 path = "src/main.rs"
 
 [dependencies]

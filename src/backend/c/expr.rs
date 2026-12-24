@@ -27,7 +27,7 @@ impl C99Generator {
         // `str` values are `const char*`; assigning/passing them to a mutable
         // pointer target (`char*`, `void*`) discards the qualifier, which
         // -Werror rejects. Cast explicitly — string literals are `char[]`
-        // in C anyway, so this is semantics-preserving for FastLang `str`.
+        // in C anyway, so this is semantics-preserving for Lama `str`.
         if let Some(expected) = expected_type
             && matches!(
                 self.expr_type(expr),
@@ -76,7 +76,171 @@ impl C99Generator {
                 _ => {}
             }
         }
+        // Pointer value -> blueprint with a `ptr` field (`mutRef<T>`,
+        // `ref<T>`, ...): the C++ `Wrapper(T*)` converting constructor.
+        if let Some(expected) = expected_type
+            && let Some(wrapped) = self.ptr_field_wrap(expected, expr, &code)?
+        {
+            return Ok(wrapped);
+        }
+        // Same-type value -> share blueprint: the C++ copy constructor
+        // bumps `owners` so the callee's `drop` cannot free the shared
+        // counter while other handles still reference it.
+        if let Some(expected) = expected_type
+            && let Some(wrapped) = self.share_copy_wrap(expected, expr, &code)?
+        {
+            return Ok(wrapped);
+        }
         Ok(code)
+    }
+
+    /// Wraps `code` in the blueprint's `__fl_share_copy_*` helper when
+    /// `expected` is a share-carrying blueprint and `arg` already has that
+    /// type — the C++ copy-constructor equivalent for by-value flows
+    /// (call arguments, returns, aggregate fields).
+    fn share_copy_wrap(
+        &mut self,
+        expected: &BaseType,
+        arg: &Expr,
+        code: &str,
+    ) -> Result<Option<String>, String> {
+        let Ok(ct) = types::c_type(expected) else {
+            return Ok(None);
+        };
+        if !self.share_blueprints.contains_key(&ct) {
+            return Ok(None);
+        }
+        let Some(arg_ty) = self.expr_type(arg) else {
+            return Ok(None);
+        };
+        if types::c_type(&arg_ty).ok().as_deref() != Some(ct.as_str()) {
+            return Ok(None);
+        }
+        // A function call that returns a share-carrying value already
+        // transfers one counted reference to its caller. Copying that
+        // prvalue again here would leak the temporary's count in C99 (C++
+        // destroys the intermediate object automatically).
+        if matches!(arg, Expr::Call { .. }) {
+            return Ok(None);
+        }
+        // `&expr` address-of and fresh `share_from` constructions are not
+        // copies of an existing handle.
+        if matches!(arg, Expr::UnaryOp { operator, .. } if operator == "&") {
+            return Ok(None);
+        }
+        let helper =
+            self.ensure_share_helper(&ct, crate::backend::c::generator::ShareHelperKind::Copy)?;
+        let src = self.share_copy_src(arg, code);
+        Ok(Some(format!("{}({}, {})", helper, code, src)))
+    }
+
+    /// Second argument for `__fl_share_copy_*` calls: the address of the
+    /// source object for lvalue expressions (so share directives can
+    /// write back, e.g. `unique<T>` copy-steal), `this` for `this`
+    /// receivers (already a pointer), and `NULL` for rvalues whose
+    /// by-value parameter copy is the only reachable source.
+    pub(crate) fn share_copy_src(&self, expr: &Expr, code: &str) -> String {
+        match expr {
+            Expr::This => "this".to_string(),
+            Expr::Identifier(_) | Expr::PropertyAccess { .. } | Expr::IndexAccess { .. } => {
+                format!("&{}", code)
+            }
+            Expr::UnaryOp { operator, .. } if operator == "*" => format!("&{}", code),
+            _ => "NULL".to_string(),
+        }
+    }
+
+    /// Wraps an emitted pointer-like `code` into a blueprint value whose
+    /// `ptr` field carries it. Share-carrying blueprints go through the
+    /// `__fl_share_from_*` helper (allocates the counter cell); plain
+    /// `ptr`-field blueprints (e.g. `ref<T>`) use a designated compound
+    /// literal. Returns `None` when `expected` is not a pointer-field
+    /// blueprint or `arg` is not pointer-like.
+    fn ptr_field_wrap(
+        &mut self,
+        expected: &BaseType,
+        arg: &Expr,
+        code: &str,
+    ) -> Result<Option<String>, String> {
+        let Ok(ct) = types::c_type(expected) else {
+            return Ok(None);
+        };
+        if ct.ends_with('*') {
+            return Ok(None);
+        }
+        let arg_ty = self.expr_type(arg);
+        // Already the target type — nothing to wrap.
+        if let Some(aty) = &arg_ty
+            && types::c_type(aty).ok().as_deref() == Some(ct.as_str())
+        {
+            return Ok(None);
+        }
+        let Some(def) = self.structs.iter().find(|s| s.name == ct).cloned() else {
+            return Ok(None);
+        };
+        let Some(ptr_ty) = def
+            .fields
+            .iter()
+            .find(|(n, _)| n == "ptr")
+            .map(|(_, t)| t.clone())
+        else {
+            return Ok(None);
+        };
+        let arg_is_ptr = matches!(arg, Expr::UnaryOp { operator, .. } if operator == "&")
+            || matches!(
+                arg_ty,
+                Some(
+                    BaseType::Address(_)
+                        | BaseType::RawPointer(_)
+                        | BaseType::Fn { .. }
+                        | BaseType::Lambda { .. }
+                        | BaseType::Method { .. }
+                )
+            )
+            || arg_ty
+                .as_ref()
+                .and_then(|t| types::c_type(t).ok())
+                .is_some_and(|c| c.trim_end().ends_with('*'));
+        if !arg_is_ptr {
+            return Ok(None);
+        }
+        let ptr_ct = types::c_type(&ptr_ty)?;
+        if self.share_blueprints.contains_key(&ct) {
+            let helper = self
+                .ensure_share_helper(&ct, crate::backend::c::generator::ShareHelperKind::FromPtr)?;
+            Ok(Some(format!("{}(({})({}))", helper, ptr_ct, code)))
+        } else {
+            Ok(Some(format!("({}){{ .ptr = ({})({}) }}", ct, ptr_ct, code)))
+        }
+    }
+
+    /// The declared type of the `ptr` field when `ty` lowers to a
+    /// struct/blueprint carrying one (`mutRef<T>`, `ref<T>`, ...).
+    fn ptr_field_type(&self, ty: &BaseType) -> Option<BaseType> {
+        let ct = types::c_type(ty).ok()?;
+        let def = self.structs.iter().find(|s| s.name == ct)?;
+        def.fields
+            .iter()
+            .find(|(n, _)| n == "ptr")
+            .map(|(_, t)| t.clone())
+    }
+
+    /// True when `ty` lowers to a struct/blueprint whose `ptr` field is a
+    /// function (pointer) type — `mutRef<Fn<...>>`, `ref<Fn<...>>`, etc.
+    fn ptr_field_is_fn(&self, ty: &BaseType) -> bool {
+        let Some(ptr_ty) = self.ptr_field_type(ty) else {
+            return false;
+        };
+        let pointee = match &ptr_ty {
+            BaseType::RawPointer(inner) | BaseType::Address(inner) | BaseType::Type(inner) => {
+                inner.as_ref()
+            }
+            other => other,
+        };
+        matches!(
+            pointee,
+            BaseType::Fn { .. } | BaseType::Lambda { .. } | BaseType::Method { .. }
+        )
     }
 
     /// Emits an expression as a C expression string.
@@ -137,7 +301,22 @@ impl C99Generator {
                     "-" => format!("(-{})", inner),
                     "!" => format!("(!{})", inner),
                     "~" => format!("(~{})", inner),
-                    "*" => format!("(*{})", inner),
+                    // `*wrapper` dereferences through the blueprint's `ptr`
+                    // field — the C++ `operator*`/`operator->` equivalent.
+                    "*" => {
+                        if let Some(operand_ty) = self.expr_type(operand)
+                            && self.ptr_field_type(&operand_ty).is_some()
+                        {
+                            let member = if matches!(operand.as_ref(), Expr::This) {
+                                "this->ptr".to_string()
+                            } else {
+                                format!("({}).ptr", inner)
+                            };
+                            format!("(*{})", member)
+                        } else {
+                            format!("(*{})", inner)
+                        }
+                    }
                     "&" => format!("(&{})", inner),
                     _ => {
                         return Err(self
@@ -258,7 +437,7 @@ impl C99Generator {
                             l, r
                         ));
                     }
-                    // `str + <non-string>`: FastLang's generic
+                    // `str + <non-string>`: Lama's generic
                     // `array<char>.add<Other>` impl appends `other.as_str()`;
                     // lower to `__fl_str_cat` with the rhs converted to a
                     // C string (primitives via `__fl_as_str_primitive`,
@@ -327,7 +506,7 @@ impl C99Generator {
                 };
                 // `-Wsign-compare` rejects mixed signed/unsigned integer
                 // comparisons; harmonize both sides to `int64_t` (covers
-                // every FastLang integer width in practice).
+                // every Lama integer width in practice).
                 if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
                     && let (Some(l_unsigned), Some(r_unsigned)) = (
                         self.cmp_int_signedness(left),
@@ -392,6 +571,27 @@ impl C99Generator {
                             }));
                 if is_enum {
                     Ok(format!("({})((({})).tag)", ct, e))
+                } else if let Some(ity) = &inner_ty
+                    && types::c_type(ity).ok().as_deref() == Some(ct.as_str())
+                {
+                    // Same-type aggregate casts are no-ops: C casts require
+                    // scalar operands, so `(Struct)(struct_val)` is invalid.
+                    Ok(e)
+                } else if self.share_blueprints.contains_key(&ct)
+                    && (matches!(inner.as_ref(), Expr::UnaryOp { operator, .. } if operator == "&")
+                        || matches!(
+                            inner_ty,
+                            Some(BaseType::Address(_) | BaseType::RawPointer(_))
+                        ))
+                {
+                    // Blueprint `share` types construct from a pointer
+                    // through the `__fl_share_from_*` helper — the C++
+                    // converting-constructor equivalent.
+                    let helper = self.ensure_share_helper(
+                        &ct,
+                        crate::backend::c::generator::ShareHelperKind::FromPtr,
+                    )?;
+                    Ok(format!("{}({})", helper, e))
                 } else if let Some(code) =
                     self.try_handle_cast(inner, inner_ty.as_ref(), target_type, &e)?
                 {
@@ -446,20 +646,6 @@ impl C99Generator {
             } => self.visit_call(callee, args, generics),
 
             Expr::PropertyAccess { object, property } => {
-                // Collapsed smart-pointer wrappers (`mutRef<T>` etc.) lower
-                // to `T*`, so `.ptr` is the pointer itself and `.counter`
-                // (the C++-only `shared*` refcount) has no runtime presence.
-                if self
-                    .expr_type(object)
-                    .is_some_and(|t| types::is_pointer_wrapper(&t))
-                {
-                    if property == "ptr" {
-                        return self.visit_expr(object);
-                    }
-                    if property == "counter" {
-                        return Ok("((void*)0)".to_string());
-                    }
-                }
                 if property == "len"
                     && let Expr::Identifier(name) = &**object
                     && let Some(length_name) = self.variadic_lengths.get(name)
@@ -498,8 +684,7 @@ impl C99Generator {
                     // Pointer-typed receivers (`T*`, dynamic arrays, collapsed
                     // smart pointers) need `->` for field access.
                     let is_ptr = matches!(
-                        self.expr_type(object)
-                            .map(|t| types::normalize_wrapper_type(&t)),
+                        self.expr_type(object),
                         Some(
                             BaseType::RawPointer(_) | BaseType::Address(_) | BaseType::Array { .. }
                         )
@@ -620,12 +805,12 @@ impl C99Generator {
                     _ => elems
                         .iter()
                         .find_map(|e| match e {
-                            Expr::Spread { operand, .. } => self.expr_type(operand).and_then(|t| {
-                                match types::normalize_wrapper_type(&t) {
+                            Expr::Spread { operand, .. } => {
+                                self.expr_type(operand).and_then(|t| match t {
                                     BaseType::Array { base_type, .. } => Some(*base_type),
                                     _ => None,
-                                }
-                            }),
+                                })
+                            }
                             _ => self.expr_type(e),
                         })
                         .ok_or_else(|| {
@@ -881,8 +1066,7 @@ impl C99Generator {
                         .insert(crate::backend::c::runtime::C99RuntimeHelper::Array);
                     let mut parts = Vec::with_capacity(elems.len());
                     for elem in elems {
-                        let val =
-                            self.visit_expr_with_expected_type(elem, Some(type_node))?;
+                        let val = self.visit_expr_with_expected_type(elem, Some(type_node))?;
                         parts.push(format!("&(({}){{{}}})", elem_ct, val));
                     }
                     return Ok(format!(
@@ -940,7 +1124,9 @@ impl C99Generator {
                 // (`T*`) so assigning them to a `T` declaration is a type
                 // error in C as it is in C++.
                 match type_node {
-                    BaseType::Blueprint { .. } | BaseType::Block { .. } | BaseType::Label { .. } => {
+                    BaseType::Blueprint { .. }
+                    | BaseType::Block { .. }
+                    | BaseType::Label { .. } => {
                         if let Some((_, args)) = constructor.as_ref()
                             && let Some((init_code, _)) = self.aggregate_new_code(&ct, args)?
                         {
@@ -951,10 +1137,7 @@ impl C99Generator {
                     _ => {
                         self.runtime_helpers
                             .insert(crate::backend::c::runtime::C99RuntimeHelper::Heap);
-                        Ok(format!(
-                            "({}*)__fl_malloc(sizeof({}))",
-                            ct, ct
-                        ))
+                        Ok(format!("({}*)__fl_malloc(sizeof({}))", ct, ct))
                     }
                 }
             }
@@ -1016,9 +1199,7 @@ impl C99Generator {
                 }
             }
 
-            Expr::TokenStream(stream) => {
-                Ok(format!("\"{}\"", escape_c_string(&stream.as_str())))
-            }
+            Expr::TokenStream(stream) => Ok(format!("\"{}\"", escape_c_string(&stream.as_str()))),
 
             _ => Err(self.unsupported_with_context(&format!("expression {:?}", expr))),
         }
@@ -1095,10 +1276,7 @@ impl C99Generator {
         return_type: Option<&BaseType>,
         body: &[Stmt],
     ) -> Result<(Vec<(String, BaseType)>, BaseType), String> {
-        let expected = self
-            .current_expected_type
-            .as_ref()
-            .map(types::normalize_wrapper_type);
+        let expected = self.current_expected_type.clone();
         let (exp_params, exp_ret): (Vec<BaseType>, Option<BaseType>) = match &expected {
             Some(
                 BaseType::Lambda {
@@ -1578,9 +1756,7 @@ impl C99Generator {
             && let Some((c_name, _)) = self.block_fn_names.get(name)
         {
             if !args.is_empty() {
-                return Err(format!(
-                    "executable block `{name}` takes no arguments"
-                ));
+                return Err(format!("executable block `{name}` takes no arguments"));
             }
             return Ok(format!("{}()", c_name));
         }
@@ -1601,7 +1777,7 @@ impl C99Generator {
         if let Expr::Identifier(name) = callee
             && let Some(ty) = self.var_types.get(name)
             && matches!(
-                types::normalize_wrapper_type(ty),
+                (ty).clone(),
                 BaseType::Fn { .. } | BaseType::Lambda { .. } | BaseType::Method { .. }
             )
         {
@@ -1618,7 +1794,7 @@ impl C99Generator {
             && self
                 .var_types
                 .get(name)
-                .is_some_and(|ty| Self::is_meta_type(&types::normalize_wrapper_type(ty)))
+                .is_some_and(|ty| Self::is_meta_type(&(ty).clone()))
         {
             let mut codes = Vec::with_capacity(args.len());
             let mut param_cts = Vec::with_capacity(args.len());
@@ -1627,7 +1803,7 @@ impl C99Generator {
                 let ct = self
                     .expr_type(arg)
                     .or_else(|| self.print_expr_type(arg))
-                    .and_then(|t| types::c_type(&types::normalize_wrapper_type(&t)).ok())
+                    .and_then(|t| types::c_type(&t).ok())
                     .unwrap_or_else(|| "int64_t".to_string());
                 param_cts.push(ct);
             }
@@ -1789,10 +1965,7 @@ impl C99Generator {
                     BaseType::UChar => {
                         self.runtime_helpers
                             .insert(crate::backend::c::runtime::C99RuntimeHelper::Ustr);
-                        return Ok(format!(
-                            "__fl_codepoint_str((uint32_t)({}))",
-                            object_code
-                        ));
+                        return Ok(format!("__fl_codepoint_str((uint32_t)({}))", object_code));
                     }
                     // `ident` erases to `void*` but its runtime payload is
                     // the identifier's C string name.
@@ -1858,7 +2031,7 @@ impl C99Generator {
                 let receiver = match ufcs.params.first() {
                     Some((_, ty))
                         if matches!(
-                            types::normalize_wrapper_type(ty),
+                            (ty).clone(),
                             BaseType::RawPointer(_) | BaseType::Address(_)
                         ) =>
                     {
@@ -1890,30 +2063,53 @@ impl C99Generator {
                     format!("{}__{}", target, property)
                 });
             // Instance method: pass the object as `this`. `this` is already
-            // a pointer (`Type* this`); pointer receivers (`mutRef<T>.ptr`)
-            // are already the pointee pointer; rvalue receivers (call
+            // a pointer (`Type* this`); rvalue receivers (call
             // results like `opt.get_next()`) are materialized through a
             // compound literal since C99 has no statement expressions.
             // Primitive impls (`impl char`, `impl str`) take `this` by
             // value; everything else goes through `receiver_this_code`.
-            // Wrapper-typed receivers (`mutRef<T>` etc.) collapse to `T*`,
-            // but methods registered on the wrapper blueprint expect
-            // `__fl_struct_Wrapper<T>* this` — materialize a temporary
-            // wrapper whose `ptr` field carries the collapsed receiver.
-            let wrapper_target = obj_ty
-                .as_ref()
-                .and_then(Self::wrapper_impl_target);
-            let mut this_arg = if wrapper_target.as_deref().is_some_and(|target| {
-                method_sig
-                    .as_ref()
-                    .and_then(|sig| sig.impl_target.as_deref())
-                    == Some(target)
-            }) {
-                format!(
-                    "&(({}){{ .ptr = ({}) }})",
-                    wrapper_target.as_deref().unwrap_or_default(),
-                    obj_code
-                )
+            // Smart-pointer wrappers (`mutRef<T>` etc.) calling a *pointee*
+            // method pass `wrapper.ptr` — the pointee pointer — rather
+            // than `&wrapper`.
+            let pointee_this = obj_ty.as_ref().and_then(|t| {
+                let ptr_ty = self.ptr_field_type(t)?;
+                let pointee = match &ptr_ty {
+                    BaseType::RawPointer(inner)
+                    | BaseType::Address(inner)
+                    | BaseType::Type(inner) => (**inner).clone(),
+                    other => other.clone(),
+                };
+                let mut names = Vec::new();
+                if let Ok(ct) = types::c_type(&pointee) {
+                    names.push(ct);
+                }
+                if let Some(bn) = pointee.blueprint_name() {
+                    names.push(bn.to_string());
+                }
+                let wrapper_names: Vec<String> = [
+                    types::c_type(t).ok(),
+                    t.blueprint_name().map(|s| s.to_string()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                method_sig.as_ref().and_then(|sig| {
+                    let target = sig.impl_target.as_deref()?;
+                    if names.iter().any(|n| n == target)
+                        && !wrapper_names.iter().any(|n| n == target)
+                    {
+                        Some(if matches!(object.as_ref(), Expr::This) {
+                            "this->ptr".to_string()
+                        } else {
+                            format!("({}).ptr", obj_code)
+                        })
+                    } else {
+                        None
+                    }
+                })
+            });
+            let mut this_arg = if let Some(pt) = pointee_this {
+                pt
             } else if method_sig.as_ref().is_some_and(|sig| {
                 sig.impl_target
                     .as_deref()
@@ -1926,12 +2122,10 @@ impl C99Generator {
             // `str`/`ustr` receivers are `const char*`/`const uchar*` but the
             // `impl array<T>` `this` parameter is a mutable `T*`; an explicit
             // cast keeps `-Wdiscarded-qualifiers` quiet under `-Werror`.
-            if let (Some(signature), Some(BaseType::Str | BaseType::UStr)) =
-                (&method_sig, &obj_ty)
+            if let (Some(signature), Some(BaseType::Str | BaseType::UStr)) = (&method_sig, &obj_ty)
                 && let Some((_, this_ty)) = signature.params.first()
             {
-                let this_ct = types::c_type(&types::normalize_wrapper_type(this_ty))
-                    .unwrap_or_default();
+                let this_ct = types::c_type(&(this_ty).clone()).unwrap_or_default();
                 if this_ct.trim_end().ends_with('*') && !this_ct.contains("const") {
                     this_arg = format!("(({})({}))", this_ct, this_arg);
                 }
@@ -2124,6 +2318,17 @@ impl C99Generator {
             let arg_codes = self.visit_call_args(args, Some(&signature), 0)?;
             return Ok(format!("{}({})", signature.c_name, arg_codes.join(", ")));
         }
+        // Callable values: `f(args)` where `f` is a function reference or
+        // a pointer-field wrapper around one dispatches through the `call`
+        // handle (`(*ptr)(args)`).
+        if let Some(ty) = self.expr_type(callee)
+            && (matches!(
+                ty,
+                BaseType::Fn { .. } | BaseType::Lambda { .. } | BaseType::Method { .. }
+            ) || self.ptr_field_is_fn(&ty))
+        {
+            return self.visit_handle_call(callee, "call", args);
+        }
         let callee_code = self.visit_expr(callee)?;
         let mut arg_codes = Vec::new();
         for a in args {
@@ -2171,9 +2376,9 @@ impl C99Generator {
             // handle (returns `char[]` -> `char*`), mirroring the C++
             // backend's `operator<<`/`display` path.
             let printable_ty = {
-                let mut t = types::normalize_wrapper_type(&value_type);
+                let mut t = value_type.clone();
                 while let BaseType::Type(inner) = &t {
-                    t = types::normalize_wrapper_type(inner);
+                    t = (**inner).clone();
                 }
                 t
             };
@@ -2241,10 +2446,7 @@ impl C99Generator {
                 "+" | "-" | "*" | "/" | "%" | "<<" | ">>" | "&" | "|" | "^"
             ) =>
             {
-                match (
-                    self.cmp_int_class(left),
-                    self.cmp_int_class(right),
-                ) {
+                match (self.cmp_int_class(left), self.cmp_int_class(right)) {
                     (Some((lu, lr)), Some((ru, rr))) => {
                         if lu == ru {
                             Some((lu, lr.max(rr)))
@@ -2343,19 +2545,6 @@ impl C99Generator {
         ty: &BaseType,
         prefix: &str,
     ) -> Result<String, String> {
-        // `ref<T>` borrows print as the pointee value, not the pointer.
-        if let BaseType::Blueprint { name, generics, .. }
-        | BaseType::Struct { name, generics, .. } = ty
-            && name.rsplit("::").next() == Some("ref")
-            && let [inner] = generics.as_slice()
-        {
-            let inner_ct = types::c_type(inner)?;
-            return self.clib_print_value_expr(
-                &format!("(*({}*)({}))", inner_ct, code),
-                inner,
-                prefix,
-            );
-        }
         // Enums lower to tagged structs; printing yields the active
         // variant's source name (`X[0]` prints `A`), matching C++.
         if let Ok(ct) = types::c_type(ty)
@@ -2409,14 +2598,10 @@ impl C99Generator {
             BaseType::RawPointer(_) | BaseType::Address(_) | BaseType::Type(_) => {
                 format!("{}_ptr((const void*)({}))", prefix, code)
             }
-            BaseType::Array { base_type, .. }
-                if matches!(base_type.as_ref(), BaseType::Char) =>
-            {
+            BaseType::Array { base_type, .. } if matches!(base_type.as_ref(), BaseType::Char) => {
                 format!("{}_str((const char*)({}))", prefix, code)
             }
-            BaseType::Array { base_type, .. }
-                if matches!(base_type.as_ref(), BaseType::UChar) =>
-            {
+            BaseType::Array { base_type, .. } if matches!(base_type.as_ref(), BaseType::UChar) => {
                 self.runtime_helpers
                     .insert(crate::backend::c::runtime::C99RuntimeHelper::Ustr);
                 format!(
@@ -2702,38 +2887,15 @@ impl C99Generator {
         None
     }
 
-    /// Monomorphized `__fl_struct_*` impl-target name for smart-pointer
-    /// wrapper types (`mutRef<T>`, `pointer<T>`, `unique<T>`, `ref<T>`).
-    /// These collapse to `T*` in C99, but their impl methods register
-    /// under the wrapper blueprint's monomorphized struct name.
-    fn wrapper_impl_target(ty: &BaseType) -> Option<String> {
-        if !types::is_pointer_wrapper(ty) {
-            return None;
-        }
-        match ty {
-            BaseType::Blueprint { name, generics, .. }
-            | BaseType::Struct { name, generics, .. } => Some(
-                crate::middle_end::monomorphize::mono_struct_name(name, generics),
-            ),
-            _ => None,
-        }
-    }
-
     /// Finds the method signature for `property` on a receiver of type
     /// `obj_ty`. Candidate impl targets are the lowered C type name (which
-    /// resolves monomorphized generics to their `__fl_*` name), the written
-    /// blueprint/struct name, and — for pointer/reference receivers such as
-    /// `mutRef<T>.ptr` — the same two names of the pointee type.
+    /// resolves monomorphized generics to their `__fl_*` name) and the
+    /// written blueprint/struct name.
     pub(crate) fn find_method_sig<'a>(
         &'a self,
         property: &str,
         obj_ty: &BaseType,
     ) -> Option<&'a crate::backend::c::generator::FnSig> {
-        let wrapper_impl_target = Self::wrapper_impl_target(obj_ty);
-        // Smart-pointer wrappers (`mutRef<T>` etc.) lower to `T*`; method
-        // lookup then resolves on the pointee through the RawPointer arm.
-        let normalized = types::normalize_wrapper_type(obj_ty);
-        let obj_ty = &normalized;
         let mut targets: Vec<String> = Vec::new();
         let push_candidates = |ty: &BaseType, targets: &mut Vec<String>| {
             if let Ok(c_name) = types::c_type(ty) {
@@ -2744,9 +2906,6 @@ impl C99Generator {
             }
         };
         push_candidates(obj_ty, &mut targets);
-        if let Some(target) = &wrapper_impl_target {
-            targets.push(target.clone());
-        }
         // `array<T>` impls monomorphize to `__fl_array_impl_*` targets.
         if let BaseType::Array { base_type, .. } = obj_ty {
             targets.push(crate::middle_end::monomorphize::array_impl_target_name(
@@ -2756,21 +2915,34 @@ impl C99Generator {
         // `str`/`ustr` are `char*`/`uchar*` at runtime and share the
         // `impl array<T>` method set (`is_empty`, `slice`, `display`, ...).
         match obj_ty {
-            BaseType::Str => targets.push(
-                crate::middle_end::monomorphize::array_impl_target_name(&BaseType::Char),
-            ),
+            BaseType::Str => targets.push(crate::middle_end::monomorphize::array_impl_target_name(
+                &BaseType::Char,
+            )),
             BaseType::UStr => {
-                targets.push(
-                    crate::middle_end::monomorphize::array_impl_target_name(&BaseType::UChar),
-                );
-                targets.push(
-                    crate::middle_end::monomorphize::array_impl_target_name(&BaseType::Char),
-                );
+                targets.push(crate::middle_end::monomorphize::array_impl_target_name(
+                    &BaseType::UChar,
+                ));
+                targets.push(crate::middle_end::monomorphize::array_impl_target_name(
+                    &BaseType::Char,
+                ));
             }
             _ => {}
         }
         if let BaseType::RawPointer(inner) | BaseType::Address(inner) = obj_ty {
             push_candidates(inner, &mut targets);
+        }
+        // Smart-pointer wrappers (`mutRef<T>`, `ref<T>`, `pointer<T>`,
+        // `unique<T>`) lower to real structs whose `ptr` field names the
+        // pointee — method lookup must see through them, mirroring the
+        // C++ `operator->` dispatch.
+        if let Some(ptr_ty) = self.ptr_field_type(obj_ty) {
+            let pointee = match &ptr_ty {
+                BaseType::RawPointer(inner) | BaseType::Address(inner) | BaseType::Type(inner) => {
+                    inner.as_ref().clone()
+                }
+                other => other.clone(),
+            };
+            push_candidates(&pointee, &mut targets);
         }
         self.fns.iter().find(|signature| {
             signature.is_method
@@ -2873,9 +3045,7 @@ impl C99Generator {
         }
         let target_spelling = sanitize_mono_spelling(&target_type.as_str());
         let dedup_key = format!("{}::cast::{}", impl_key, target_type.as_str());
-        let c_name = if let Some(existing) =
-            self.generic_method_instance_names.get(&dedup_key)
-        {
+        let c_name = if let Some(existing) = self.generic_method_instance_names.get(&dedup_key) {
             existing.clone()
         } else {
             let name = format!(
@@ -2900,13 +3070,14 @@ impl C99Generator {
                 module: self.current_module.clone(),
                 is_public: true,
             });
-            self.pending_generic_method_instances
-                .push(crate::backend::c::generator::PendingGenericMethodInstance {
+            self.pending_generic_method_instances.push(
+                crate::backend::c::generator::PendingGenericMethodInstance {
                     c_name: name.clone(),
                     decl,
                     impl_target: impl_key.clone(),
                     module: self.current_module.clone(),
-                });
+                },
+            );
             name
         };
         let this_arg = self.receiver_this_code(inner, code)?;
@@ -2918,7 +3089,7 @@ impl C99Generator {
     /// one level (`T*` -> `T`). This is what `impl_target` strings look like
     /// for `find_handle_c_name`.
     fn handle_owner_name(&self, ty: &BaseType) -> Option<String> {
-        let norm = types::normalize_wrapper_type(ty);
+        let norm = (ty).clone();
         if let BaseType::Array { base_type, .. } = &norm {
             return Some(crate::middle_end::monomorphize::array_impl_target_name(
                 base_type,
@@ -2968,7 +3139,7 @@ impl C99Generator {
         // types collapse to the bare function-pointer type.
         if handle_name == "call"
             && matches!(
-                types::normalize_wrapper_type(&obj_ty),
+                obj_ty.clone(),
                 BaseType::Fn { .. } | BaseType::Lambda { .. } | BaseType::Method { .. }
             )
         {
@@ -2978,6 +3149,23 @@ impl C99Generator {
                 codes.push(self.visit_expr(arg)?);
             }
             return Ok(format!("{}({})", code, codes.join(", ")));
+        }
+        // Pointer-field wrappers around function types (`mutRef<Fn>`,
+        // `ref<Fn>`, ...) invoke the referenced function through their
+        // `ptr` field — the blueprint `call` handle body is
+        // `(*this.ptr)(...args)`.
+        if handle_name == "call" && self.ptr_field_is_fn(&obj_ty) {
+            let code = self.visit_expr(object)?;
+            let member = if matches!(object, Expr::This) {
+                "this->ptr".to_string()
+            } else {
+                format!("({}).ptr", code)
+            };
+            let mut codes = Vec::with_capacity(args.len());
+            for arg in args {
+                codes.push(self.visit_expr(arg)?);
+            }
+            return Ok(format!("{}({})", member, codes.join(", ")));
         }
         // `x-.copy()` on value types is a no-op copy in C99 — primitives,
         // `str`, and pointer-like values are already copied by assignment
@@ -3028,74 +3216,65 @@ impl C99Generator {
             if primitive_display {
                 let code = self.visit_expr(object)?;
                 match &obj_ty {
-                BaseType::Str => return Ok(code),
-                BaseType::UStr => {
-                    self.runtime_helpers
-                        .insert(crate::backend::c::runtime::C99RuntimeHelper::Ustr);
-                    return Ok(format!(
-                        "__fl_ustr_to_utf8((const uint32_t*)({}))",
-                        code
-                    ));
-                }
-                BaseType::Array { base_type, .. }
-                    if matches!(base_type.as_ref(), BaseType::Char) =>
-                {
-                    return Ok(code);
-                }
-                BaseType::Array { base_type, .. }
-                    if matches!(base_type.as_ref(), BaseType::UChar) =>
-                {
-                    self.runtime_helpers
-                        .insert(crate::backend::c::runtime::C99RuntimeHelper::Ustr);
-                    return Ok(format!(
-                        "__fl_ustr_to_utf8((const uint32_t*)({}))",
-                        code
-                    ));
-                }
-                BaseType::Bool => {
-                    return Ok(format!("(({}) ? \"true\" : \"false\")", code));
-                }
-                BaseType::Int(_) | BaseType::ISize => {
-                    self.runtime_helpers
-                        .insert(crate::backend::c::runtime::C99RuntimeHelper::AsStr);
-                    return Ok(format!(
-                        "__fl_as_str_primitive((__fl_as_str_value){{.signed_value = (long long)({})}}, 0)",
-                        code
-                    ));
-                }
-                BaseType::UInt(_) | BaseType::USize => {
-                    self.runtime_helpers
-                        .insert(crate::backend::c::runtime::C99RuntimeHelper::AsStr);
-                    return Ok(format!(
-                        "__fl_as_str_primitive((__fl_as_str_value){{.unsigned_value = (unsigned long long)({})}}, 1)",
-                        code
-                    ));
-                }
-                BaseType::Float(_) => {
-                    self.runtime_helpers
-                        .insert(crate::backend::c::runtime::C99RuntimeHelper::AsStr);
-                    return Ok(format!(
-                        "__fl_as_str_primitive((__fl_as_str_value){{.float_value = (double)({})}}, 2)",
-                        code
-                    ));
-                }
-                BaseType::Char => {
-                    self.runtime_helpers
-                        .insert(crate::backend::c::runtime::C99RuntimeHelper::AsStr);
-                    return Ok(format!(
-                        "__fl_as_str_primitive((__fl_as_str_value){{.char_value = (char)({})}}, 3)",
-                        code
-                    ));
-                }
-                BaseType::UChar => {
-                    self.runtime_helpers
-                        .insert(crate::backend::c::runtime::C99RuntimeHelper::Ustr);
-                    return Ok(format!(
-                        "__fl_codepoint_str((uint32_t)({}))",
-                        code
-                    ));
-                }
-                _ => {}
+                    BaseType::Str => return Ok(code),
+                    BaseType::UStr => {
+                        self.runtime_helpers
+                            .insert(crate::backend::c::runtime::C99RuntimeHelper::Ustr);
+                        return Ok(format!("__fl_ustr_to_utf8((const uint32_t*)({}))", code));
+                    }
+                    BaseType::Array { base_type, .. }
+                        if matches!(base_type.as_ref(), BaseType::Char) =>
+                    {
+                        return Ok(code);
+                    }
+                    BaseType::Array { base_type, .. }
+                        if matches!(base_type.as_ref(), BaseType::UChar) =>
+                    {
+                        self.runtime_helpers
+                            .insert(crate::backend::c::runtime::C99RuntimeHelper::Ustr);
+                        return Ok(format!("__fl_ustr_to_utf8((const uint32_t*)({}))", code));
+                    }
+                    BaseType::Bool => {
+                        return Ok(format!("(({}) ? \"true\" : \"false\")", code));
+                    }
+                    BaseType::Int(_) | BaseType::ISize => {
+                        self.runtime_helpers
+                            .insert(crate::backend::c::runtime::C99RuntimeHelper::AsStr);
+                        return Ok(format!(
+                            "__fl_as_str_primitive((__fl_as_str_value){{.signed_value = (long long)({})}}, 0)",
+                            code
+                        ));
+                    }
+                    BaseType::UInt(_) | BaseType::USize => {
+                        self.runtime_helpers
+                            .insert(crate::backend::c::runtime::C99RuntimeHelper::AsStr);
+                        return Ok(format!(
+                            "__fl_as_str_primitive((__fl_as_str_value){{.unsigned_value = (unsigned long long)({})}}, 1)",
+                            code
+                        ));
+                    }
+                    BaseType::Float(_) => {
+                        self.runtime_helpers
+                            .insert(crate::backend::c::runtime::C99RuntimeHelper::AsStr);
+                        return Ok(format!(
+                            "__fl_as_str_primitive((__fl_as_str_value){{.float_value = (double)({})}}, 2)",
+                            code
+                        ));
+                    }
+                    BaseType::Char => {
+                        self.runtime_helpers
+                            .insert(crate::backend::c::runtime::C99RuntimeHelper::AsStr);
+                        return Ok(format!(
+                            "__fl_as_str_primitive((__fl_as_str_value){{.char_value = (char)({})}}, 3)",
+                            code
+                        ));
+                    }
+                    BaseType::UChar => {
+                        self.runtime_helpers
+                            .insert(crate::backend::c::runtime::C99RuntimeHelper::Ustr);
+                        return Ok(format!("__fl_codepoint_str((uint32_t)({}))", code));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -3145,7 +3324,7 @@ impl C99Generator {
         let obj_ty = self.expr_type(object);
         // Plain C indexing for dynamic arrays, raw pointers, and `str`.
         let is_plain = matches!(
-            obj_ty.as_ref().map(types::normalize_wrapper_type),
+            obj_ty.clone(),
             Some(
                 BaseType::Array { .. }
                     | BaseType::RawPointer(_)
@@ -3205,9 +3384,8 @@ impl C99Generator {
         expected: Option<&BaseType>,
     ) -> String {
         let mut out = code.to_string();
-        let mut ty = types::normalize_wrapper_type(from);
-        let expected_ct =
-            expected.and_then(|e| types::c_type(&types::normalize_wrapper_type(e)).ok());
+        let mut ty = (from).clone();
+        let expected_ct = expected.and_then(|e| types::c_type(&(e).clone()).ok());
         let current_ct = types::c_type(&ty).ok();
         if expected_ct.is_some() && expected_ct == current_ct {
             return out;
@@ -3221,7 +3399,7 @@ impl C99Generator {
             ty = payload.clone();
         }
         // mutRef<T>/pointer<T> collapsed to `T*` -> deref to `T`
-        if let BaseType::RawPointer(inner) = types::normalize_wrapper_type(&ty)
+        if let BaseType::RawPointer(inner) = ty.clone()
             && expected_ct.is_some()
             && types::c_type(&inner).ok().as_deref() == expected_ct.as_deref()
         {
@@ -3356,7 +3534,7 @@ impl C99Generator {
         if candidates.is_empty() {
             return None;
         }
-        let norm_obj = types::normalize_wrapper_type(object_ty);
+        let norm_obj = (object_ty).clone();
         let compatible: Vec<&crate::backend::c::generator::FnSig> = candidates
             .into_iter()
             .filter(|f| {
@@ -3399,8 +3577,8 @@ impl C99Generator {
     /// overload disambiguation. Never rejects — implicit conversions keep
     /// every pairing viable, scoring only reorders candidates.
     pub(crate) fn param_arg_match_score(param: &BaseType, arg: &BaseType) -> i32 {
-        let param = types::normalize_wrapper_type(param);
-        let arg = types::normalize_wrapper_type(arg);
+        let param = (param).clone();
+        let arg = (arg).clone();
         if param == arg {
             return 4;
         }
@@ -3622,15 +3800,11 @@ impl C99Generator {
                 .params
                 .get(arg_index + parameter_offset)
                 .map(|(_, ty)| ty.clone());
-            let code =
-                self.visit_expr_with_expected_type(arg, expected_type.as_ref())?;
+            let code = self.visit_expr_with_expected_type(arg, expected_type.as_ref())?;
             // Meta-type parameters (`function`, `object`) erase to `void*`;
             // wrap the argument so functions, structs, and scalars all
             // convert without -Werror diagnostics.
-            let code = if expected_type
-                .as_ref()
-                .is_some_and(Self::is_meta_type)
-            {
+            let code = if expected_type.as_ref().is_some_and(Self::is_meta_type) {
                 self.meta_arg_code(arg, &code)?
             } else {
                 code
@@ -3657,7 +3831,7 @@ impl C99Generator {
             // Collapsed smart-pointer wrappers (`mutRef<T>` etc.) lower to
             // `T*`; their default is a null pointer, not a struct literal.
             if let Some(ty) = param_ty {
-                let normalized = types::normalize_wrapper_type(ty);
+                let normalized = (ty).clone();
                 if matches!(normalized, BaseType::RawPointer(_) | BaseType::Address(_))
                     && let Ok(ct) = types::c_type(&normalized)
                 {
@@ -3728,14 +3902,12 @@ impl C99Generator {
                     _ => match operand {
                         // `T x[] = [a, b]` lowers to a dynamic array type but
                         // the declaration recorded its element count.
-                        Expr::Identifier(name) => self
-                            .array_lengths
-                            .get(name)
-                            .copied()
-                            .ok_or_else(|| {
+                        Expr::Identifier(name) => {
+                            self.array_lengths.get(name).copied().ok_or_else(|| {
                                 "C99 variadic spread requires a fixed-size array or string literal"
                                     .to_string()
-                            })?,
+                            })?
+                        }
                         _ => {
                             return Err(
                                 "C99 variadic spread requires a fixed-size array or string literal"
@@ -3826,7 +3998,7 @@ impl C99Generator {
         expected: &BaseType,
     ) -> Option<String> {
         use crate::backend::c::runtime::C99RuntimeHelper;
-        let expected = types::normalize_wrapper_type(expected);
+        let expected = (expected).clone();
         let is_char_buf = |ty: &BaseType| {
             matches!(ty, BaseType::Array { base_type, size }
                 if size.is_none() && matches!(base_type.as_ref(), BaseType::Char))
@@ -3932,12 +4104,8 @@ impl C99Generator {
     /// designators and pointers convert directly, aggregates are passed
     /// by address, and scalars go through `intptr_t`.
     fn meta_arg_code(&self, arg: &Expr, code: &str) -> Result<String, String> {
-        let arg_ty = self
-            .expr_type(arg)
-            .or_else(|| self.print_expr_type(arg));
-        let normalized = arg_ty
-            .as_ref()
-            .map(types::normalize_wrapper_type);
+        let arg_ty = self.expr_type(arg).or_else(|| self.print_expr_type(arg));
+        let normalized = arg_ty.clone();
         let out = match normalized.as_ref() {
             Some(
                 BaseType::Struct { .. }
@@ -3964,20 +4132,17 @@ impl C99Generator {
     }
 
     /// Converts an expression to a NUL-terminated `const char*` for string
-    /// concatenation, mirroring FastLang's generic `add<Other>` impl which
+    /// concatenation, mirroring Lama's generic `add<Other>` impl which
     /// appends `other.as_str()`. Returns `None` when the type has no string
     /// conversion (caller falls back to the raw operator).
     fn expr_to_cstr(&mut self, expr: &Expr) -> Result<Option<String>, String> {
         use crate::backend::c::runtime::C99RuntimeHelper;
-        let Some(ty) = self
-            .expr_type(expr)
-            .or_else(|| self.print_expr_type(expr))
-        else {
+        let Some(ty) = self.expr_type(expr).or_else(|| self.print_expr_type(expr)) else {
             return Ok(None);
         };
-        let mut ty = types::normalize_wrapper_type(&ty);
+        let mut ty = ty.clone();
         while let BaseType::Type(inner) = &ty {
-            ty = types::normalize_wrapper_type(inner.as_ref());
+            ty = (inner.as_ref()).clone();
         }
         let code = self.visit_expr(expr)?;
         let out = match &ty {
@@ -3986,14 +4151,10 @@ impl C99Generator {
                 self.runtime_helpers.insert(C99RuntimeHelper::Ustr);
                 format!("__fl_ustr_to_utf8((const uint32_t*)({}))", code)
             }
-            BaseType::Array { base_type, .. }
-                if matches!(base_type.as_ref(), BaseType::Char) =>
-            {
+            BaseType::Array { base_type, .. } if matches!(base_type.as_ref(), BaseType::Char) => {
                 code
             }
-            BaseType::Array { base_type, .. }
-                if matches!(base_type.as_ref(), BaseType::UChar) =>
-            {
+            BaseType::Array { base_type, .. } if matches!(base_type.as_ref(), BaseType::UChar) => {
                 self.runtime_helpers.insert(C99RuntimeHelper::Ustr);
                 format!("__fl_ustr_to_utf8((const uint32_t*)({}))", code)
             }
@@ -4038,7 +4199,9 @@ impl C99Generator {
                 // User types stringify through their `as_str`/`display`
                 // handle, matching the generic impl's `other.as_str()`.
                 let handle = ["as_str", "display"].iter().find_map(|name| {
-                    self.find_handle_sig(&ty, name).cloned().map(|sig| (name, sig))
+                    self.find_handle_sig(&ty, name)
+                        .cloned()
+                        .map(|sig| (name, sig))
                 });
                 let Some((_, sig)) = handle else {
                     return Ok(None);
@@ -4120,13 +4283,20 @@ impl C99Generator {
                 } else if operator == "*" {
                     // `*p` yields the pointee type so `(*p).field` lowers to
                     // `.` access rather than `->`.
-                    match self
-                        .expr_type(operand)
-                        .map(|t| types::normalize_wrapper_type(&t))
-                    {
+                    match self.expr_type(operand) {
                         Some(BaseType::RawPointer(inner) | BaseType::Address(inner)) => {
                             Some(*inner)
                         }
+                        // `*wrapper` dereferences through the blueprint's
+                        // `ptr` field, yielding the pointee type.
+                        Some(operand_ty) if self.ptr_field_type(&operand_ty).is_some() => self
+                            .ptr_field_type(&operand_ty)
+                            .and_then(|ptr_ty| match ptr_ty {
+                                BaseType::RawPointer(inner)
+                                | BaseType::Address(inner)
+                                | BaseType::Type(inner) => Some(*inner),
+                                other => Some(other),
+                            }),
                         other => other,
                     }
                 } else {
@@ -4245,9 +4415,10 @@ impl C99Generator {
                 // `f(args)` on a `function`-typed value lowers to an
                 // `int64_t` cast-call.
                 if let Expr::Identifier(name) = callee.as_ref()
-                    && self.var_types.get(name).is_some_and(|ty| {
-                        Self::is_meta_type(&types::normalize_wrapper_type(ty))
-                    })
+                    && self
+                        .var_types
+                        .get(name)
+                        .is_some_and(|ty| Self::is_meta_type(&(ty).clone()))
                 {
                     return Some(BaseType::Int(Size::S64));
                 }
@@ -4297,37 +4468,10 @@ impl C99Generator {
             },
             Expr::PropertyAccess { object, property } => {
                 let obj_ty = self.expr_type(object)?;
-                // Collapsed smart-pointer wrappers: `.ptr` is `T*` and
-                // `.counter` is the (unused) `shared*` refcount pointer.
-                // The blueprint's declared field types still mention the
-                // generic parameter `T`, so resolve them structurally here.
-                if types::is_pointer_wrapper(&obj_ty) {
-                    match property.as_str() {
-                        "ptr" => {
-                            if let BaseType::Blueprint { generics, .. }
-                            | BaseType::Struct { generics, .. } = &obj_ty
-                                && let Some(inner) = generics.first()
-                            {
-                                return Some(BaseType::RawPointer(Box::new(inner.clone())));
-                            }
-                        }
-                        "counter" => {
-                            return Some(BaseType::RawPointer(Box::new(BaseType::Blueprint {
-                                name: "shared".to_string(),
-                                generics: Vec::new(),
-                                fields: Box::default(),
-                                methods: Box::default(),
-                            })));
-                        }
-                        _ => {}
-                    }
-                }
                 // `ptr->field` / `ptr.field` on `T*`/`ref<T>` receivers
                 // resolves the field on the pointee type.
                 let field_owner = match &obj_ty {
-                    BaseType::RawPointer(inner) | BaseType::Address(inner) => {
-                        inner.as_ref()
-                    }
+                    BaseType::RawPointer(inner) | BaseType::Address(inner) => inner.as_ref(),
                     other => other,
                 };
                 match field_owner {
@@ -4369,9 +4513,9 @@ impl C99Generator {
             } => self
                 .expr_type(then_branch)
                 .or_else(|| self.expr_type(else_branch)),
-            Expr::BlockExpr { final_expr, .. } => final_expr
-                .as_ref()
-                .and_then(|f| self.expr_type(f)),
+            Expr::BlockExpr { final_expr, .. } => {
+                final_expr.as_ref().and_then(|f| self.expr_type(f))
+            }
             Expr::IndexAccess { object, indices } => {
                 // `EnumType[N]` yields the enum type itself.
                 if indices.len() == 1
@@ -4387,7 +4531,7 @@ impl C99Generator {
                     });
                 }
                 let obj_ty = self.expr_type(object)?;
-                match types::normalize_wrapper_type(&obj_ty) {
+                match obj_ty.clone() {
                     // `str[i]` yields a byte; `ustr[i]` a `uchar` code point.
                     BaseType::Str => Some(BaseType::Char),
                     BaseType::UStr => Some(BaseType::UChar),
@@ -4409,8 +4553,7 @@ impl C99Generator {
                 if handle_name == "call"
                     && let BaseType::Fn { return_type, .. }
                     | BaseType::Lambda { return_type, .. }
-                    | BaseType::Method { return_type, .. } =
-                        types::normalize_wrapper_type(&obj_ty)
+                    | BaseType::Method { return_type, .. } = obj_ty.clone()
                 {
                     return Some(*return_type);
                 }
@@ -4482,10 +4625,7 @@ impl C99Generator {
                 // Best-effort signature for `var_types`/expected-type
                 // propagation; concrete types are resolved again at
                 // lowering time by `resolve_lambda_signature`.
-                let expected = self
-                    .current_expected_type
-                    .as_ref()
-                    .map(types::normalize_wrapper_type);
+                let expected = self.current_expected_type.clone();
                 let exp_params = match &expected {
                     Some(
                         BaseType::Lambda { params, .. }
@@ -4531,6 +4671,7 @@ impl C99Generator {
                     return_type: Box::new(ret),
                 })
             }
+            Expr::Cast { target_type, .. } => Some(target_type.clone()),
             _ => None,
         }
     }
@@ -4549,10 +4690,11 @@ impl C99Generator {
             return Ok(None);
         }
         let handle_name = handle.as_str();
-        let Some(struct_name) = self.struct_name_of(left) else {
-            return Ok(None);
-        };
-        let Some(c_name) = self.find_handle_c_name(&struct_name, handle_name) else {
+        let c_name = self
+            .struct_handle_names(left)
+            .iter()
+            .find_map(|name| self.find_handle_c_name(name, handle_name));
+        let Some(c_name) = c_name else {
             return Ok(None);
         };
         self.note_called_speculative(&c_name);
@@ -4576,10 +4718,11 @@ impl C99Generator {
             "-" => "negate",
             _ => return Ok(None),
         };
-        let Some(struct_name) = self.struct_name_of(operand) else {
-            return Ok(None);
-        };
-        let Some(c_name) = self.find_handle_c_name(&struct_name, handle_name) else {
+        let c_name = self
+            .struct_handle_names(operand)
+            .iter()
+            .find_map(|name| self.find_handle_c_name(name, handle_name));
+        let Some(c_name) = c_name else {
             return Ok(None);
         };
         self.note_called_speculative(&c_name);
@@ -4642,9 +4785,9 @@ impl C99Generator {
     /// `Expr` is no longer available; the receiver is `&code` for plain
     /// identifiers and a compound-literal copy otherwise.
     fn display_print_value(&mut self, code: &str, ty: &BaseType) -> Option<(String, BaseType)> {
-        let mut printable_ty = types::normalize_wrapper_type(ty);
+        let mut printable_ty = (ty).clone();
         while let BaseType::Type(inner) = &printable_ty {
-            printable_ty = types::normalize_wrapper_type(inner);
+            printable_ty = (**inner).clone();
         }
         let is_displayable = matches!(
             printable_ty,
@@ -4683,10 +4826,7 @@ impl C99Generator {
         if matches!(expr, Expr::This) {
             return Ok(code.to_string());
         }
-        if let Some(norm) = self
-            .expr_type(expr)
-            .map(|t| types::normalize_wrapper_type(&t))
-        {
+        if let Some(norm) = self.expr_type(expr) {
             // `this`/pointer receivers pass through, lvalues take `&`,
             // rvalues are materialized through a compound-literal array
             // element. Any type that already lowers to a C pointer
@@ -4708,6 +4848,9 @@ impl C99Generator {
                 | Expr::PropertyAccess { .. }
                 | Expr::IndexAccess { .. }
                 | Expr::This
+        ) || matches!(
+            expr,
+            Expr::UnaryOp { operator, .. } if operator == "*"
         );
         if is_lvalue {
             return Ok(format!("&{}", code));
@@ -4740,12 +4883,7 @@ impl C99Generator {
         if args.is_empty() {
             return Ok(None);
         }
-        let Some(def) = self
-            .structs
-            .iter()
-            .find(|s| s.name == c_type_name)
-            .cloned()
-        else {
+        let Some(def) = self.structs.iter().find(|s| s.name == c_type_name).cloned() else {
             return Ok(None);
         };
         let mut parts = Vec::new();
@@ -4777,12 +4915,7 @@ impl C99Generator {
         c_type_name: &str,
         args: &[Expr],
     ) -> Result<Option<String>, String> {
-        let Some(def) = self
-            .structs
-            .iter()
-            .find(|s| s.name == c_type_name)
-            .cloned()
-        else {
+        let Some(def) = self.structs.iter().find(|s| s.name == c_type_name).cloned() else {
             return Ok(None);
         };
         let defaults: std::collections::HashMap<String, (BaseType, Expr)> = self
@@ -4799,22 +4932,34 @@ impl C99Generator {
                 let code = self.visit_expr_with_expected_type(arg, Some(field_ty))?;
                 parts.push(format!(".{} = {}", field_name, code));
             } else if let Some((default_ty, default_expr)) = defaults.get(field_name) {
-                let code =
-                    self.visit_expr_with_expected_type(default_expr, Some(default_ty))?;
+                let code = self.visit_expr_with_expected_type(default_expr, Some(default_ty))?;
                 parts.push(format!(".{} = {}", field_name, code));
             }
         }
-        Ok(Some(format!(
-            "({}){{{}}}",
-            c_type_name,
-            parts.join(", ")
-        )))
+        Ok(Some(format!("({}){{{}}}", c_type_name, parts.join(", "))))
     }
 
-    /// Returns the struct/blueprint name of an expression's type, if any.
-    pub(crate) fn struct_name_of(&self, expr: &Expr) -> Option<String> {
-        self.expr_type(expr)
-            .and_then(|t| t.blueprint_name().map(|s| s.to_string()))
+    /// Candidate impl-target names for handle lookup on `expr`'s type:
+    /// the lowered C name (monomorphized `__fl_*` name for generics) and
+    /// the written blueprint/struct name, deduplicated.
+    pub(crate) fn struct_handle_names(&self, expr: &Expr) -> Vec<String> {
+        let Some(t) = self.expr_type(expr) else {
+            return Vec::new();
+        };
+        // Only named aggregate types participate in handle dispatch;
+        // primitives keep builtin operator semantics.
+        let Some(bn) = t.blueprint_name() else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        if let Ok(ct) = types::c_type(&t) {
+            names.push(ct);
+        }
+        let bn = bn.to_string();
+        if !names.contains(&bn) {
+            names.push(bn);
+        }
+        names
     }
 
     /// Finds the mangled C name of an instance handle method on a struct.

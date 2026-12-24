@@ -1,4 +1,4 @@
-//! C99 type mapping for FastLang `BaseType`.
+//! C99 type mapping for Lama `BaseType`.
 
 use crate::frontend::parser::ast::{BaseType, Expr, Size};
 
@@ -55,63 +55,10 @@ pub fn parameter_type(param: &crate::frontend::parser::ast::Param) -> BaseType {
     crate::frontend::parser::ast::type_from_expr(default)
 }
 
-/// Smart-pointer wrapper blueprints that lower to a plain pointer to their
-/// first type argument in C99. The `shared* counter` reference-counting
-/// machinery is C++-only; every use site (method forwarding, `del`,
-/// assignment, `Option` payloads) already handles `T*` receivers, and `del`
-/// on the pointer frees the pointee — matching `unique` ownership and
-/// remaining leak-tolerant for shared `mutRef`/`pointer` aliases.
-/// `iterator` is deliberately excluded: it carries `idx`/`total` state that
-/// a bare pointer cannot represent. `ref` borrows are still collapsed —
-/// `del` on them is rejected by the analyzer before codegen, so the borrow
-/// never reaches `__fl_free`.
-pub fn normalize_wrapper_type(bt: &BaseType) -> BaseType {
-    const WRAPPERS: &[&str] = &["mutRef", "pointer", "unique", "ref"];
-    let (name, generics) = match bt {
-        BaseType::Blueprint { name, generics, .. } | BaseType::Struct { name, generics, .. } => {
-            (name.as_str(), generics.as_slice())
-        }
-        _ => return bt.clone(),
-    };
-    let leaf = name.rsplit("::").next().unwrap_or(name);
-    if WRAPPERS.contains(&leaf)
-        && let Some(inner) = generics.first()
-    {
-        // Function types already decay to pointers; `ref<Fn<...>>` and
-        // friends lower to the bare function-pointer type, not `Fn**`.
-        if matches!(
-            inner,
-            BaseType::Fn { .. } | BaseType::Lambda { .. } | BaseType::Method { .. }
-        ) {
-            return inner.clone();
-        }
-        return BaseType::RawPointer(Box::new(inner.clone()));
-    }
-    bt.clone()
-}
-
-/// True when `bt` is a smart-pointer wrapper blueprint (`mutRef<T>`,
-/// `pointer<T>`, `unique<T>`, `ref<T>`) that `normalize_wrapper_type`
-/// collapses to `T*`. Used to keep `.ptr`/`.counter` field accesses
-/// meaningful at collapsed use sites.
-pub fn is_pointer_wrapper(bt: &BaseType) -> bool {
-    const WRAPPERS: &[&str] = &["mutRef", "pointer", "unique", "ref"];
-    let (name, generics) = match bt {
-        BaseType::Blueprint { name, generics, .. } | BaseType::Struct { name, generics, .. } => {
-            (name.as_str(), generics.as_slice())
-        }
-        _ => return false,
-    };
-    let leaf = name.rsplit("::").next().unwrap_or(name);
-    WRAPPERS.contains(&leaf) && !generics.is_empty()
-}
-
-/// Maps a FastLang `BaseType` to a C99 type spelling.
+/// Maps a Lama `BaseType` to a C99 type spelling.
 ///
 /// Returns `Err` with a diagnostic for any type outside the C99 MVP subset.
 pub fn c_type(bt: &BaseType) -> Result<String, String> {
-    let normalized = normalize_wrapper_type(bt);
-    let bt = &normalized;
     match bt {
         BaseType::Tuple(_) => Ok(bt.tuple_struct_name().unwrap()),
         BaseType::Int(Size::S8) => Ok("int8_t".to_string()),
@@ -138,8 +85,27 @@ pub fn c_type(bt: &BaseType) -> Result<String, String> {
         BaseType::UStr => Ok("uint32_t*".to_string()),
         BaseType::Bool => Ok("bool".to_string()),
         BaseType::Void => Ok("void".to_string()),
-        BaseType::RawPointer(inner) | BaseType::Address(inner) => {
+        BaseType::RawPointer(inner) => {
+            // Function types already decay to pointers; `fn*` is the
+            // function pointer itself, not a pointer to it.
+            if matches!(
+                inner.as_ref(),
+                BaseType::Fn { .. } | BaseType::Lambda { .. } | BaseType::Method { .. }
+            ) {
+                return c_type(inner);
+            }
             Ok(format!("{}*", c_type(inner)?))
+        }
+        // `T&` is an immutable reference (matches C++ `const T&`): it lowers
+        // to `const T*` so the C compiler reinforces read-only access.
+        BaseType::Address(inner) => {
+            if matches!(
+                inner.as_ref(),
+                BaseType::Fn { .. } | BaseType::Lambda { .. } | BaseType::Method { .. }
+            ) {
+                return c_type(inner);
+            }
+            Ok(format!("const {}*", c_type(inner)?))
         }
         // Dynamic arrays lower to pointers to the element type in C99.
         BaseType::Array { base_type, .. } => Ok(format!("{}*", c_type(base_type)?)),
@@ -189,7 +155,7 @@ pub fn c_type(bt: &BaseType) -> Result<String, String> {
         }
         BaseType::Type(inner) => c_type(inner),
         // Opaque handles: `auto`/`unknown` in extern `@c` signatures (C
-        // pointers like `sqlite3*`, `pthread_t`, `FILE*`) and FastLang
+        // pointers like `sqlite3*`, `pthread_t`, `FILE*`) and Lama
         // functions with inferred/opaque types lower to `void*`.
         BaseType::Auto | BaseType::Unknown => Ok("void*".to_string()),
         // Meta-types (`function`, `object`, `identifier`, `expr`, ...) are
@@ -353,7 +319,7 @@ pub fn collect_fn_ptr_typedefs(
     bt: &BaseType,
     definitions: &mut std::collections::BTreeMap<String, String>,
 ) -> Result<(), String> {
-    match normalize_wrapper_type(bt) {
+    match (bt).clone() {
         BaseType::Fn {
             params,
             return_type,
@@ -430,7 +396,7 @@ fn fn_ptr_ret(return_type: &BaseType) -> Result<String, String> {
 /// If `bt` is a function type (`Fn`/`Lambda`/`Method`, including inside
 /// collapsed wrappers), returns its `(params, return_type)` signature.
 pub fn fn_signature(bt: &BaseType) -> Option<(Vec<BaseType>, BaseType)> {
-    match normalize_wrapper_type(bt) {
+    match (bt).clone() {
         BaseType::Fn {
             params,
             return_type,

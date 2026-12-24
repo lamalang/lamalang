@@ -46,6 +46,10 @@ impl ScopeContext {
 pub struct MemoryTracker {
     pub heap_allocated_vars: HashSet<String>,
     pub deleted_vars: HashSet<String>,
+    /// Variables initialized from a borrowed address or copied from another
+    /// tracked borrowed value. Explicit deletion is rejected for these names.
+    pub borrowed_vars: HashSet<String>,
+    pub borrowed_scopes: Vec<HashSet<String>>,
 }
 
 impl MemoryTracker {
@@ -98,6 +102,29 @@ pub struct SemanticAnalyzer {
     pub type_generic_defaults: HashMap<String, HashMap<String, BaseType>>,
     /// Default type arguments by function name: fn name -> (param name -> default).
     pub fn_generic_defaults: HashMap<String, HashMap<String, BaseType>>,
+    pub imported_global_names: HashSet<String>,
+}
+
+fn global_variable_names(ast: &[Stmt]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for stmt in ast {
+        let Stmt::Declaration(decl) = stmt else {
+            continue;
+        };
+        match decl {
+            Decl::VarDecl { name, .. } | Decl::ArrayDecl { name, .. } => {
+                names.insert(name.clone());
+            }
+            Decl::DestructureDecl { assignments, .. } => {
+                names.extend(assignments.iter().map(|(name, _, _)| name.clone()));
+            }
+            Decl::ObjectDestructureDecl { fields, .. } => {
+                names.extend(fields.iter().map(|(_, name)| name.clone()));
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 impl SemanticAnalyzer {
@@ -127,6 +154,7 @@ impl SemanticAnalyzer {
             fn_implementations: Vec::new(),
             type_generic_defaults: HashMap::new(),
             fn_generic_defaults: HashMap::new(),
+            imported_global_names: HashSet::new(),
         };
         analyzer.import_metadata();
         analyzer
@@ -145,6 +173,9 @@ impl SemanticAnalyzer {
     }
 
     pub(crate) fn enter_scope(&mut self) {
+        self.memory
+            .borrowed_scopes
+            .push(self.memory.borrowed_vars.clone());
         let new_env = Environment::with_parent(Rc::clone(&self.current_env));
         self.current_env = new_env;
     }
@@ -233,9 +264,61 @@ impl SemanticAnalyzer {
             .clone()
             .expect("Cannot leave global scope");
         self.current_env = parent;
+        if let Some(previous) = self.memory.borrowed_scopes.pop() {
+            self.memory.borrowed_vars = previous;
+        }
     }
 
     pub fn analyze(&mut self, ast: &Vec<Stmt>) -> Result<(), String> {
+        let bare_anchor_macros = ast
+            .iter()
+            .filter_map(|stmt| match stmt {
+                Stmt::Declaration(Decl::MacroDecl { name, pattern, .. })
+                    if matches!(
+                        pattern.as_slice(),
+                        [MacroPatternItem::Keyword(MacroKeyword::Custom(anchor))] if anchor == name
+                    ) =>
+                {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
+        let declared_globals = global_variable_names(ast);
+        let current_symbols = self.current_env.borrow();
+        for macro_name in &bare_anchor_macros {
+            if declared_globals.contains(macro_name)
+                || self.imported_global_names.contains(macro_name)
+                || matches!(
+                    current_symbols
+                        .symbols
+                        .get(macro_name)
+                        .map(|symbol| &symbol.kind),
+                    Some(SymbolKind::Variable { .. })
+                )
+            {
+                return Err(format!(
+                    "Semantic Error: bare-anchor macro '{}' conflicts with a global variable of the same name",
+                    macro_name
+                ));
+            }
+        }
+        for global_name in &declared_globals {
+            if matches!(
+                current_symbols
+                    .symbols
+                    .get(global_name)
+                    .map(|symbol| &symbol.kind),
+                Some(SymbolKind::Macro { .. })
+            ) {
+                return Err(format!(
+                    "Semantic Error: global variable '{}' conflicts with an imported bare-anchor macro of the same name",
+                    global_name
+                ));
+            }
+        }
+        drop(current_symbols);
+
         // Pass 0: Pre-register @compile members, macros, and impl metadata so declaration order in file does not matter
         for stmt in ast {
             if let Stmt::Declaration(decl) = stmt

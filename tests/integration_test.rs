@@ -130,8 +130,8 @@ fn missing_expected_line(output: &str, expected: &[String]) -> Option<String> {
 
 #[test]
 fn run_all_fs_tests() {
-    let backend = std::env::var("FASTLANG_BACKEND").unwrap_or_else(|_| "cpp".to_string());
-    let skip_web = std::env::var("FASTLANG_RUN_WEB_TESTS").is_err();
+    let backend = std::env::var("LAMA_BACKEND").unwrap_or_else(|_| "cpp".to_string());
+    let skip_web = std::env::var("LAMA_RUN_WEB_TESTS").is_err();
     run_directory_tests_with_options(
         Path::new("tests"),
         &backend,
@@ -154,13 +154,13 @@ fn run_all_examples() {
     );
 }
 
-/// Full `tests/*.fast` suite parity run through `--backend c99`. Reuses the
+/// Full `tests/*.lc` suite parity run through `--backend c99`. Reuses the
 /// unified directory runner: `fail_*` fixtures must fail with their
 /// `EXPECT_ERROR` diagnostic, `// INPUT:` feeds stdin, and `// EXPECT:`
 /// lines are matched in order against program stdout.
 #[test]
 fn run_c99_parity_tests() {
-    let skip_web = std::env::var("FASTLANG_RUN_WEB_TESTS").is_err();
+    let skip_web = std::env::var("LAMA_RUN_WEB_TESTS").is_err();
     run_directory_tests_with_options(
         Path::new("tests"),
         "c99",
@@ -172,7 +172,7 @@ fn run_c99_parity_tests() {
 
 #[test]
 fn run_interpreter_parity_tests() {
-    let skip_web = std::env::var("FASTLANG_RUN_WEB_TESTS").is_err();
+    let skip_web = std::env::var("LAMA_RUN_WEB_TESTS").is_err();
     run_directory_tests_with_options(Path::new("tests"), "i", 1, skip_web, Duration::from_secs(3));
 }
 #[test]
@@ -182,7 +182,7 @@ fn run_cranelift_aot_tests() {
 
 #[test]
 fn test_project_system_cli() {
-    let fast_bin = env!("CARGO_BIN_EXE_fast_lang");
+    let fast_bin = env!("CARGO_BIN_EXE_lama");
     let test_dir = std::path::PathBuf::from("target/test_projects");
     let _ = fs::remove_dir_all(&test_dir);
     fs::create_dir_all(&test_dir).unwrap();
@@ -190,19 +190,19 @@ fn test_project_system_cli() {
     let app_name = "sample_app";
     let app_dir = test_dir.join(app_name);
 
-    // 1. Test 'fast new'
+    // 1. Test 'lama new'
     let status_new = Command::new(fast_bin)
         .current_dir(&test_dir)
         .arg("new")
         .arg(app_name)
         .arg("-y")
         .status()
-        .expect("failed to run fast new");
-    assert!(status_new.success(), "fast new failed");
-    assert!(app_dir.join("Fast.toml").exists(), "Fast.toml should exist");
+        .expect("failed to run lama new");
+    assert!(status_new.success(), "lama new failed");
+    assert!(app_dir.join("Lama.toml").exists(), "Lama.toml should exist");
     assert!(
-        app_dir.join("src/main.fast").exists(),
-        "src/main.fast should exist"
+        app_dir.join("src/main.lc").exists(),
+        "src/main.lc should exist"
     );
 
     assert!(
@@ -210,15 +210,15 @@ fn test_project_system_cli() {
         "bin project should not have tests/ folder"
     );
 
-    // 2. Test 'fast run'
+    // 2. Test 'lama run'
     let output_run = Command::new(fast_bin)
         .current_dir(&app_dir)
         .arg("run")
         .output()
-        .expect("failed to run fast run");
+        .expect("failed to run lama run");
     assert!(
         output_run.status.success(),
-        "fast run failed: {}",
+        "lama run failed: {}",
         String::from_utf8_lossy(&output_run.stderr)
     );
     let stdout = String::from_utf8_lossy(&output_run.stdout);
@@ -229,7 +229,7 @@ fn test_project_system_cli() {
     );
 
     fs::write(
-        app_dir.join("src/main.fast"),
+        app_dir.join("src/main.lc"),
         "import std::fmt::*;\n#[test]\nfn run_test_entry() -> int32 { println(\"RUN_ATTRIBUTE_SELECTED\"); return 0; }\nfn main() -> int32 { println(\"MAIN_SHOULD_NOT_RUN\"); return 0; }\n",
     )
     .unwrap();
@@ -241,7 +241,7 @@ fn test_project_system_cli() {
         .expect("failed to run #[run(test)] target");
     assert!(
         output_run_target.status.success(),
-        "fast run test failed: {}",
+        "lama run test failed: {}",
         String::from_utf8_lossy(&output_run_target.stderr)
     );
     let run_target_stdout = String::from_utf8_lossy(&output_run_target.stdout);
@@ -249,12 +249,12 @@ fn test_project_system_cli() {
     assert!(!run_target_stdout.contains("MAIN_SHOULD_NOT_RUN"));
 
     fs::write(
-        app_dir.join("src/entrypoints.fast"),
+        app_dir.join("src/entrypoints.lc"),
         "#[run(module_entry)]\npublic fn module_entrypoint() -> int32 { return 42; }\n",
     )
     .unwrap();
     fs::write(
-        app_dir.join("src/main.fast"),
+        app_dir.join("src/main.lc"),
         "import std::fmt::*;\nimport entrypoints;\nfn main() -> int32 { println(\"MAIN_SHOULD_NOT_RUN\"); return 0; }\n",
     )
     .unwrap();
@@ -267,29 +267,29 @@ fn test_project_system_cli() {
     assert_eq!(
         output_module_target.status.code(),
         Some(42),
-        "cross-module fast run failed: stdout={}, stderr={}",
+        "cross-module lama run failed: stdout={}, stderr={}",
         String::from_utf8_lossy(&output_module_target.stdout),
         String::from_utf8_lossy(&output_module_target.stderr)
     );
 
     // Namespace-scoped imports: explicit imports expose qualified names only.
     fs::write(
-        app_dir.join("src/probe_mod.fast"),
+        app_dir.join("src/probe_mod.lc"),
         "import std::fmt::*;\npublic fn probe_value() -> int32 { println(\"PROBE_VALUE_CALLED\"); return 42; }\n",
     )
     .unwrap();
     fs::write(
-        app_dir.join("src/leaf_mod.fast"),
+        app_dir.join("src/leaf_mod.lc"),
         "public fn leaf_value() -> int32 { return 7; }\n",
     )
     .unwrap();
     fs::write(
-        app_dir.join("src/mid_mod.fast"),
+        app_dir.join("src/mid_mod.lc"),
         "public import leaf_mod;\npublic fn mid_value() -> int32 { return leaf_mod::leaf_value(); }\n",
     )
     .unwrap();
     let run_main = |main_src: &str| {
-        fs::write(app_dir.join("src/main.fast"), main_src).unwrap();
+        fs::write(app_dir.join("src/main.lc"), main_src).unwrap();
         Command::new(fast_bin)
             .current_dir(&app_dir)
             .arg("run")
@@ -396,8 +396,8 @@ fn test_project_system_cli() {
         "io.c must not be linked when io is unimported"
     );
 
-    // 3. Test 'fast run <script>'
-    let toml_path = app_dir.join("Fast.toml");
+    // 3. Test 'lama run <script>'
+    let toml_path = app_dir.join("Lama.toml");
     let toml_content = fs::read_to_string(&toml_path).unwrap();
     let updated_toml = toml_content.replace(
         "[scripts]",
@@ -419,13 +419,13 @@ fn test_project_system_cli() {
         script_out
     );
 
-    // 4. Test 'fast test' on bin project (should gracefully report no tests directory)
+    // 4. Test 'lama test' on bin project (should gracefully report no tests directory)
     let output_test = Command::new(fast_bin)
         .current_dir(&app_dir)
         .arg("test")
         .output()
-        .expect("failed to run fast test");
-    assert!(output_test.status.success(), "fast test failed");
+        .expect("failed to run lama test");
+    assert!(output_test.status.success(), "lama test failed");
     let test_out = String::from_utf8_lossy(&output_test.stdout);
     assert!(
         test_out.contains("No tests directory found"),
@@ -433,19 +433,19 @@ fn test_project_system_cli() {
         test_out
     );
 
-    // 5. Test 'fast clean'
+    // 5. Test 'lama clean'
     let status_clean = Command::new(fast_bin)
         .current_dir(&app_dir)
         .arg("clean")
         .status()
-        .expect("failed to run fast clean");
-    assert!(status_clean.success(), "fast clean failed");
+        .expect("failed to run lama clean");
+    assert!(status_clean.success(), "lama clean failed");
     assert!(
         !app_dir.join("build").exists(),
         "build/ should be removed after clean"
     );
 
-    // 5. Test 'fast new' library/module
+    // 5. Test 'lama new' library/module
     let lib_name = "sample_lib";
     let lib_dir = test_dir.join(lib_name);
     let status_lib_new = Command::new(fast_bin)
@@ -456,24 +456,24 @@ fn test_project_system_cli() {
         .arg("lib")
         .arg("-y")
         .status()
-        .expect("failed to run fast new lib");
-    assert!(status_lib_new.success(), "fast new lib failed");
+        .expect("failed to run lama new lib");
+    assert!(status_lib_new.success(), "lama new lib failed");
     assert!(
-        lib_dir.join("src/lib.fast").exists(),
-        "src/lib.fast should exist"
+        lib_dir.join("src/lib.lc").exists(),
+        "src/lib.lc should exist"
     );
     assert!(
-        lib_dir.join("tests/test_basic.fast").exists(),
+        lib_dir.join("tests/test_basic.lc").exists(),
         "library should scaffold test harness"
     );
 
-    // 6. Test 'fast build' on library
+    // 6. Test 'lama build' on library
     let status_lib_build = Command::new(fast_bin)
         .current_dir(&lib_dir)
         .arg("build")
         .status()
-        .expect("failed to run fast build on lib");
-    assert!(status_lib_build.success(), "fast build on lib failed");
+        .expect("failed to run lama build on lib");
+    assert!(status_lib_build.success(), "lama build on lib failed");
     assert!(
         lib_dir.join("build/sample_lib.hpp").exists(),
         "sample_lib.hpp should exist"
@@ -483,13 +483,13 @@ fn test_project_system_cli() {
         "sample_lib.o should exist"
     );
 
-    // 7. Test 'fast test' on library
+    // 7. Test 'lama test' on library
     let output_lib_test = Command::new(fast_bin)
         .current_dir(&lib_dir)
         .arg("test")
         .output()
-        .expect("failed to run fast test on lib");
-    assert!(output_lib_test.status.success(), "fast test on lib failed");
+        .expect("failed to run lama test on lib");
+    assert!(output_lib_test.status.success(), "lama test on lib failed");
     let lib_test_out = String::from_utf8_lossy(&output_lib_test.stdout);
     assert!(
         lib_test_out.contains("PASSED"),
@@ -503,6 +503,365 @@ fn test_project_system_cli() {
 
     // Cleanup
     let _ = fs::remove_dir_all(&test_dir);
+}
+
+#[test]
+fn legacy_names_load_with_warnings_and_new_names_take_priority() {
+    let lama_bin = env!("CARGO_BIN_EXE_lama");
+    let root = Path::new("target/lama_compatibility_tests");
+    let _ = fs::remove_dir_all(root);
+    let primary = root.join("primary");
+    fs::create_dir_all(primary.join("src")).unwrap();
+    fs::write(
+        primary.join("Lama.toml"),
+        "[package]\nname = \"primary\"\nversion = \"0.1.0\"\nmain = \"src/main.lc\"\nbackend = \"cpp\"\n",
+    )
+    .unwrap();
+    fs::write(
+        primary.join("Fast.toml"),
+        "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\nmain = \"src/main.fast\"\nbackend = \"cpp\"\n",
+    )
+    .unwrap();
+    fs::write(
+        primary.join("src/main.lc"),
+        "import std::fmt::*;\nimport choice;\nfn main() -> int32 { println(\"PRIMARY: \", choice::value()); return 0; }\n",
+    )
+    .unwrap();
+    fs::write(
+        primary.join("src/main.fast"),
+        "import std::fmt::*;\nfn main() -> int32 { println(\"LEGACY MANIFEST SELECTED\"); return 0; }\n",
+    )
+    .unwrap();
+    fs::write(
+        primary.join("src/choice.lc"),
+        "public fn value() -> int32 { return 1; }\n",
+    )
+    .unwrap();
+    fs::write(
+        primary.join("src/choice.fast"),
+        "public fn value() -> int32 { return 2; }\n",
+    )
+    .unwrap();
+    let preferred = Command::new(lama_bin)
+        .current_dir(&primary)
+        .arg("run")
+        .output()
+        .expect("failed to run project with both manifest and source names");
+    let preferred_stdout = String::from_utf8_lossy(&preferred.stdout);
+    let preferred_stderr = String::from_utf8_lossy(&preferred.stderr);
+    assert!(
+        preferred.status.success(),
+        "new-name project failed: stdout={preferred_stdout}, stderr={preferred_stderr}"
+    );
+    assert!(
+        preferred_stdout.contains("PRIMARY: 1"),
+        "{preferred_stdout}"
+    );
+    assert!(!preferred_stdout.contains("LEGACY MANIFEST SELECTED"));
+
+    let legacy = root.join("legacy");
+    fs::create_dir_all(legacy.join("src")).unwrap();
+    fs::write(
+        legacy.join("Fast.toml"),
+        "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\nbackend = \"cpp\"\n",
+    )
+    .unwrap();
+    fs::write(
+        legacy.join("src/main.fast"),
+        "import std::fmt::*;\nfn main() -> int32 { println(\"LEGACY FALLBACK\"); return 0; }\n",
+    )
+    .unwrap();
+    let fallback = Command::new(lama_bin)
+        .current_dir(&legacy)
+        .arg("run")
+        .output()
+        .expect("failed to run legacy project");
+    let fallback_stdout = String::from_utf8_lossy(&fallback.stdout);
+    let fallback_stderr = String::from_utf8_lossy(&fallback.stderr);
+    assert!(
+        fallback.status.success(),
+        "legacy project failed: stdout={fallback_stdout}, stderr={fallback_stderr}"
+    );
+    assert!(
+        fallback_stdout.contains("LEGACY FALLBACK"),
+        "{fallback_stdout}"
+    );
+    assert!(fallback_stderr.contains("Fast.toml"), "{fallback_stderr}");
+    assert!(fallback_stderr.contains(".fast"), "{fallback_stderr}");
+    assert!(fallback_stderr.contains("deprecated"), "{fallback_stderr}");
+    let _ = fs::remove_dir_all(root);
+}
+
+enum FixtureOutcome {
+    Passed(String),
+    Failed(String),
+    TimedOut(String),
+}
+
+fn run_directory_fixture(path: &Path, backend: &str, timeout: Duration) -> FixtureOutcome {
+    let filename = path.file_name().unwrap().to_str().unwrap().to_string();
+    let should_fail = filename.starts_with("fail_")
+        || filename.starts_with("fail-")
+        || filename.contains("_fail_")
+        || filename.contains("fail");
+    let parent = path.parent().unwrap_or(Path::new(""));
+    let base_name = filename.strip_suffix(".lc").unwrap_or(&filename);
+    let build_dir = parent.join("build").join(if backend == "c99" {
+        format!("c99_parity_{}", base_name)
+    } else {
+        format!("test_{}", base_name)
+    });
+    fs::create_dir_all(&build_dir).expect("failed to create fixture build directory");
+    let build_exe = build_dir.join(if cfg!(windows) {
+        format!("{}.exe", base_name)
+    } else {
+        base_name.to_string()
+    });
+    let build_cpp = build_dir.join(format!("{}.cpp", base_name));
+    let build_o = build_dir.join(format!("{}.o", base_name));
+    let build_ir = build_dir.join(format!("{}.ir", base_name));
+    let _ = fs::remove_file(&build_exe);
+    let _ = fs::remove_file(&build_cpp);
+    let _ = fs::remove_file(&build_o);
+    let _ = fs::remove_file(&build_ir);
+
+    let is_interpreter = backend == "i" || backend == "interpreter";
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lama"));
+    if is_interpreter {
+        cmd.arg("run").arg(path.to_str().unwrap());
+        cmd.arg("--backend").arg("interpreter");
+    } else {
+        cmd.arg(path.to_str().unwrap());
+        cmd.arg("-o").arg(build_exe.to_str().unwrap());
+        if backend == "cranelift" || backend == "native" {
+            cmd.arg("--backend").arg("cranelift").arg("--aot");
+        } else if backend == "c99" {
+            cmd.arg("--backend").arg("c99");
+        }
+    }
+
+    let (output, compile_timed_out) = if is_interpreter {
+        let input_data = {
+            let content = fs::read_to_string(path).unwrap_or_default();
+            let lines: Vec<&str> = content
+                .lines()
+                .filter_map(|line| line.find("// INPUT:").map(|idx| line[idx + 9..].trim()))
+                .collect();
+            if lines.is_empty() {
+                None
+            } else {
+                Some(lines.join("\n") + "\n")
+            }
+        };
+        run_fixture_with_timeout(cmd, input_data.as_deref().map(str::as_bytes), timeout)
+            .expect("failed to execute interpreter")
+    } else {
+        run_fixture_with_timeout(cmd, None, timeout).expect("failed to execute compiler")
+    };
+    let mut local_log = String::new();
+    let mut is_success = true;
+    let mut timed_out = false;
+
+    if compile_timed_out {
+        local_log.push_str(&format!(
+            "\n FAILED (Compiler Timeout): {} exceeded {:?}\n",
+            filename, timeout
+        ));
+        timed_out = true;
+    } else if should_fail {
+        if output.status.success() {
+            local_log.push_str(&format!(
+                "\n FAILED: Test {} was expected to fail but succeeded!\nStdout: {}\n",
+                filename,
+                String::from_utf8_lossy(&output.stdout)
+            ));
+            is_success = false;
+        } else {
+            let content = fs::read_to_string(path).unwrap();
+            let combined_err = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut missing_err = None;
+            for line in content.lines() {
+                if let Some(idx) = line.find("// EXPECT_ERROR:") {
+                    let expected_err = line[idx + 16..].trim();
+                    if !combined_err.contains(expected_err) {
+                        missing_err = Some(expected_err.to_string());
+                        break;
+                    }
+                }
+            }
+            if let Some(expected_err) = missing_err {
+                local_log.push_str(&format!(
+                    "\n FAILED (Missing Expected Error '{}'): {}\nStderr:\n{}\n",
+                    expected_err,
+                    filename,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+                is_success = false;
+            } else {
+                local_log.push_str(&format!(" PASSED (Expected Failure): {}\n", filename));
+            }
+        }
+    } else if !output.status.success() {
+        local_log.push_str(&format!(
+            "\n FAILED (Unexpected Failure): {}\nStdout:\n{}\nStderr:\n{}\n",
+            filename,
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+        is_success = false;
+    } else {
+        let content = fs::read_to_string(path).unwrap();
+        let mut expected_lines = Vec::new();
+        let mut compiler_expected_lines = Vec::new();
+        let mut input_lines = Vec::new();
+        let mut manual_run = false;
+        let mut in_block_comment = false;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.contains("/*") {
+                in_block_comment = true;
+            }
+            if trimmed.contains("*/") {
+                in_block_comment = false;
+                continue;
+            }
+            if in_block_comment {
+                continue;
+            }
+            if line.contains("// MANUAL_RUN") {
+                manual_run = true;
+            }
+            if let Some(idx) = line.find("// EXPECT:") {
+                expected_lines.push(line[idx + 10..].trim().to_string());
+            }
+            if let Some(idx) = line.find("// COMPILER_EXPECT:") {
+                compiler_expected_lines.push(line[idx + 19..].trim().to_string());
+            }
+            if let Some(idx) = line.find("// INPUT:") {
+                input_lines.push(line[idx + 9..].trim().to_string());
+            }
+        }
+
+        let compiler_stdout = String::from_utf8_lossy(&output.stdout);
+        if let Some(missing) = missing_expected_line(&compiler_stdout, &compiler_expected_lines) {
+            local_log.push_str(&format!(
+                "\n FAILED (Compiler Output Mismatch): {}\nExpected to find compiler output: '{}'\nCompiler output:\n{}\n",
+                filename, missing, compiler_stdout
+            ));
+            is_success = false;
+        }
+
+        if is_success && is_interpreter {
+            if !expected_lines.is_empty() {
+                let actual_lines: Vec<&str> = compiler_stdout
+                    .lines()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let mut expected_idx = 0;
+                for actual in actual_lines {
+                    if expected_idx < expected_lines.len()
+                        && actual == expected_lines[expected_idx]
+                    {
+                        expected_idx += 1;
+                    }
+                }
+                if expected_idx < expected_lines.len() {
+                    local_log.push_str(&format!(
+                        "\n FAILED (Output Mismatch): {}\nExpected to find: '{}'\nActual Output:\n{}\n",
+                        filename, expected_lines[expected_idx], compiler_stdout
+                    ));
+                    is_success = false;
+                } else {
+                    local_log.push_str(&format!(" PASSED: {}\n", filename));
+                }
+            } else {
+                local_log.push_str(&format!(" PASSED: {}\n", filename));
+            }
+        } else if is_success && !build_exe.exists() {
+            local_log.push_str(&format!(
+                "\n FAILED (Executable Not Found): {} (expected {:?})\n",
+                filename, build_exe
+            ));
+            is_success = false;
+        } else if is_success && manual_run {
+            local_log.push_str(&format!(
+                " PASSED (Compilation Verified / Manual Run Server): {}\n",
+                filename
+            ));
+        } else if is_success {
+            let input_data = if input_lines.is_empty() {
+                None
+            } else {
+                Some(input_lines.join("\n") + "\n")
+            };
+            let command = Command::new(&build_exe);
+            let (app_output, app_timed_out) = run_fixture_with_timeout(
+                command,
+                input_data.as_deref().map(str::as_bytes),
+                timeout,
+            )
+            .expect("failed to execute compiled app");
+            if app_timed_out {
+                local_log.push_str(&format!(
+                    "\n FAILED (Execution Timeout): {} ran for {:?}\n",
+                    filename, timeout
+                ));
+                timed_out = true;
+            } else if !app_output.status.success() {
+                local_log.push_str(&format!(
+                    "\n FAILED (Execution Error): {} exited with code {:?}\nStdout:\n{}\nStderr:\n{}\n",
+                    filename,
+                    app_output.status.code(),
+                    String::from_utf8_lossy(&app_output.stdout).trim(),
+                    String::from_utf8_lossy(&app_output.stderr).trim()
+                ));
+                is_success = false;
+            } else if !expected_lines.is_empty() {
+                let app_stdout = String::from_utf8_lossy(&app_output.stdout);
+                let actual_lines: Vec<&str> = app_stdout
+                    .lines()
+                    .map(|line| line.trim())
+                    .filter(|line| !line.is_empty())
+                    .collect();
+                let mut expected_idx = 0;
+                for actual in actual_lines {
+                    if expected_idx < expected_lines.len() && actual == expected_lines[expected_idx]
+                    {
+                        expected_idx += 1;
+                    }
+                }
+                if expected_idx < expected_lines.len() {
+                    local_log.push_str(&format!(
+                        "\n FAILED (Output Mismatch): {}\nExpected to find: '{}'\nActual Output:\n{}\n",
+                        filename, expected_lines[expected_idx], app_stdout
+                    ));
+                    is_success = false;
+                } else {
+                    local_log.push_str(&format!(" PASSED: {}\n", filename));
+                }
+            } else {
+                local_log.push_str(&format!(" PASSED: {}\n", filename));
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&build_exe);
+    let _ = fs::remove_file(&build_cpp);
+    let _ = fs::remove_file(&build_o);
+    let _ = fs::remove_file(&build_ir);
+
+    if timed_out {
+        FixtureOutcome::TimedOut(local_log)
+    } else if is_success {
+        FixtureOutcome::Passed(local_log)
+    } else {
+        FixtureOutcome::Failed(local_log)
+    }
 }
 
 fn run_directory_tests(test_dir: &Path, backend: &str) {
@@ -548,6 +907,7 @@ fn run_directory_tests_with_options(
     let passed_tests = Arc::new(Mutex::new(0));
     let failed_tests = Arc::new(Mutex::new(0));
     let logs = Arc::new(Mutex::new(String::new()));
+    let deferred_fixtures = Arc::new(Mutex::new(Vec::new()));
 
     let mut fixture_index = 0usize;
     for chunk in entries.chunks(max_concurrency) {
@@ -562,7 +922,17 @@ fn run_directory_tests_with_options(
             }
             let path = path.clone();
             let ext = path.extension().and_then(|s| s.to_str());
-            if !path.is_file() || (ext != Some("fast") && ext != Some("fs")) {
+            if !path.is_file() || ext != Some("lc") {
+                continue;
+            }
+            let support_only = fs::read_to_string(&path)
+                .map(|content| {
+                    content
+                        .lines()
+                        .any(|line| line.trim() == "// TEST_SUPPORT_ONLY")
+                })
+                .unwrap_or(false);
+            if support_only {
                 continue;
             }
 
@@ -570,26 +940,27 @@ fn run_directory_tests_with_options(
             let passed = Arc::clone(&passed_tests);
             let failed = Arc::clone(&failed_tests);
             let logs_arc = Arc::clone(&logs);
+            let deferred = Arc::clone(&deferred_fixtures);
 
             chunk_handles.push(thread::spawn(move || {
                 let filename = path.file_name().unwrap().to_str().unwrap().to_string();
-                if skip_web && filename == "24_web_and_fastreact.fast" {
+                if skip_web && filename == "24_web_and_fastreact.lc" {
                     println!(
-                        "--> Skipping {} (set FASTLANG_RUN_WEB_TESTS to run it)",
+                        "--> Skipping {} (set LAMA_RUN_WEB_TESTS to run it)",
                         filename
                     );
                     return;
                 }
-                if filename == "23_native_syscalls.fast"
-                    && std::env::var("FASTLANG_RUN_SYS_TESTS").is_err()
+                if filename == "23_native_syscalls.lc"
+                    && std::env::var("LAMA_RUN_SYS_TESTS").is_err()
                 {
                     println!(
-                        "--> Skipping {} (set FASTLANG_RUN_SYS_TESTS to run it)",
+                        "--> Skipping {} (set LAMA_RUN_SYS_TESTS to run it)",
                         filename
                     );
                     return;
                 }
-                if let Ok(filter) = std::env::var("FASTLANG_FILTER")
+                if let Ok(filter) = std::env::var("LAMA_FILTER")
                     && !filter.is_empty()
                     && !filename.contains(&filter)
                 {
@@ -603,8 +974,7 @@ fn run_directory_tests_with_options(
 
                 let parent = path.parent().unwrap_or(Path::new(""));
                 let base_name = filename
-                    .strip_suffix(".fast")
-                    .or_else(|| filename.strip_suffix(".fs"))
+                    .strip_suffix(".lc")
                     .unwrap_or(&filename);
                 let build_dir = parent.join("build").join(if backend == "c99" {
                     format!("c99_parity_{}", base_name)
@@ -625,37 +995,57 @@ fn run_directory_tests_with_options(
                 let _ = fs::remove_file(&build_o);
                 let _ = fs::remove_file(&build_ir);
 
-                let mut cmd = Command::new(env!("CARGO_BIN_EXE_fast_lang"));
-                cmd.arg(path.to_str().unwrap());
-                cmd.arg("-o").arg(build_exe.to_str().unwrap());
-                if backend == "cranelift" || backend == "native" {
-                    cmd.arg("--backend").arg("cranelift").arg("--aot");
-                } else if backend == "c99" {
-                    cmd.arg("--backend").arg("c99");
+                let is_interpreter = backend == "i" || backend == "interpreter";
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_lama"));
+                if is_interpreter {
+                    cmd.arg("run").arg(path.to_str().unwrap());
+                    cmd.arg("--backend").arg("interpreter");
+                } else {
+                    cmd.arg(path.to_str().unwrap());
+                    cmd.arg("-o").arg(build_exe.to_str().unwrap());
+                    if backend == "cranelift" || backend == "native" {
+                        cmd.arg("--backend").arg("cranelift").arg("--aot");
+                    } else if backend == "c99" {
+                        cmd.arg("--backend").arg("c99");
+                    }
                 }
 
-                let fixture_timeout = if backend == "i" {
-                    // Interpreter compilation includes the validated
-                    // semantic/comptime pipeline. On Windows a cold cargo
-                    // test process can exceed three seconds even for small
-                    // fixtures; keep the runner bounded while avoiding false
-                    // negatives from process startup contention.
-                    Duration::from_secs(10)
+                let (output, compile_timed_out) = if is_interpreter {
+                    let input_data = {
+                        let content = fs::read_to_string(&path).unwrap_or_default();
+                        let lines: Vec<&str> = content
+                            .lines()
+                            .filter_map(|line| {
+                                line.find("// INPUT:").map(|idx| line[idx + 9..].trim())
+                            })
+                            .collect();
+                        if lines.is_empty() {
+                            None
+                        } else {
+                            Some(lines.join("\n") + "\n")
+                        }
+                    };
+                    run_fixture_with_timeout(
+                        cmd,
+                        input_data.as_deref().map(str::as_bytes),
+                        compile_timeout,
+                    )
+                    .expect("failed to execute interpreter")
                 } else {
-                    compile_timeout
+                    run_fixture_with_timeout(cmd, None, compile_timeout)
+                        .expect("failed to execute compiler")
                 };
-                let (output, compile_timed_out) =
-                    run_fixture_with_timeout(cmd, None, fixture_timeout)
-                        .expect("failed to execute compiler");
 
                 let mut local_log = String::new();
                 let mut is_success = true;
+                let mut timed_out = false;
 
                 if compile_timed_out {
                     local_log.push_str(&format!(
-                        "\n FAILED (Compiler Timeout): {} exceeded {:?}\n",
-                        filename, fixture_timeout
+                        "\n DEFERRED (Compiler Timeout): {} exceeded {:?}\n",
+                        filename, compile_timeout
                     ));
+                    timed_out = true;
                     is_success = false;
                 } else if should_fail {
                     if output.status.success() {
@@ -763,7 +1153,34 @@ Stderr:
                             is_success = false;
                         }
 
-                        if is_success && !build_exe.exists() {
+                        if is_success && is_interpreter {
+                            if !expected_lines.is_empty() {
+                                let actual_lines: Vec<&str> = compiler_stdout
+                                    .lines()
+                                    .map(|s| s.trim())
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                let mut expected_idx = 0;
+                                for actual in actual_lines {
+                                    if expected_idx < expected_lines.len()
+                                        && actual == expected_lines[expected_idx]
+                                    {
+                                        expected_idx += 1;
+                                    }
+                                }
+                                if expected_idx < expected_lines.len() {
+                                    local_log.push_str(&format!(
+                                        "\n FAILED (Output Mismatch): {}\nExpected to find: '{}'\nActual Output:\n{}\n",
+                                        filename, expected_lines[expected_idx], compiler_stdout
+                                    ));
+                                    is_success = false;
+                                } else {
+                                    local_log.push_str(&format!(" PASSED: {}\n", filename));
+                                }
+                            } else {
+                                local_log.push_str(&format!(" PASSED: {}\n", filename));
+                            }
+                        } else if is_success && !build_exe.exists() {
                             local_log.push_str(&format!(
                                 "\n FAILED (Executable Not Found): {} (expected {:?})\n",
                                 filename, build_exe
@@ -782,17 +1199,18 @@ Stderr:
                                 Some(input_lines.join("\n") + "\n")
                             };
                             let command = Command::new(&build_exe);
-                            let (app_output, timed_out) = run_fixture_with_timeout(
+                            let (app_output, app_timed_out) = run_fixture_with_timeout(
                                 command,
                                 input_data.as_deref().map(str::as_bytes),
-                                Duration::from_secs(30),
+                                compile_timeout,
                             )
                             .expect("failed to execute compiled app");
-                            if timed_out {
+                            if app_timed_out {
                                 local_log.push_str(&format!(
-                                    "\n FAILED (Execution Timeout): {} ran for 30 seconds\n",
-                                    filename
+                                    "\n DEFERRED (Execution Timeout): {} ran for {:?}\n",
+                                    filename, compile_timeout
                                 ));
+                                timed_out = true;
                                 is_success = false;
                             } else if !app_output.status.success() {
                                 let app_stderr = String::from_utf8_lossy(&app_output.stderr);
@@ -864,7 +1282,9 @@ Actual Output:
                 logs_lock.push_str(&local_log);
                 print!("{}", local_log);
 
-                if is_success {
+                if timed_out {
+                    deferred.lock().unwrap().push(path);
+                } else if is_success {
                     *passed.lock().unwrap() += 1;
                 } else {
                     *failed.lock().unwrap() += 1;
@@ -876,10 +1296,52 @@ Actual Output:
         }
     }
 
+    let deferred_fixtures = deferred_fixtures.lock().unwrap().clone();
+    let retry_timeout = compile_timeout
+        .saturating_mul(3)
+        .clamp(Duration::from_secs(10), Duration::from_secs(60));
+    let mut passed_on_retry = 0;
+    let mut failed_on_retry = 0;
+    println!(
+        "Deferred timeout retries: {} fixture(s); retry timeout {:?}",
+        deferred_fixtures.len(),
+        retry_timeout
+    );
+    for path in deferred_fixtures.iter() {
+        let filename = path.file_name().unwrap().to_string_lossy();
+        println!("--> Retrying deferred fixture: {}", filename);
+        match run_directory_fixture(path, backend, retry_timeout) {
+            FixtureOutcome::Passed(log) => {
+                println!(" RETRY PASSED: {}\n{}", filename, log);
+                logs.lock().unwrap().push_str(&log);
+                *passed_tests.lock().unwrap() += 1;
+                passed_on_retry += 1;
+            }
+            FixtureOutcome::Failed(log) => {
+                println!(" RETRY FAILED: {}\n{}", filename, log);
+                logs.lock().unwrap().push_str(&log);
+                *failed_tests.lock().unwrap() += 1;
+                failed_on_retry += 1;
+            }
+            FixtureOutcome::TimedOut(log) => {
+                println!(" RETRY TIMED OUT: {}\n{}", filename, log);
+                logs.lock().unwrap().push_str(&log);
+                *failed_tests.lock().unwrap() += 1;
+                failed_on_retry += 1;
+            }
+        }
+    }
+    println!(
+        "Deferred retry summary: retried {}, passed on retry {}, still failed/timed out {}",
+        deferred_fixtures.len(),
+        passed_on_retry,
+        failed_on_retry
+    );
+
     let passed = *passed_tests.lock().unwrap();
     let failed = *failed_tests.lock().unwrap();
 
-    let debug_mode = std::env::var("FASTLANG_TEST_DEBUG")
+    let debug_mode = std::env::var("LAMA_TEST_DEBUG")
         .map(|v| v == "1")
         .unwrap_or(false);
     if !debug_mode && failed == 0 {
@@ -898,9 +1360,97 @@ Actual Output:
 }
 
 #[test]
+fn deeply_nested_macro_pattern_stops_at_backtracking_limit() {
+    let mut pattern = "&tail".to_string();
+    let mut call = String::from("start");
+    for level in 0..300 {
+        pattern = format!("[&deep_{level} {pattern}]?");
+    }
+    for level in (0..300).rev() {
+        call.push_str(&format!(" deep_{level}"));
+    }
+    call.push_str(" tail");
+
+    let source = format!(
+        "macro _deep_pattern_ &start {pattern} -> {{ return in {{}} }}\n\
+         fn main() -> int32 {{ {call}; return 0; }}\n"
+    );
+    let source_path =
+        Path::new("target").join(format!("macro_pattern_depth_{}.lc", std::process::id()));
+    fs::write(&source_path, source).expect("failed to write deep macro pattern source");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lama"));
+    command.arg(&source_path).arg("-b").arg("cpp");
+    let (output, timed_out) = run_fixture_with_timeout(command, None, Duration::from_secs(8))
+        .expect("failed to run deep macro pattern fixture");
+    let _ = fs::remove_file(&source_path);
+
+    let output_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !timed_out,
+        "deep macro pattern matching timed out: {output_text}"
+    );
+    assert!(
+        !output.status.success(),
+        "deep macro pattern unexpectedly compiled"
+    );
+    assert!(
+        output_text.contains("Macro pattern matching exceeded backtracking limit"),
+        "deep macro pattern did not report the configured bound: {output_text}"
+    );
+}
+
+#[test]
+fn unknown_compile_intrinsic_error_has_no_internal_backtrace() {
+    let source = "fn main() -> int32 {\n\
+        @compile {\n\
+            @compile::eval(\"@compile::not_a_real_intrinsic();\");\n\
+        }\n\
+        return 0;\n\
+    }\n";
+    let source_path = Path::new("target").join(format!(
+        "unknown_compile_intrinsic_{}.lc",
+        std::process::id()
+    ));
+    fs::write(&source_path, source).expect("failed to write unknown compile intrinsic source");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lama"));
+    command.arg(&source_path).arg("-b").arg("cpp");
+    let (output, timed_out) = run_fixture_with_timeout(command, None, Duration::from_secs(8))
+        .expect("failed to run unknown compile intrinsic fixture");
+    let _ = fs::remove_file(&source_path);
+
+    let output_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !timed_out,
+        "unknown compile intrinsic timed out: {output_text}"
+    );
+    assert!(
+        !output.status.success(),
+        "unknown compile intrinsic unexpectedly compiled"
+    );
+    assert!(
+        output_text.contains("Unknown compile intrinsic"),
+        "expected a compile-intrinsic diagnostic: {output_text}"
+    );
+    assert!(
+        !output_text.contains("STACKTRACE"),
+        "compiler leaked an internal backtrace: {output_text}"
+    );
+}
+
+#[test]
 fn cli_version_flags_and_flag_validation() {
-    let fast_bin = env!("CARGO_BIN_EXE_fast_lang");
-    let expected_version = format!("fast_lang {}\n", env!("CARGO_PKG_VERSION"));
+    let fast_bin = env!("CARGO_BIN_EXE_lama");
+    let expected_version = format!("lama {}\n", env!("CARGO_PKG_VERSION"));
 
     for flag in ["--version", "--v", "-v"] {
         let output = Command::new(fast_bin)
@@ -912,7 +1462,7 @@ fn cli_version_flags_and_flag_validation() {
         assert!(output.stderr.is_empty());
     }
 
-    let fixture = "tests/13_compile_validation.fast";
+    let fixture = "tests/13_compile_validation.lc";
     let unknown = Command::new(fast_bin)
         .arg("run")
         .arg(fixture)
@@ -940,6 +1490,92 @@ fn cli_version_flags_and_flag_validation() {
     );
 }
 
+#[test]
+fn compiler_verbose_flag_controls_dependency_message() {
+    let fast_bin = env!("CARGO_BIN_EXE_lama");
+    let fixture = "tests/30_compiler_flags.lc";
+
+    for (verbose, expected) in [(false, false), (true, true)] {
+        let mut command = Command::new(fast_bin);
+        command.arg("run").arg(fixture).arg("-b").arg("i");
+        if verbose {
+            command.arg("--verbose");
+        }
+        let output = command
+            .output()
+            .unwrap_or_else(|error| panic!("failed to test verbose={verbose}: {error}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "verbose={verbose} failed\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            stdout.contains("Dependency block recorded"),
+            expected,
+            "verbose={verbose} produced unexpected dependency output:\n{stdout}"
+        );
+    }
+}
+
+#[test]
+fn comptime_context_reports_selected_backend() {
+    let fast_bin = env!("CARGO_BIN_EXE_lama");
+    let fixture = Path::new("tests/30_compiler_flags.lc");
+
+    for (backend, expected) in [
+        ("i", "COMPTIME_CONTEXT: Interpreter"),
+        ("c99", "COMPTIME_CONTEXT: C99"),
+        ("cpp", "COMPTIME_CONTEXT: Cpp"),
+    ] {
+        let mut command = Command::new(fast_bin);
+        command.arg("run").arg(fixture).arg("-b").arg(backend);
+        let (output, timed_out) = run_fixture_with_timeout(command, None, Duration::from_secs(120))
+            .unwrap_or_else(|error| panic!("failed to test backend {backend}: {error}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !timed_out && output.status.success(),
+            "backend {backend} failed or timed out\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.lines().any(|line| line.trim() == expected),
+            "backend {backend} did not report its compile-time backend:\n{stdout}"
+        );
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.trim() == "OUTSIDE_COMPTIME_FALSE"),
+            "backend {backend} did not execute the outside-comptime check:\n{stdout}"
+        );
+    }
+}
+
+#[test]
+fn repetition_matcher_accepts_explicit_trailing_separator() {
+    let fast_bin = env!("CARGO_BIN_EXE_lama");
+    let mut command = Command::new(fast_bin);
+    command
+        .arg("run")
+        .arg("tests/r4_probe.lc")
+        .arg("-b")
+        .arg("cpp");
+    let (output, timed_out) = run_fixture_with_timeout(command, None, Duration::from_secs(120))
+        .expect("failed to run explicit repetition separator fixture");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !timed_out && output.status.success(),
+        "explicit repetition separator fixture failed or timed out\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.trim() == "R4 explicit trailing comma matched"),
+        "explicit repetition separator fixture did not emit its confirmation:\n{stdout}"
+    );
+}
+
 fn expected_directive_lines(content: &str, directive: &str) -> Vec<String> {
     content
         .lines()
@@ -952,8 +1588,8 @@ fn expected_directive_lines(content: &str, directive: &str) -> Vec<String> {
 
 #[test]
 fn compile_validation_runs_on_all_backends() {
-    let fast_bin = env!("CARGO_BIN_EXE_fast_lang");
-    let fixture = Path::new("tests/13_compile_validation.fast");
+    let fast_bin = env!("CARGO_BIN_EXE_lama");
+    let fixture = Path::new("tests/13_compile_validation.lc");
     let content = fs::read_to_string(fixture).expect("failed to read compile-validation fixture");
     let expected_compile = expected_directive_lines(&content, "// COMPILER_EXPECT:");
     let expected_runtime = expected_directive_lines(&content, "// EXPECT:");
@@ -1056,24 +1692,24 @@ fn compile_validation_runs_on_all_backends() {
     let _ = fs::remove_dir_all(build_dir);
 }
 
-/// C99 backend test runner: compiles and runs every `.fast` program in
+/// C99 backend test runner: compiles and runs every `.lc` program in
 /// `tests/c99/` via `--backend c99`. For each passing test it asserts stdout
 /// matches `--backend cpp` byte-for-byte where the cpp backend supports the
 /// construct, otherwise it asserts the exact expected output. `fail_*` tests
 /// must fail with a clean diagnostic (no panic).
 #[test]
 fn run_all_c99_tests() {
-    let fast_bin = env!("CARGO_BIN_EXE_fast_lang");
+    let fast_bin = env!("CARGO_BIN_EXE_lama");
     let test_dir = Path::new("tests/c99");
     assert!(test_dir.exists(), "tests/c99 directory not found");
 
     let mut entries: Vec<std::path::PathBuf> = fs::read_dir(test_dir)
         .expect("failed to read tests/c99")
         .map(|e| e.expect("dir entry").path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("fast"))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("lc"))
         .collect();
     entries.sort();
-    assert!(!entries.is_empty(), "no .fast tests found in tests/c99");
+    assert!(!entries.is_empty(), "no .lc tests found in tests/c99");
 
     let mut passed = 0usize;
     let mut failed = 0usize;
@@ -1082,10 +1718,10 @@ fn run_all_c99_tests() {
     for path in entries {
         let filename = path.file_name().unwrap().to_str().unwrap().to_string();
         let is_fail = filename.starts_with("fail_") || filename.contains("fail");
-        let base = filename.trim_end_matches(".fast").to_string();
-        let c99_exe = std::env::temp_dir().join(format!("fastlang_c99_{}_c99.exe", base));
+        let base = filename.trim_end_matches(".lc").to_string();
+        let c99_exe = std::env::temp_dir().join(format!("lama_c99_{}_c99.exe", base));
         let _ = fs::remove_file(&c99_exe);
-        if filename == "16_modular_headers_and_imports.fast" {
+        if filename == "16_modular_headers_and_imports.lc" {
             // Remove any stale runtime header from earlier runs: the modular
             // C99 backend must not emit one.
             let _ = fs::remove_file(std::env::temp_dir().join("lib/fast_runtime.h"));
@@ -1101,7 +1737,7 @@ fn run_all_c99_tests() {
         // The all-stdlib coverage fixture imports every src/std module and
         // needs a larger compile budget than the focused fixtures.
         // Generated C compilation and linking can take over 20 seconds on Windows.
-        let compile_timeout = if filename == "48_std_coverage.fast" {
+        let compile_timeout = if filename == "48_std_coverage.lc" {
             Duration::from_secs(90)
         } else {
             Duration::from_secs(60)
@@ -1148,7 +1784,7 @@ fn run_all_c99_tests() {
             continue;
         }
 
-        if filename == "16_modular_headers_and_imports.fast" {
+        if filename == "16_modular_headers_and_imports.lc" {
             // The compiler may run in a sandbox with a different TEMP root
             // than the test process.  Module artifacts belong beside the
             // requested output, so inspect that deterministic build root.
@@ -1158,7 +1794,7 @@ fn run_all_c99_tests() {
                 .join("lib");
             let runtime_absent = !lib_dir.join("fast_runtime.h").exists();
             let main_c_path =
-                std::env::temp_dir().join("fastlang_c99_16_modular_headers_and_imports_c99.c");
+                std::env::temp_dir().join("lama_c99_16_modular_headers_and_imports_c99.c");
             let main_c_clean = fs::read_to_string(&main_c_path)
                 .map(|c| !c.contains("fast_runtime.h"))
                 .unwrap_or(false);
@@ -1176,7 +1812,7 @@ fn run_all_c99_tests() {
             }
         }
 
-        if filename == "30_multi_module_lib_emission.fast" {
+        if filename == "30_multi_module_lib_emission.lc" {
             // Every reachable module must produce real build/lib/<module>.{h,c}
             // files that are compiled and linked as separate translation units.
             let lib_dir = c99_exe
@@ -1204,7 +1840,7 @@ fn run_all_c99_tests() {
             }
         }
 
-        if filename == "31_generic_mono_across_modules.fast" {
+        if filename == "31_generic_mono_across_modules.lc" {
             // The imported module must emit its own TU, and the main C file
             // must contain the monomorphized `__fl_*` type definitions.
             let lib_dir = c99_exe
@@ -1214,7 +1850,7 @@ fn run_all_c99_tests() {
             let module_ok = lib_dir.join("tests_c99_helpers_generic_mod.h").exists()
                 && lib_dir.join("tests_c99_helpers_generic_mod.c").exists();
             let main_c_path =
-                std::env::temp_dir().join("fastlang_c99_31_generic_mono_across_modules_c99.c");
+                std::env::temp_dir().join("lama_c99_31_generic_mono_across_modules_c99.c");
             let mono_ok = fs::read_to_string(&main_c_path)
                 .map(|c| c.contains("__fl_struct_") && c.contains("__fl_enum_"))
                 .unwrap_or(false);
@@ -1306,7 +1942,7 @@ fn run_all_c99_tests() {
 #[test]
 #[ignore = "temporary expanded-AST golden test superseded by macro and EXPECT_ERROR suites"]
 fn run_expanded_golden_tests() {
-    let fast_bin = env!("CARGO_BIN_EXE_fast_lang");
+    let fast_bin = env!("CARGO_BIN_EXE_lama");
     let fixtures = [
         "macro_1_bracket",
         "macro_2_keyword_if",
@@ -1320,7 +1956,7 @@ fn run_expanded_golden_tests() {
     let out_dir = Path::new("target/expanded_test");
     fs::create_dir_all(out_dir).unwrap();
     for name in fixtures {
-        let src = Path::new("tests/expanded").join(format!("{}.fast", name));
+        let src = Path::new("tests/expanded").join(format!("{}.lc", name));
         let golden = Path::new("tests/expanded").join(format!("{}.json", name));
         let out = out_dir.join(format!("{}.json", name));
         let output = Command::new(fast_bin)
@@ -1347,7 +1983,7 @@ fn run_expanded_golden_tests() {
 
     // A compile-time node that survives expansion must trip the verifier.
     let output = Command::new(fast_bin)
-        .arg("tests/expanded/verifier_fire.fast")
+        .arg("tests/expanded/verifier_fire.lc")
         .output()
         .expect("failed to run verifier fixture");
     assert!(
@@ -1382,7 +2018,7 @@ fn run_expanded_golden_tests() {
     let app_dir = proj.join("module_probe");
     let src_dir = app_dir.join("src");
     fs::write(
-        src_dir.join("main.fast"),
+        src_dir.join("main.lc"),
         "import std::fmt::*;\nlibprobe :: {\n    macro probe_log[msg: str] -> { return in { println(msg); } }\n    public fn probe_value() -> int32 { probe_log \"from module macro\"; return 7; }\n}\nfn main() -> int32 { println(libprobe::probe_value()); return 0; }\n",
     )
     .unwrap();

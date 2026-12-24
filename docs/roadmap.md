@@ -1,28 +1,22 @@
-# Backend policy and roadmap
+# Roadmap and implementation status
 
-## Language contract versus backend
+Lama currently has C99, C++20, Cranelift, and interpreter backends. Their supported language surfaces are not identical, and the standalone interpreter does not yet cover the full language. Backend and language claims should be read with those limits in mind.
 
-FastLang syntax and semantics are the language contract. Code generation, native linking, and target-specific runtime details are backend concerns and must be documented separately.
+## Implemented
 
-## Current direction
+- Compile-time validation and expression services, including a target-aware `@compile::backend()` and context-aware `@compile::is_comptime()`.
+- Pattern macros with syntax matching, AST injection, `$`-local hygiene, expansion provenance, and bounded pattern backtracking.
+- C99 and C++ code generation, plus Cranelift and interpreter execution paths for their supported subsets.
+- Project manifests, CLI commands, and generated Windows/Linux release installers.
 
-The project is moving toward a native C99 backend as the primary backend for the next compiler phase. This is intended to improve portability, toolchain availability, and compilation speed. Existing C++ runtime and generator code is useful as an implementation reference during the transition.
+## Planned / deferred
 
-The Cranelift backend is not the focus of the current development phase. Its documentation should remain limited to supported behavior until its future role is decided.
+- Pass-2 type-directed macro dispatch for same-shape typed captures (`R5`).
+- A redesign of macro import/export and controlled core-syntax overloading; current `public macro` imports remain available.
+- Lightweight `requires` and bounds-check-elision contracts inspired by verification-first languages.
+- Memory-management and borrow-checking improvements, plus broader diagnostic improvements.
+- A cross-platform benchmark harness based on repeatable median measurements; the current helper is a small Windows PowerShell experiment, not a general benchmark result.
+- Full standalone interpreter support and general definition-site resolution of free macro identifiers across modules.
 
-## Feature lifecycle
-
-A language feature should move through these stages:
-
-1. Design note in the internal TODO or architecture notes.
-2. Parser and semantic definition.
-3. Backend/runtime implementation.
-4. Stable syntax and error behavior.
-5. Dedicated public documentation page.
-
-Removing or merging a feature should normally require updating only its feature page, the documentation index, and any cross-references. For example, if blueprints are eventually merged into structs, the object page and its links can describe the new model without changing the documentation for functions, loops, modules, or the compiler CLI.
-
-## Not public guarantees
-
-Internal TODO examples, generated C/C++ details, experimental macro patterns, and unsupported backend capabilities are not public guarantees until they are promoted into the relevant feature page.
+These items are planned work, not current compiler guarantees. See the [macro reference](language/macros.md) for precise implemented and deferred macro behavior.
 

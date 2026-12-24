@@ -234,6 +234,13 @@ impl SemanticAnalyzer {
     }
 
     pub(crate) fn visit_expression(&mut self, expr: &Expr) -> Result<String, String> {
+        if let Expr::Call { callee, .. } = expr
+            && let Expr::PropertyAccess { object, property } = callee.as_ref()
+            && property == "claim"
+            && let Expr::Identifier(name) = object.as_ref()
+        {
+            self.memory.borrowed_vars.remove(name);
+        }
         match expr {
             Expr::LiteralInt(_) => Ok("int".to_string()),
             Expr::LiteralUInt(_) => Ok("uint".to_string()),
@@ -530,7 +537,7 @@ impl SemanticAnalyzer {
                 Ok("unknown".to_string())
             }
 
-            Expr::Call { callee, args, .. } | Expr::MacroCall { callee, args } => {
+            Expr::Call { callee, args, .. } | Expr::MacroCall { callee, args, .. } => {
                 if matches!(expr, Expr::Call { .. }) {
                     for arg in args {
                         if let Expr::Spread {
@@ -1278,12 +1285,14 @@ impl SemanticAnalyzer {
                                     } else {
                                         (None, false)
                                     }
-                                } else if let Some(sigs) = self.fn_overloads.get(prop_name).or_else(|| {
-                                    self.fn_overloads.iter().find_map(|(key, sigs)| {
-                                        (key.rsplit("::").next() == Some(prop_name))
-                                            .then_some(sigs)
+                                } else if let Some(sigs) =
+                                    self.fn_overloads.get(prop_name).or_else(|| {
+                                        self.fn_overloads.iter().find_map(|(key, sigs)| {
+                                            (key.rsplit("::").next() == Some(prop_name))
+                                                .then_some(sigs)
+                                        })
                                     })
-                                }) {
+                                {
                                     // A public import may re-export a
                                     // function from a deeper module without
                                     // preserving that module's namespace in
@@ -1959,6 +1968,9 @@ impl SemanticAnalyzer {
                 if operator == "!" {
                     return Ok("bool".to_string());
                 } else if operator == "*" {
+                    if let Some(pointee) = self.pointee_type_from_pointer_field(&op_type) {
+                        return Ok(pointee.as_str());
+                    }
                     if op_type.ends_with('*') {
                         return Ok(op_type[..op_type.len() - 1].trim().to_string());
                     }
@@ -2533,7 +2545,7 @@ impl SemanticAnalyzer {
                     return Ok(target_type_str);
                 }
 
-                // If source and target are the same type or generic/type parameter (e.g. T or ty in std.fast)
+                // If source and target are the same type or generic/type parameter (e.g. T or ty in std.lc)
                 if source_type_str == target_type_str
                     || self.is_generic_type(&source_type_str)
                     || self.is_generic_type(&target_type_str)
@@ -2694,6 +2706,26 @@ impl SemanticAnalyzer {
                     ForeignKind::Safe | ForeignKind::Raw => Ok("str".to_string()),
                 }
             }
+        }
+    }
+
+    fn pointee_type_from_pointer_field(&self, type_name: &str) -> Option<BaseType> {
+        let (name, generics) = match BaseType::from_str(type_name) {
+            BaseType::Blueprint { name, generics, .. }
+            | BaseType::Struct { name, generics, .. } => (name, generics),
+            _ => return None,
+        };
+        let blueprint = self.current_env.borrow().lookup_blueprint(&name)?;
+        let pointer_type = blueprint.fields.get("ptr")?;
+        let generic_map = blueprint
+            .generics
+            .iter()
+            .zip(generics.iter())
+            .map(|(name, ty)| (name.trim_start_matches("...").to_string(), ty.clone()))
+            .collect::<std::collections::HashMap<_, _>>();
+        match pointer_type.substitute_generics(&generic_map) {
+            BaseType::RawPointer(inner) | BaseType::Address(inner) => Some(*inner),
+            _ => None,
         }
     }
 

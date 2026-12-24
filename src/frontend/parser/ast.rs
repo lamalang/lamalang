@@ -1682,6 +1682,7 @@ pub enum Expr {
     MacroCall {
         callee: Box<Expr>,
         args: Vec<Expr>,
+        span: crate::frontend::lexer::token::Span,
     },
 
     PropertyAccess {
@@ -1950,6 +1951,8 @@ pub enum MacroOperator {
     Hash,        // #
     Dollar,      // $
     Assign,      // =
+    Comma,       // ,
+    Underscore,  // _
     SemiColon,   // ;
 }
 
@@ -1984,6 +1987,8 @@ impl MacroOperator {
             TokenKind::Hash => Some(MacroOperator::Hash),
             TokenKind::DollarSign => Some(MacroOperator::Dollar),
             TokenKind::Assign => Some(MacroOperator::Assign),
+            TokenKind::Comma => Some(MacroOperator::Comma),
+            TokenKind::Underscore => Some(MacroOperator::Underscore),
             TokenKind::SemiColon => Some(MacroOperator::SemiColon),
             _ => None,
         }
@@ -2065,6 +2070,8 @@ pub enum MacroBlockKind {
 pub enum MacroPatternItem {
     Operator(MacroOperator),
     Keyword(MacroKeyword),
+    /// One or more literal `TokenKind::Unknown` lexemes, written `&&[π]`.
+    UnknownTokens(Vec<String>),
     LabelParam(Param), // @[name : str] - matches @name at call-site
     HashParam(Param),  // #[name : str] - matches #name at call-site
     ParamGroup {
@@ -2085,6 +2092,10 @@ pub enum MacroPatternItem {
     },
     Optional(Vec<MacroPatternItem>),
     Alternation(Vec<Vec<MacroPatternItem>>),
+    TaggedAlternation {
+        tag: Param,
+        branches: Vec<Vec<MacroPatternItem>>,
+    },
     /// A brace-delimited pattern group `{ ... }` that contains complex
     /// (non bare-parameter) content, e.g. `{ ...[key : K &[:][val : V]] }`.
     Group {
@@ -2185,6 +2196,7 @@ pub enum Decl {
         layout_fields: Vec<Decl>,
         handle_block: Vec<Decl>,
         static_block: Vec<Decl>,
+        share_directive: Option<BlueprintShareDirective>,
     },
 
     EnumDecl {
@@ -2269,6 +2281,7 @@ pub enum Decl {
         pattern: Vec<MacroPatternItem>,
         body: Vec<Stmt>,
         sealed: bool,
+        span: crate::frontend::lexer::token::Span,
     },
     CompileDecl {
         name: String,
@@ -2573,7 +2586,7 @@ impl Expr {
             Expr::IndexAccess { object, indices } => {
                 object.uses_this() || indices.iter().any(Expr::uses_this)
             }
-            Expr::Call { callee, args, .. } | Expr::MacroCall { callee, args } => {
+            Expr::Call { callee, args, .. } | Expr::MacroCall { callee, args, .. } => {
                 callee.uses_this() || args.iter().any(Expr::uses_this)
             }
             Expr::PropertyAccess { object, .. } => object.uses_this(),

@@ -736,6 +736,16 @@ impl SemanticAnalyzer {
         if matches!(value, Expr::Instantiate { .. }) {
             self.memory.heap_allocated_vars.insert(name.to_string());
         }
+        // Provenance is based on the initializer, not the concrete library
+        // type that stores the address.
+        if expr_type.ends_with('&')
+            || matches!(value, Expr::Identifier(src)
+                if self.memory.borrowed_vars.contains(src.as_str()))
+        {
+            self.memory.borrowed_vars.insert(name.to_string());
+        } else {
+            self.memory.borrowed_vars.remove(name);
+        }
         self.scope.current_context = prev_context;
         Ok(())
     }

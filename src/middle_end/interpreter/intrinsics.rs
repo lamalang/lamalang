@@ -1,4 +1,4 @@
-// Compiler Intrinsics Registry for FastLang
+// Compiler Intrinsics Registry for Lama
 // Centralized metadata table for compile-time built-ins and type properties
 
 use crate::frontend::parser::ast::BaseType;
@@ -12,6 +12,12 @@ pub enum NativeIntrinsic {
     ArrayLength,
     MathAbs,
     MathSqrt,
+    MathPow,
+    MathSin,
+    MathCos,
+    MathTan,
+    MathFloor,
+    MathCeil,
     FsRead,
     FsWrite,
     FsAppend,
@@ -19,7 +25,6 @@ pub enum NativeIntrinsic {
     FsRemove,
     FsMkdir,
     FsListDir,
-    TimeNowMs,
     TimeMonotonicNs,
     TimeSleepMs,
     TomlParse,
@@ -38,6 +43,12 @@ pub fn resolve_native_intrinsic(name: &str) -> Option<NativeIntrinsic> {
         "@compile::array_len" => Some(NativeIntrinsic::ArrayLength),
         "@compile::abs" => Some(NativeIntrinsic::MathAbs),
         "@compile::sqrt" => Some(NativeIntrinsic::MathSqrt),
+        "@compile::pow" => Some(NativeIntrinsic::MathPow),
+        "@compile::sin" => Some(NativeIntrinsic::MathSin),
+        "@compile::cos" => Some(NativeIntrinsic::MathCos),
+        "@compile::tan" => Some(NativeIntrinsic::MathTan),
+        "@compile::floor" => Some(NativeIntrinsic::MathFloor),
+        "@compile::ceil" => Some(NativeIntrinsic::MathCeil),
         "@compile::read" => Some(NativeIntrinsic::FsRead),
         "@compile::write" => Some(NativeIntrinsic::FsWrite),
         "@compile::append" => Some(NativeIntrinsic::FsAppend),
@@ -45,7 +56,6 @@ pub fn resolve_native_intrinsic(name: &str) -> Option<NativeIntrinsic> {
         "@compile::remove" => Some(NativeIntrinsic::FsRemove),
         "@compile::mkdir" => Some(NativeIntrinsic::FsMkdir),
         "@compile::list_dir" => Some(NativeIntrinsic::FsListDir),
-        "@compile::now_ms" => Some(NativeIntrinsic::TimeNowMs),
         "@compile::monotonic_ns" => Some(NativeIntrinsic::TimeMonotonicNs),
         "@compile::sleep_ms" => Some(NativeIntrinsic::TimeSleepMs),
         "@compile::toml_parse" => Some(NativeIntrinsic::TomlParse),
@@ -87,7 +97,7 @@ impl CompilerIntrinsics {
         // cast and throw are not built-in intrinsics, they are handled by the compiler directly
         // only as is translated into fastlang_cast
         // and throw keyword is translated into fastlang_throw in the interpreter
-        // see the std.fast file for the actual implementation of these intrinsics (throw and cast)
+        // see the std.lc file for the actual implementation of these intrinsics (throw and cast)
         IntrinsicSignature {
             name: "print",
             min_args: 1,
@@ -124,6 +134,20 @@ impl CompilerIntrinsics {
             description: "Compile-time backend detection",
         },
         IntrinsicSignature {
+            name: "is_comptime",
+            min_args: 0,
+            max_args: 0,
+            return_type: "bool",
+            description: "Whether the current expression is executing in compile-time context",
+        },
+        IntrinsicSignature {
+            name: "is_active",
+            min_args: 1,
+            max_args: 1,
+            return_type: "bool",
+            description: "Compile-time active compiler flag query",
+        },
+        IntrinsicSignature {
             name: "system",
             min_args: 0,
             max_args: 0,
@@ -136,6 +160,20 @@ impl CompilerIntrinsics {
             max_args: 0,
             return_type: "Time",
             description: "Compile-time timestamp returning Time struct",
+        },
+        IntrinsicSignature {
+            name: "monotonic_ns",
+            min_args: 0,
+            max_args: 0,
+            return_type: "int64",
+            description: "Monotonic host clock for stdlib runtime adapters",
+        },
+        IntrinsicSignature {
+            name: "sleep_ms",
+            min_args: 1,
+            max_args: 1,
+            return_type: "void",
+            description: "Host sleep for stdlib runtime adapters",
         },
         IntrinsicSignature {
             name: "create_ident",
@@ -234,6 +272,13 @@ impl CompilerIntrinsics {
             max_args: 2,
             return_type: "TokenStream",
             description: "Compile-time TokenStream concatenation",
+        },
+        IntrinsicSignature {
+            name: "transform_fastreact_html",
+            min_args: 1,
+            max_args: 1,
+            return_type: "str",
+            description: "Compile-time FastReact directive transform for HTML",
         },
     ];
 

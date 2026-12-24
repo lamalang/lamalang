@@ -1,7 +1,7 @@
 #ifndef FAST_RUNTIME_C_H
 #define FAST_RUNTIME_C_H
 
-/* FastLang C99 runtime: minimal C standard includes plus FastLang helpers.
+/* Lama C99 runtime: minimal C standard includes plus Lama helpers.
  * User code should include this instead of <stdlib.h>/<string.h> directly. */
 
 #include <stdint.h>
@@ -61,11 +61,11 @@ static inline void __fast_exc_pop(void) {
 }
 
 /* Uncaught exception handler: prints error and exits with code 1.
- * Matches C++ backend behavior: "[FastLang Runtime Panic] Uncaught Error: ..." */
+ * Matches C++ backend behavior: "[Lama Runtime Panic] Uncaught Error: ..." */
 static inline void __fast_exc_uncaught(const char* type_name, void* val) {
     (void)type_name;
     (void)val;
-    fprintf(stderr, "\n[FastLang Runtime Panic] Uncaught Error\n");
+    fprintf(stderr, "\n[Lama Runtime Panic] Uncaught Error\n");
     exit(1);
 }
 

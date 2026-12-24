@@ -1,6 +1,6 @@
 # Foreign functions and native libraries
 
-FastLang can include native headers and declare C-compatible functions and types.
+Lama can include native headers and declare C-compatible functions and types.
 
 ## Header imports
 
@@ -21,11 +21,11 @@ Native declarations are available to the generated backend and are linked with t
 
 ## Wrappers
 
-Prefer wrapping native functions in a FastLang module:
+Prefer wrapping native functions in a Lama module:
 
 ```fast
 public fn open_window(width: int32, height: int32) -> void {
-    InitWindow(width, height, "FastLang");
+    InitWindow(width, height, "Lama");
 }
 ```
 
@@ -33,5 +33,5 @@ This keeps application code independent from header names and calling details.
 
 ## Native linking
 
-Use `package.link_flags` in `Fast.toml` and project/global library paths for native dependencies. Header availability, ABI compatibility, and linker names remain platform/toolchain concerns.
+Use `package.link_flags` in `Lama.toml` and project/global library paths for native dependencies. Header availability, ABI compatibility, and linker names remain platform/toolchain concerns.
 

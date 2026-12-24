@@ -476,6 +476,48 @@ pub fn locate_semantic_error_in_source(source: &str, err_msg: &str) -> (usize, u
     (1, 1)
 }
 
+pub fn line_col_from_byte_offset(source: &str, offset: u32) -> (usize, usize) {
+    let target = offset as usize;
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (index, ch) in source.char_indices() {
+        if index >= target {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+pub fn report_eval_error(file: &str, source: &str, err_msg: &str) {
+    const MARKER: &str = "\n__FL_EXPANSION__:";
+    if let Some(pos) = err_msg.find(MARKER) {
+        let clean = err_msg[..pos].trim();
+        let marker = &err_msg[pos + MARKER.len()..];
+        let nums: Vec<u32> = marker
+            .trim()
+            .split(':')
+            .filter_map(|part| part.parse::<u32>().ok())
+            .collect();
+        if nums.len() >= 4 {
+            let (call_line, call_col) = line_col_from_byte_offset(source, nums[0]);
+            let (def_line, def_col) = line_col_from_byte_offset(source, nums[2]);
+            report_visual_error(source, file, call_line, call_col, clean);
+            eprintln!(
+                "  \x1b[36;1mnote:\x1b[0m expanded from macro defined at {}:{}:{}",
+                file, def_line, def_col
+            );
+            return;
+        }
+    }
+    eprintln!("{}", err_msg);
+}
+
 pub fn report_semantic_error(file: &str, source: Option<&str>, err_msg: &str) {
     for single_err in err_msg.lines() {
         let single_err = single_err.trim();
@@ -523,11 +565,6 @@ fn collect_used_clib_sources(ast_sets: &[&[Stmt]]) -> (HashSet<String>, HashSet<
                         let stem = file_name.trim_end_matches(".h");
                         used_sources.insert(format!("{}.c", stem));
                         used_sources.insert(format!("{}.o", stem));
-                        if stem == "sql" {
-                            used_sources.insert("sqlite3.c".to_string());
-                            used_sources.insert("sqlite3.o".to_string());
-                            used_headers.insert("sqlite3.h".to_string());
-                        }
                     }
                 }
             }
@@ -535,6 +572,61 @@ fn collect_used_clib_sources(ast_sets: &[&[Stmt]]) -> (HashSet<String>, HashSet<
     }
 
     (used_headers, used_sources)
+}
+
+fn expand_clib_dependencies(
+    clib_root: &std::path::Path,
+    used_headers: &mut HashSet<String>,
+    used_sources: &mut HashSet<String>,
+) {
+    let mut pending: Vec<String> = used_headers
+        .iter()
+        .cloned()
+        .chain(used_sources.iter().filter(|name| name.ends_with(".c")).cloned())
+        .collect();
+    let mut visited = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        let path = clib_root.join(&name);
+        let Ok(source) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in source.lines() {
+            let Some(include) = line
+                .trim()
+                .strip_prefix("#include \"")
+                .and_then(|rest| rest.strip_suffix('"'))
+            else {
+                continue;
+            };
+            let dependency = std::path::Path::new(include)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(include);
+            if !clib_root.join(dependency).is_file() {
+                continue;
+            }
+            let dependency = dependency.to_string();
+            if dependency.ends_with(".h") {
+                used_headers.insert(dependency.clone());
+                let stem = dependency.trim_end_matches(".h");
+                for extension in [".c", ".o"] {
+                    let source_name = format!("{stem}{extension}");
+                    if clib_root.join(&source_name).is_file() {
+                        used_sources.insert(source_name.clone());
+                        if extension == ".c" {
+                            pending.push(source_name);
+                        }
+                    }
+                }
+            } else if dependency.ends_with(".c") {
+                used_sources.insert(dependency.clone());
+                pending.push(dependency);
+            }
+        }
+    }
 }
 
 fn collect_decl_fn_names(decl: &Decl, scope: &str, names: &mut HashSet<String>) {
@@ -1322,6 +1414,7 @@ fn prune_decl_for_reachability(
             deprecated,
             must_use,
             parent,
+            share_directive,
         } => {
             if !is_main_file {
                 return Some(decl.clone());
@@ -1363,6 +1456,7 @@ fn prune_decl_for_reachability(
                 layout_fields: layout_fields.clone(),
                 handle_block: handle_block.clone(),
                 static_block: filter_methods(static_block),
+                share_directive: share_directive.clone(),
             })
         }
 
@@ -1518,10 +1612,11 @@ fn prune_decl_for_reachability(
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).is_some_and(|arg| {
-        matches!(arg.as_str(), "--version" | "--v" | "-v")
-    }) {
-        println!("fast_lang {}", env!("CARGO_PKG_VERSION"));
+    if args
+        .get(1)
+        .is_some_and(|arg| matches!(arg.as_str(), "--version" | "--v" | "-v"))
+    {
+        println!("lama {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     if cli::handle_subcommands(&args) {
@@ -1547,6 +1642,7 @@ fn main() {
         ir_output_file: _ir_output_file,
         emit_cpp,
         debug,
+        verbose,
         use_aot,
         custom_output,
         ast_output_file,
@@ -1736,6 +1832,8 @@ fn main() {
 
     let macro_attr_started = Instant::now();
     let mut user_attribute_interpreter = Interpreter::new();
+    user_attribute_interpreter.compiler_debug = debug;
+    user_attribute_interpreter.compiler_verbose = verbose;
     user_attribute_interpreter.load_from_program(&program.main_ast, &program.modules);
     let mut attribute_asts: Vec<&mut Vec<Stmt>> = program
         .modules
@@ -1744,7 +1842,8 @@ fn main() {
         .collect();
     attribute_asts.push(&mut program.main_ast);
     if let Err(error) = user_attribute_interpreter.expand_user_attributes(&mut attribute_asts) {
-        eprintln!("{}", error);
+        let main_source = std::fs::read_to_string(&path).unwrap_or_default();
+        report_eval_error(&path, &main_source, &error);
         std::process::exit(1);
     }
     if let Err(error) =
@@ -1838,7 +1937,7 @@ fn main() {
             if let Err(e) = analyzer.analyze(&module.ast) {
                 let mod_file = loader
                     .resolve_path(&module.name)
-                    .unwrap_or_else(|| format!("{}.fast", module.name));
+                    .unwrap_or_else(|| format!("{}.lc", module.name));
                 let mod_source = std::fs::read_to_string(&mod_file).ok();
                 report_semantic_error(&mod_file, mod_source.as_deref(), &e);
                 std::process::exit(1);
@@ -1878,6 +1977,52 @@ fn main() {
     }
     let mut main_analyzer = SemanticAnalyzer::new(program.global_metadata.clone());
     main_analyzer.target_backend = backend.clone();
+    main_analyzer.imported_global_names = program
+        .main_deps
+        .iter()
+        .filter(|spec| spec.glob || spec.imports.is_some())
+        .flat_map(|spec| {
+            program
+                .modules
+                .iter()
+                .filter(move |module| module.name == spec.module)
+                .flat_map(move |module| {
+                    module.ast.iter().flat_map(move |stmt| match stmt {
+                        Stmt::Declaration(Decl::VarDecl {
+                            visibility: Visibility::Public,
+                            name,
+                            ..
+                        })
+                        | Stmt::Declaration(Decl::ArrayDecl {
+                            visibility: Visibility::Public,
+                            name,
+                            ..
+                        }) if name_matches_import(name, &spec.imports) => vec![name.clone()],
+                        Stmt::Declaration(Decl::DestructureDecl {
+                            visibility: Visibility::Public,
+                            assignments,
+                            ..
+                        }) => assignments
+                            .iter()
+                            .map(|(name, _, _)| name)
+                            .filter(|name| name_matches_import(name, &spec.imports))
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                        Stmt::Declaration(Decl::ObjectDestructureDecl {
+                            visibility: Visibility::Public,
+                            fields,
+                            ..
+                        }) => fields
+                            .iter()
+                            .map(|(_, name)| name)
+                            .filter(|name| name_matches_import(name, &spec.imports))
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                        _ => Vec::new(),
+                    })
+                })
+        })
+        .collect();
     main_analyzer.diagnostics.current_file = path.clone();
     main_analyzer.diagnostics.source_code = std::fs::read_to_string(&path).ok();
     main_analyzer.scope.current_context = Some("main".to_string());
@@ -2015,6 +2160,8 @@ fn main() {
     let comptime_started = Instant::now();
     let mut interp = Interpreter::new();
     interp.target_backend = backend.clone();
+    interp.compiler_debug = debug;
+    interp.compiler_verbose = verbose;
     interp.current_env = Some(main_analyzer.current_env.clone());
 
     interp.fn_overloads = combined_fn_overloads.clone();
@@ -2023,12 +2170,17 @@ fn main() {
     interp.snapshot_compile_functions();
     for module in &mut program.modules {
         if let Err(e) = interp.evaluate_ast(&mut module.ast) {
-            eprintln!("{}", e);
+            let mod_file = loader
+                .resolve_path(&module.name)
+                .unwrap_or_else(|| module.path.clone());
+            let mod_source = std::fs::read_to_string(&mod_file).unwrap_or_default();
+            report_eval_error(&mod_file, &mod_source, &e);
             std::process::exit(1);
         }
     }
     if let Err(e) = interp.evaluate_ast(&mut program.main_ast) {
-        eprintln!("{}", e);
+        let main_source = std::fs::read_to_string(&path).unwrap_or_default();
+        report_eval_error(&path, &main_source, &e);
         std::process::exit(1);
     }
 
@@ -2248,11 +2400,14 @@ fn main() {
     for module in &program.modules {
         used_ast_sets.push(module.ast.as_slice());
     }
-    let (used_headers, used_clib_sources) = collect_used_clib_sources(&used_ast_sets);
+    let (mut used_headers, mut used_clib_sources) = collect_used_clib_sources(&used_ast_sets);
 
     // Copy C library headers/sources to build/clib
     let std_dirs = loader::get_std_dirs();
     let std_clib = std_dirs.iter().map(|d| d.join("clib")).find(|p| p.exists());
+    if let Some(ref clib_src) = std_clib {
+        expand_clib_dependencies(clib_src, &mut used_headers, &mut used_clib_sources);
+    }
     if let Some(ref clib_src) = std_clib {
         for entry in std::fs::read_dir(clib_src).into_iter().flatten().flatten() {
             let file_name = entry.file_name().to_string_lossy().into_owned();
@@ -2317,46 +2472,35 @@ fn main() {
         Some(std::path::PathBuf::from("packages")),
     ];
     for p_dir in check_pkg_dirs.iter().flatten() {
-        if p_dir.exists()
-            && used_clib_sources
-                .iter()
-                .any(|name| name.starts_with("sqlite3"))
-        {
-            let sqlite_dir = p_dir.join("sqlite3");
-            if sqlite_dir.exists() {
-                for f in std::fs::read_dir(&sqlite_dir)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                {
-                    let p = f.path();
-                    let file_name = p.file_name().and_then(|name| name.to_str()).unwrap_or("");
-                    if used_clib_sources.contains(file_name) {
-                        if p.extension().and_then(|e| e.to_str()) == Some("o") {
-                            clib_o_files.push(p);
-                        } else if p.extension().and_then(|e| e.to_str()) == Some("c") {
-                            clib_link_sources.push(p.clone());
-                            let o_path = p.with_extension("o");
-                            if source_needs_rebuild(&p, &o_path) {
-                                clib_c_files.push(p);
-                            }
+        if !p_dir.exists() {
+            continue;
+        }
+        let mut pending = vec![p_dir.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    pending.push(p);
+                    continue;
+                }
+                let file_name = p.file_name().and_then(|name| name.to_str()).unwrap_or("");
+                if !used_clib_sources.contains(file_name) {
+                    continue;
+                }
+                match p.extension().and_then(|e| e.to_str()) {
+                    Some("o") => clib_o_files.push(p),
+                    Some("c") => {
+                        clib_link_sources.push(p.clone());
+                        let o_path = p.with_extension("o");
+                        if source_needs_rebuild(&p, &o_path) {
+                            clib_c_files.push(p);
                         }
                     }
+                    _ => {}
                 }
             }
         }
     }
-    if clib_dir.exists() {
-        for entry in std::fs::read_dir(&clib_dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) == Some("c")
-                && !clib_link_sources.contains(&path)
-            {
-                clib_link_sources.push(path);
-            }
-        }
-    }
-
     let clib_dll_files = if cfg!(windows) {
         let mut dll_search_dirs = vec![clib_dir.clone()];
         dll_search_dirs.extend(check_pkg_dirs.iter().flatten().cloned());

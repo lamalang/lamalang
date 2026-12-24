@@ -8,7 +8,7 @@ fn unsupported(feature: &str) -> String {
     format!("not supported by C99 backend yet: {}", feature)
 }
 
-/// Returns true when the type name is a FastLang primitive type that maps
+/// Returns true when the type name is a Lama primitive type that maps
 /// directly to a C type (no methods needed in C99).
 pub(crate) fn is_primitive_type_name(name: &str) -> bool {
     matches!(
@@ -138,6 +138,7 @@ impl C99Generator {
                 layout_fields,
                 handle_block,
                 static_block,
+                share_directive,
                 ..
             } => {
                 let mut fields = Vec::new();
@@ -187,6 +188,21 @@ impl C99Generator {
                     // middle-end pass; concrete `__fl_*` declarations arrive
                     // here as ordinary non-generic structs.
                     return Ok(());
+                }
+                // Opt-in `share` directive: register the same
+                // constructor-equivalent helpers blueprints get
+                // (`__fl_share_from_*` / `__fl_share_copy_*`). Structs
+                // without the directive are untouched — identical layout
+                // and copy semantics.
+                if let Some(sd) = share_directive {
+                    self.share_blueprints.insert(
+                        name.clone(),
+                        crate::backend::c::generator::ShareBlueprintInfo {
+                            target_field: sd.target_field.clone(),
+                            condition: sd.condition.clone(),
+                            then_block: sd.then_block.clone().unwrap_or_default(),
+                        },
+                    );
                 }
                 if !defaults.is_empty() {
                     self.field_defaults.insert(name.clone(), defaults);
@@ -445,22 +461,22 @@ impl C99Generator {
                     // Non-generic blueprint with an explicit field layout
                     // (e.g. `shared`): lower it like a plain struct so that
                     // pointer fields such as `shared* counter` resolve.
+                    let is_type_member = |field: &&crate::frontend::parser::ast::BlueprintField| {
+                        matches!(field.type_node, BaseType::Type(_) | BaseType::Unknown)
+                            || matches!(
+                                &field.type_node,
+                                BaseType::Array { base_type, .. }
+                                    if matches!(base_type.as_ref(), BaseType::Type(_))
+                            )
+                    };
                     let struct_fields = fields
                         .iter()
-                        .filter(|field| {
-                            !field.is_static
-                                && !matches!(field.type_node, BaseType::Type(_) | BaseType::Unknown)
-                                && !matches!(
-                                    &field.type_node,
-                                    BaseType::Array { base_type, .. }
-                                        if matches!(base_type.as_ref(), BaseType::Type(_))
-                                )
-                        })
+                        .filter(|field| !field.is_static && !is_type_member(field))
                         .map(|field| (field.name.clone(), field.type_node.clone()))
                         .collect();
                     let bp_defaults: Vec<(String, BaseType, Expr)> = fields
                         .iter()
-                        .filter(|field| !field.is_static)
+                        .filter(|field| !field.is_static && !is_type_member(field))
                         .filter_map(|field| {
                             field
                                 .default_value
@@ -507,7 +523,7 @@ impl C99Generator {
                 if generics.is_empty() {
                     self.enums.push(EnumDef {
                         name: name.clone(),
-                        // Monomorphized `__fl_*` enums keep their FastLang
+                        // Monomorphized `__fl_*` enums keep their Lama
                         // source name for variant-constructor resolution.
                         source_name: crate::middle_end::monomorphize::mono_source_name(name)
                             .unwrap_or_else(|| name.clone()),
@@ -581,9 +597,7 @@ impl C99Generator {
                         },
                         // Primitive impls take `this` by value (`char this`,
                         // `const char* this` for `str`), not `char* this`.
-                        None if is_primitive_type_name(target) => {
-                            BaseType::from_str(target)
-                        }
+                        None if is_primitive_type_name(target) => BaseType::from_str(target),
                         None => BaseType::RawPointer(Box::new(BaseType::Struct {
                             name: target.to_string(),
                             fields: Box::default(),
@@ -637,7 +651,7 @@ impl C99Generator {
     /// Assigns a unique mangled C name for a function, suffixing overloads.
     fn assign_c_name(&mut self, name: &str, impl_target: Option<&str>) -> String {
         // `$name` methods (e.g. `$new`, invoked as `Type::new`) are internal
-        // FastLang names; `$` is not a valid C identifier character.
+        // Lama names; `$` is not a valid C identifier character.
         let name = name.trim_start_matches('$');
         let base = match impl_target {
             Some(t) => format!("{}__{}", t, name),
@@ -673,7 +687,7 @@ fn is_c_fn_conflict(name: &str) -> bool {
     let base = name.rsplit("__").next().unwrap_or(name);
     matches!(
         base,
-        // C keywords that are also valid function-like identifiers in FastLang
+        // C keywords that are also valid function-like identifiers in Lama
         "sizeof" | "typeof" | "alignof" | "offsetof" | "static_assert"
             // Common C library functions
             | "malloc" | "calloc" | "realloc" | "free" | "rand" | "srand"

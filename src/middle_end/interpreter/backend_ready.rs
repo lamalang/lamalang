@@ -269,7 +269,7 @@ fn sweep_expr(expr: &mut Expr) {
                 sweep_expr(index);
             }
         }
-        Expr::Call { callee, args, .. } | Expr::MacroCall { callee, args } => {
+        Expr::Call { callee, args, .. } | Expr::MacroCall { callee, args, .. } => {
             sweep_expr(callee);
             for arg in args.iter_mut() {
                 sweep_expr(arg);

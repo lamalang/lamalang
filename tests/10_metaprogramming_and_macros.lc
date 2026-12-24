@@ -1,0 +1,380 @@
+// Comprehensive Suite 10: Metaprogramming, Defines, Type Variables, Sizeof, Typeof, and Macros
+import std::fmt::*;
+import std::collections::*;
+import std::range::*;
+import std::document::*;
+
+define UserID = int32;
+define MAX_COUNT = 100;
+
+macro custom_log[tag: str, code: int32] -> {
+    return in {
+        println("[", tag, "] Code: ", code);
+    }
+}
+
+macro emit_metric[service: str, metric: str, val: int32] -> {
+    return in {
+        println("METRIC: ", service, ".", metric, " = ", val);
+    }
+}
+
+macro t -> {
+    return in { println("bare anchor macro matched"); }
+}
+
+fn parameter_named_t(t: int32) -> int32 {
+    return t;
+}
+
+fn local_t_shadow() -> int32 {
+    int32 t = 4;
+    return t;
+}
+
+macro warn_local -> {
+    return in {
+        int32 unprefixed_template_local = 1;
+        println("unprefixed macro local: ", unprefixed_template_local);
+    }
+}
+
+// Keyword-led macro with unbraced keyword-delimited block captures.
+// Note: the `else` branch parameter is named `otherwise` because `else` is a
+// reserved word and cannot be used as a parameter name.
+macro _py_if_ &if [cond : bool]&[:][then : block]&else&[:][otherwise : block]&end -> {
+    return in {
+        if (cond) {
+            then
+        } else {
+            otherwise
+        }
+    }
+}
+
+// Keyword-led macro with an unbraced keyword-delimited block capture.
+// Note: the spec's `&in&[:]` sequence was dropped because the usage form
+// `for i in 0..5 :` has no colon after `in`; `iterable` uses `expr` so range
+// expressions like `0..5` (via the std::range infix macro) are accepted.
+macro _py_for_ &for [var : ident]&in[iterable : expr]&[:][body : block]&end -> {
+    return in { for (var in iterable) { body; } }
+}
+
+blueprint LocalIterator -> {
+    int32 current;
+    int32 limit;
+}
+
+impl LocalIterator -> {
+    handle -> {
+        fn next() -> Option<int32> {
+            if (this.current < this.limit) {
+                int32 result = this.current;
+                this.current += 1;
+                return Some(result);
+            }
+            return None;
+        }
+    }
+}
+
+macro _for_each_local_
+    &iter
+    [ele_kind: [ele: ident] | &[_]]
+    [&[,] [idx_kind: [ind: ident] | &[_]] ]?
+    &in [iter: ident] [body: block] -> {
+    return in {
+        usize $index = 0;
+        while (true) {
+            $next := iter-.next();
+            if (!$next.is_some()) {
+                break;
+            }
+            {{
+                if (ele_kind == 0usize) {
+                    in { ele := $next.get_or(); }
+                }
+            }}
+            {{
+                if (idx_kind.is_some()) {
+                    if (idx_kind.get_or() == 0usize) {
+                        in { usize ind = $index; }
+                    }
+                }
+            }}
+            $index++;
+            body;
+        }
+    }
+}
+
+fn print_variadic<...T>(...args: ...T) -> void {
+    for arg in args {
+        println(arg);
+    }
+}
+
+fn forward_variadic<...T>(...args: ...T) -> void {
+    print_variadic(...args);
+}
+
+fn todo_call_forms_compile() -> void {
+    todo("parenthesized todo");
+    todo "bare todo";
+}
+
+@dependency #{
+[dependency]
+sqlite3 = "3.36.0"
+}
+
+// Runtime (non-literal) condition: the whole if/else must be emitted as a
+// runtime statement, not resolved at compile time. `py_val` is a function
+// parameter so the compiler cannot constant-fold the condition.
+fn py_if_runtime_test(py_val: int32) -> void {
+    if py_val > 5 :
+        println("py_if runtime then");
+    else :
+        println("py_if runtime else");
+    end
+}
+
+fn main() -> int32 {
+    int32 local_t = 3;
+    if (parameter_named_t(local_t) != 3) { return 1; }
+    if (local_t_shadow() != 4) { return 1; }
+    t; // EXPECT: bare anchor macro matched
+    warn_local; // EXPECT: unprefixed macro local: 1
+
+    UserID id = 42;
+    println(id); // EXPECT: 42
+
+    int32 limit = MAX_COUNT;
+    println(limit); // EXPECT: 100
+
+    if (sizeof(id) == 4) {
+        println("sizeof check passed"); // EXPECT: sizeof check passed
+    }
+
+    if (typeof(id) == int32) {
+        println("typeof check passed"); // EXPECT: typeof check passed
+    }
+
+    type t = typeof(id);
+    if (t == int32) {
+        println("type variable check passed"); // EXPECT: type variable check passed
+    }
+
+    custom_log "STATUS", 200; // EXPECT: [STATUS] Code: 200
+    emit_metric "auth", "latency_ms", 45; // EXPECT: METRIC: auth.latency_ms = 45
+
+    if (typeof(id).printable()) {
+        println("id printable check passed"); // EXPECT: id printable check passed
+    }
+
+    if (typeof(id).printable()) {
+        println("id printable method check passed"); // EXPECT: id printable method check passed
+    }
+
+    if (typeof(id).primitive()) {
+        println("id primitive check passed"); // EXPECT: id primitive check passed
+    }
+
+    if (!typeof(id).pointer()) {
+        println("id not pointer check passed"); // EXPECT: id not pointer check passed
+    }
+
+    if (!typeof(id).array()) {
+        println("id not array check passed"); // EXPECT: id not array check passed
+    }
+
+    if (typeof(id).size() == 4) {
+        println("id size check passed"); // EXPECT: id size check passed
+    }
+
+    int32* ptr = &id;
+    if (typeof(ptr).pointer()) {
+        println("ptr is pointer check passed"); // EXPECT: ptr is pointer check passed
+    }
+
+    int32 arr[] = [1, 2, 3];
+    if (typeof(arr).array()) {
+        println("arr is array check passed"); // EXPECT: arr is array check passed
+    }
+
+    if (@compile::typeof(id).printable()) {
+        println("comptime typeof check passed"); // EXPECT: comptime typeof check passed
+    }
+
+    if (typeof(id).castable()) {
+        println("id castable check passed"); // EXPECT: id castable check passed
+    }
+
+    if (typeof(id).castable_to(float64)) {
+        println("id castable_to float64 check passed"); // EXPECT: id castable_to float64 check passed
+    }
+
+    print_variadic("var1", 42, true);
+    // EXPECT: var1
+    // EXPECT: 42
+    // EXPECT: true
+
+    forward_variadic("fwd", 123);
+    // EXPECT: fwd
+    // EXPECT: 123
+    mutRef<int32> m = new int32(10);
+    m.claim();
+    if (typeof(m) == mutRef<int32>) {
+        println("mutRef generic type check passed"); // EXPECT: mutRef generic type check passed
+    }
+    ident my_id = "test_var";
+    if (my_id.as_str() == "test_var") {
+        println("ident as_str passed"); // EXPECT: ident as_str passed
+    }
+
+    str t_sample = "[dependencies]\nsqlite3 = \"3.36.0\"\n";
+    str deps[] = @compile::toml(t_sample).select("dependencies");
+    if (deps.len > 0) {
+        println("comptime toml select passed: ", deps[0]); // EXPECT: comptime toml select passed: sqlite3 = "3.36.0"
+    }
+
+    // _map_<K,V> identifier-led macro with repetition capture arrays (std)
+    HashMap<str, int32> scores = new HashMap<str, int32>();
+    scores {
+        "alice" : 90,
+        "bob" : 85,
+        "carol" : 95,
+    };
+    println(scores.get("alice").get_or(0)); // EXPECT: 90
+    println(scores.get("bob").get_or(0));   // EXPECT: 85
+    println(scores.get("carol").get_or(0)); // EXPECT: 95
+
+    HashMap<str, int32> semicolon_scores = new HashMap<str, int32>();
+    semicolon_scores {
+        "dave" : 88;
+        "erin" : 91;
+    };
+    println(semicolon_scores.get("dave").get_or(0)); // EXPECT: 88
+    println(semicolon_scores.get("erin").get_or(0)); // EXPECT: 91
+
+    HashMap<int32, str> ids = new HashMap<int32, str>();
+    ids {
+        1 : "one",
+        2 : "two"
+    };
+    println(ids.get(1).get_or("")); // EXPECT: one
+    println(ids.get(2).get_or("")); // EXPECT: two
+
+    // _py_if_ keyword-led macro with unbraced keyword-delimited block captures
+    if true :
+        println("py_if then branch"); // EXPECT: py_if then branch
+    else :
+        println("py_if else branch");
+    end
+
+    if false :
+        println("py_if then branch 2");
+    else :
+        println("py_if else branch 2"); // EXPECT: py_if else branch 2
+    end
+
+    py_if_runtime_test(10); // EXPECT: py_if runtime then
+
+    // Normal if statements must still parse normally with _py_if_ registered
+    if (1 + 1 == 2) {
+        println("normal if still works"); // EXPECT: normal if still works
+    } else {
+        println("normal if broken");
+    }
+
+    // _py_for_ keyword-led macro with unbraced keyword-delimited block capture
+    for i in 0..3 :
+        println("py_for range ", i);
+    end
+    // EXPECT: py_for range 0
+    // EXPECT: py_for range 1
+    // EXPECT: py_for range 2
+
+    int32 py_nums[] = [7, 8, 9];
+    for n in py_nums :
+        println("py_for array ", n);
+    end
+    // EXPECT: py_for array 7
+    // EXPECT: py_for array 8
+    // EXPECT: py_for array 9
+
+    LocalIterator each_pair;
+    each_pair.current = 0;
+    each_pair.limit = 2;
+    iter pair_value, pair_index in each_pair {
+        if (pair_value == 0) { continue; }
+        println("each pair: ", pair_index, "=", pair_value);
+    }
+    // EXPECT: each pair: 1=1
+
+    LocalIterator each_element;
+    each_element.current = 0;
+    each_element.limit = 1;
+    iter element_value, _ in each_element {
+        println("each element: ", element_value);
+    }
+    // EXPECT: each element: 0
+
+    LocalIterator each_element_only;
+    each_element_only.current = 0;
+    each_element_only.limit = 1;
+    iter only_value in each_element_only {
+        println("each value: ", only_value);
+    }
+    // EXPECT: each value: 0
+
+    LocalIterator each_index;
+    each_index.current = 0;
+    each_index.limit = 1;
+    iter _, only_index in each_index {
+        println("each index: ", only_index);
+    }
+    // EXPECT: each index: 0
+
+    LocalIterator each_wildcard;
+    each_wildcard.current = 0;
+    each_wildcard.limit = 1;
+    iter _ in each_wildcard {
+        println("each wildcard element");
+    }
+    // EXPECT: each wildcard element
+
+    LocalIterator each_both_wildcards;
+    each_both_wildcards.current = 0;
+    each_both_wildcards.limit = 1;
+    iter _, _ in each_both_wildcards {
+        println("each both wildcards");
+    }
+    // EXPECT: each both wildcards
+
+    // Normal for-in loops must still parse normally with _py_for_ registered
+    for k in 0..2 { println("normal for ", k); }
+    // EXPECT: normal for 0
+    // EXPECT: normal for 1
+
+    int32 stress_sum = 0;
+    for stress_item in 0..5 :
+        stress_sum = stress_sum + stress_item;
+    end
+    if (stress_sum != 10) { return 2; }
+
+    int32 stress_selected = 0;
+    if true :
+        stress_selected = 7;
+    else :
+        stress_selected = 99;
+    end
+    if (stress_selected != 7) { return 3; }
+
+    custom_log "STRESS", 12;
+    // EXPECT: [STRESS] Code: 12
+    println("MACRO STRESS TEST PASSED");
+    // EXPECT: MACRO STRESS TEST PASSED
+    println("ALL 10_METAPROGRAMMING TESTS PASSED"); // EXPECT: ALL 10_METAPROGRAMMING TESTS PASSED
+    return 0;
+}

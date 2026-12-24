@@ -1,0 +1,64 @@
+import std::fmt::*;
+
+// Handle-first operator contract: comparison operators on a struct must
+// dispatch to the declared `handle` methods and return their actual
+// values — never a hardcoded truthiness result. Each handle below is
+// deliberately implemented with inverted/custom logic so a fake
+// `true`/`false` answer would be visibly wrong.
+// (`&&`/`||` handles are named `and`/`or`, which are keywords and cannot
+// be declared; unary `!` uses `not`, which the C++ backend does not
+// lower to `operator!` — both are covered by the VM's handle-first path
+// but cannot appear in a three-backend parity fixture.)
+
+struct Gate -> {
+    public -> {
+        int32 v = 0;
+    }
+    handle -> {
+        fn not_equal(other: Gate) -> bool {
+            return this.v < other.v;
+        }
+        fn partial_equal(other: Gate) -> bool {
+            return this.v == other.v;
+        }
+        fn less_than(other: Gate) -> bool {
+            return this.v > other.v;
+        }
+        fn greater_than_equal(other: Gate) -> bool {
+            return this.v <= other.v;
+        }
+    }
+}
+
+struct IndexProbe -> {
+    public -> {
+        int32 bias = 0;
+    }
+    handle -> {
+        fn index_access(index: int32) -> int32 {
+            return this.bias + index;
+        }
+    }
+}
+
+fn main() -> int32 {
+    Gate a = Gate { v: 1 };
+    Gate b = Gate { v: 2 };
+
+    // `not_equal` is implemented as `this.v < other.v`.
+    println("a != b: ", a != b); // EXPECT: a != b: true
+    println("b != a: ", b != a); // EXPECT: b != a: false
+    // `partial_equal` is implemented as `this.v == other.v`.
+    println("a == b: ", a == b); // EXPECT: a == b: false
+    println("a == a: ", a == a); // EXPECT: a == a: true
+    // `less_than` is implemented inverted (`this.v > other.v`).
+    println("a < b: ", a < b); // EXPECT: a < b: false
+    println("b < a: ", b < a); // EXPECT: b < a: true
+    // `greater_than_equal` is implemented as `this.v <= other.v`.
+    println("a >= b: ", a >= b); // EXPECT: a >= b: true
+    println("b >= a: ", b >= a); // EXPECT: b >= a: false
+
+    IndexProbe probe = IndexProbe { bias: 40 };
+    println("index handle: ", probe[2]); // EXPECT: index handle: 42
+    return 0;
+}

@@ -1,0 +1,8 @@
+import std::fmt::*;
+// Expected failure: `del` on a provably borrowed mutRef is a compile-time error.
+fn main() -> int32 {
+    int32 x = 10;
+    mutRef<int32> m = &x;
+    del m; // EXPECT_ERROR: does not own the referenced allocation
+    return 0;
+}

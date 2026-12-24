@@ -260,6 +260,7 @@ pub struct Interpreter {
     pub functions: HashMap<String, (Vec<BaseType>, Vec<Param>, Vec<Stmt>)>,
     pub compile_functions: HashMap<String, (Vec<BaseType>, Vec<Param>, Vec<Stmt>)>,
     pub macros: HashMap<String, Vec<(Vec<Param>, Vec<Stmt>)>>,
+    pub macro_spans: HashMap<String, crate::frontend::lexer::token::Span>,
     pub macro_aliases: HashMap<String, String>,
     pub macro_hygiene_id: u64,
     pub var_types: HashMap<String, String>,
@@ -271,6 +272,8 @@ pub struct Interpreter {
     pub current_switch_type: Option<String>,
     pub current_type: Option<String>,
     pub target_backend: String,
+    pub compiler_debug: bool,
+    pub compiler_verbose: bool,
     /// Program-level decl registry for `impl type<T>` inspection
     /// (`item.name()`, `item.fields()`, ...). Keyed by decl name.
     pub type_decls: HashMap<String, Decl>,
@@ -300,6 +303,7 @@ impl Interpreter {
             functions: HashMap::new(),
             compile_functions: HashMap::new(),
             macros: HashMap::new(),
+            macro_spans: HashMap::new(),
             macro_aliases: HashMap::new(),
             macro_hygiene_id: 0,
             var_types: HashMap::new(),
@@ -311,6 +315,8 @@ impl Interpreter {
             current_switch_type: None,
             current_type: None,
             target_backend: "cpp".to_string(),
+            compiler_debug: false,
+            compiler_verbose: false,
             type_decls: HashMap::new(),
             attribute_items: HashMap::new(),
             attribute_replacements: HashMap::new(),
@@ -358,9 +364,12 @@ impl Interpreter {
                         params,
                         pattern,
                         body,
+                        span,
                         ..
                     } => {
+                        self.macro_spans.insert(name.clone(), span);
                         let clean_m = name.trim_start_matches('$');
+                        self.macro_spans.insert(clean_m.to_string(), span);
                         self.macros
                             .entry(name.clone())
                             .or_default()

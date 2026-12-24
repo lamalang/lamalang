@@ -1,21 +1,28 @@
 # Compile-time programming
 
-FastLang has an explicit compile-time namespace and validation-block syntax. Compile-time code is evaluated by the compiler before backend generation.
+Lama evaluates explicit `@compile` validation blocks and compile-time intrinsics before final backend generation. Compile-time code can inspect compile-time values, reject invalid programs, and emit diagnostics or syntax through the documented facilities.
 
-## Intrinsics
+## Context and backend queries
 
-Common compiler services include:
+The selected target and the current evaluation context are separate. `@compile::backend()` always reports the selected target backend, including inside an `@compile` block. `@compile::is_comptime()` is true while compile-time code is being evaluated and false during ordinary runtime code. The behavior is covered across `-b i`, `-b c99`, and `-b cpp` in `tests/30_compiler_flags.lc`.
 
 ```fast
-type t = @compile::typeof(value);
-uint32 size = @compile::sizeof(value);
-int32 casted = @compile::cast<int32>(12.5);
-Backend backend = @compile::backend();
-bool runtime = @compile::runtime();
-System system = @compile::system();
+import std::document::*;
+
+fn main() -> int32 {
+    @compile {
+        if (!@compile::is_comptime()) {
+            @compile::throw new Error("expected compile-time evaluation");
+        }
+        if (@compile::backend() == Backend::Cpp) {
+            @compile::print_line("expanding for C++");
+        }
+    }
+    return 0;
+}
 ```
 
-The standard library wraps several of these operations as ordinary-looking functions and methods.
+Other compiler queries include `typeof`, `sizeof`, `cast`, `system`, `runtime`, and compiler-flag inspection. The standard library wraps supported operations as ordinary-looking functions and methods.
 
 ## Validation blocks
 
@@ -31,15 +38,15 @@ fn require_printable<T>(value: T) -> void {
 }
 ```
 
-The validation block is not emitted as runtime code. Its result is used to accept, reject, or specialize the surrounding program.
+The validation block is evaluated during compilation and is not emitted as runtime code. Parameterized validation blocks receive the arguments from their call sites.
 
-## Compile-time diagnostics
+## Compiler flags
 
-`@compile::throw` stops compilation with a language-level diagnostic. `@compile::print` writes a compiler-time diagnostic message. These operations are separate from runtime I/O and runtime exceptions.
+`CompilerFlag` currently defines `Debug`, `Release`, `Test`, `Benchmark`, and `Verbose`; query them with `@compile::is_active(flag)`. In the current implementation, `Debug` and `Verbose` can report active according to compiler options; `Release`, `Test`, and `Benchmark` currently report false. `std::document` uses `CompilerFlag::Verbose` to gate its dependency-recorded confirmation message.
 
-## Compile-time versus runtime
+## Output, errors, and I/O
 
-A compile-time expression may only depend on values available to the compiler and on compiler services explicitly supported by the intrinsic. Runtime input, network state, and other dynamic values cannot be used as compile-time facts.
+`@compile::throw` stops compilation with a language-level diagnostic. `@compile::print` and `@compile::print_line` emit compiler-phase output, separate from the program's runtime stdout; `std::fmt` routes printing according to both the compile-time context and selected backend. Compile-time file I/O is supported through explicit compiler services where available and is not restricted to pure evaluation.
 
-The language is being extended toward mixed compile-time/runtime APIs. Until a feature is specified, use explicit `@compile` code instead of assuming that a normal function will automatically execute during compilation.
+Compile-time expressions use values available to the compiler and supported compiler services; runtime-only state is not automatically available as a compile-time fact. Broader mixed compile-time/runtime APIs remain planned.
 

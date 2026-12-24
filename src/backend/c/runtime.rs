@@ -296,7 +296,7 @@ static void __fast_exc_pop(void) {
 static void __fast_exc_uncaught(const char* type_name, void* val) {
     (void)type_name;
     (void)val;
-    fprintf(stderr, "\n[FastLang Runtime Panic] Uncaught Error\n");
+    fprintf(stderr, "\n[Lama Runtime Panic] Uncaught Error\n");
     exit(1);
 }
 /* Thrown aggregate values must outlive the throwing frame (longjmp
@@ -313,11 +313,7 @@ static void* __fl_exc_box(const void* src, size_t n) {
 
     pub fn dependencies(self) -> &'static [Self] {
         match self {
-            Self::StrEq
-            | Self::AsStr
-            | Self::Array
-            | Self::StrConcat
-            | Self::Heap => &[],
+            Self::StrEq | Self::AsStr | Self::Array | Self::StrConcat | Self::Heap => &[],
             Self::Ustr => &[Self::Array],
             Self::Exception => &[],
         }

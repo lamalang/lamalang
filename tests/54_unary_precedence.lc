@@ -1,0 +1,43 @@
+import std::fmt::*;
+
+struct Pair -> {
+    public -> {
+        int32 x = 10;
+        int32 y = 20;
+    }
+}
+
+fn main() -> int32 {
+    int32 arr[] = [10, 30, 50];
+    int32* p = &arr[0];
+
+    int32 deref_plus_one = *p + 1;
+    int32 next_elem = *(p + 1);
+    int32 deref_mul_two = *p * 2;
+    int32 neg_deref = -*p;
+
+    Pair s = Pair { x: 7, y: 9 };
+    int32* px = &s.x;
+    Pair* r = &s;
+    int32 rx = (*r).x;
+
+    *px = 42;
+    int32 updated_x = (*r).x;
+
+    bool flag = false;
+    bool other = true;
+    bool cond = !flag && other;
+
+    println("deref_plus_one=", deref_plus_one); // EXPECT: deref_plus_one=11
+    println("next_elem=", next_elem); // EXPECT: next_elem=30
+    println("deref_mul_two=", deref_mul_two); // EXPECT: deref_mul_two=20
+    println("neg_deref=", neg_deref); // EXPECT: neg_deref=-10
+    println("rx=", rx); // EXPECT: rx=7
+    println("updated_x=", updated_x); // EXPECT: updated_x=42
+    println("cond=", cond); // EXPECT: cond=true
+
+    if (deref_plus_one != 11 || next_elem != 30 || deref_mul_two != 20 || neg_deref != -10 || rx != 7 || updated_x != 42 || !cond) {
+        return 1;
+    }
+    return 0;
+}

@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 
-script = Path(__file__).resolve().parents[1] / "windows" / "fastlang.iss"
+script = Path(__file__).resolve().parents[1] / "windows" / "lama.iss"
 contents = script.read_text(encoding="utf-8")
 
 if re.search(r"\{userprofile\}", contents, re.IGNORECASE):

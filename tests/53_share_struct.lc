@@ -1,0 +1,101 @@
+import std::fmt::*;
+import std::types::primitives::*;
+
+// Opt-in `share` on a plain `struct`: copies share the pointee through a
+// reference-counted control block; scope exit / by-value params drop once.
+struct DropCounts -> {
+    public -> {
+        int32 drops = 0;
+    }
+}
+
+struct myref -> {
+    share counter;
+    public -> {
+        int32* ptr = undefined;
+        shared* counter = undefined;
+        DropCounts* audit = undefined;
+    }
+    fn claim() -> void {
+        if (this.counter) {
+            if (this.counter.owners <= 0) {
+                this.counter.owners = 1;
+            }
+            this.counter.owns_ptr = true;
+        }
+    }
+    handle -> {
+        fn drop() -> void {
+            if (this.counter) {
+                if (this.counter.owners <= 1) {
+                    if (this.counter.owns_ptr) {
+                        if (this.ptr) {
+                            del this.ptr;
+                            if (this.audit) {
+                                (*this.audit).drops += 1;
+                            }
+                        }
+                    }
+                    del this.counter;
+                } else {
+                    this.counter.owners = this.counter.owners - 1;
+                }
+            }
+            this.ptr = undefined;
+            this.counter = undefined;
+        }
+    }
+}
+
+fn take_ref(r: myref) -> int32 {
+    int32* p = r.ptr;
+    return (*p) + 1;
+}
+
+fn early_ref(audit: DropCounts*) -> myref {
+    myref tmp = new int32(11);
+    tmp.audit = audit;
+    tmp.claim();
+    myref keep = tmp;
+    return keep;
+}
+
+fn return_ref(r: myref, early: bool) -> myref {
+    if (early) {
+        return r;
+    }
+    return r;
+}
+
+fn exercise(audit: DropCounts*) -> void {
+    myref r = new int32(41);
+    r.audit = audit;
+    r.claim();
+    myref r2 = r;
+    println("take_ref: ", take_ref(r2)); // EXPECT: take_ref: 42
+    println("owners after by-value call: ", r.counter.owners); // EXPECT: owners after by-value call: 2
+    int32* p1 = r.ptr;
+    int32* p2 = r2.ptr;
+    println("shared: ", (*p1) + (*p2)); // EXPECT: shared: 82
+    {
+        myref scoped = new int32(7);
+        scoped.audit = audit;
+        scoped.claim();
+        int32* ps = scoped.ptr;
+        println("scoped: ", *ps); // EXPECT: scoped: 7
+    }
+    myref ret = early_ref(audit);
+    int32* pr = ret.ptr;
+    println("early: ", *pr); // EXPECT: early: 11
+    myref ret2 = return_ref(ret, true);
+    println("early return value: ", *ret2.ptr); // EXPECT: early return value: 11
+    println("owners after early return: ", ret.counter.owners); // EXPECT: owners after early return: 2
+    println("DONE"); // EXPECT: DONE
+}
+
+fn main() -> int32 {
+    DropCounts counts;
+    exercise(&counts);
+    println("final pointee drops: ", counts.drops); // EXPECT: final pointee drops: 3
+    return 0;
+}

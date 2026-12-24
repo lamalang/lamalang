@@ -1,0 +1,16 @@
+import std::fmt::*;
+
+// EXPECT_ERROR: Macro 'require_bool' parameter 'cond' type mismatch. Expected 'bool', got 'int'
+
+macro require_bool[cond: bool] -> {
+    return in {
+        if (cond) {
+            println("true");
+        }
+    }
+}
+
+fn main() -> int32 {
+    require_bool 7;
+    return 0;
+}

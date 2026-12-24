@@ -1,0 +1,31 @@
+import std::document::*;
+import std::fmt::*;
+
+// EXPECT: OUTSIDE_COMPTIME_FALSE
+
+@dependency #{
+[dependency]
+sqlite3 = "3.36.0"
+}
+
+fn main() -> int32 {
+    @compile {
+        if (!@compile::is_comptime()) {
+            @compile::throw new Error("is_comptime must be true inside @compile");
+        }
+        if (@compile::backend() == Backend::Cpp) {
+            @compile::print_line("COMPTIME_CONTEXT: Cpp");
+        }
+        if (@compile::backend() == Backend::C99) {
+            @compile::print_line("COMPTIME_CONTEXT: C99");
+        }
+        if (@compile::backend() == Backend::Interpreter) {
+            @compile::print_line("COMPTIME_CONTEXT: Interpreter");
+        }
+    }
+    if (@compile::is_comptime()) {
+        return 1;
+    }
+    println("OUTSIDE_COMPTIME_FALSE");
+    return 0;
+}

@@ -949,61 +949,30 @@ impl SemanticAnalyzer {
                         return Some(if operator == "==" { eq } else { !eq });
                     }
 
-                    let resolve_static_sym =
-                        |analyzer: &SemanticAnalyzer, e: &Expr| -> Option<String> {
-                            match e {
-                                Expr::Call { callee, .. } => {
-                                    if let Expr::NamespaceAccess {
-                                        namespace,
-                                        property,
-                                    } = &**callee
-                                    {
-                                        if namespace == "@compile" {
-                                            if let Expr::Identifier(p) = &**property {
-                                                if p == "backend" {
-                                                    let variant =
-                                                        if analyzer.target_backend == "cranelift" {
-                                                            "Cranelift"
-                                                        } else if analyzer.target_backend == "c99" {
-                                                            "C99"
-                                                        } else if analyzer.target_backend == "interpreter" {
-                                                            "Interpreter"
-                                                        } else {
-                                                            "Cpp"
-                                                        };
-                                                    return Some(format!("Backend::{}", variant));
-                                                } else if p == "system" {
-                                                    let variant = if cfg!(target_os = "windows") {
-                                                        "Windows"
-                                                    } else if cfg!(target_os = "macos") {
-                                                        "MacOS"
-                                                    } else {
-                                                        "Linux"
-                                                    };
-                                                    return Some(format!("System::{}", variant));
-                                                }
-                                            }
-                                        }
-                                    }
-                                    None
-                                }
-                                Expr::NamespaceAccess {
+                    let resolve_static_sym = |analyzer: &SemanticAnalyzer,
+                                              e: &Expr|
+                     -> Option<String> {
+                        match e {
+                            Expr::Call { callee, .. } => {
+                                if let Expr::NamespaceAccess {
                                     namespace,
                                     property,
-                                } => {
+                                } = &**callee
+                                {
                                     if namespace == "@compile" {
                                         if let Expr::Identifier(p) = &**property {
                                             if p == "backend" {
-                                                let variant =
-                                                    if analyzer.target_backend == "cranelift" {
-                                                        "Cranelift"
-                                                    } else if analyzer.target_backend == "c99" {
-                                                        "C99"
-                                                    } else if analyzer.target_backend == "interpreter" {
-                                                        "Interpreter"
-                                                    } else {
-                                                        "Cpp"
-                                                    };
+                                                let variant = if analyzer.target_backend
+                                                    == "cranelift"
+                                                {
+                                                    "Cranelift"
+                                                } else if analyzer.target_backend == "c99" {
+                                                    "C99"
+                                                } else if analyzer.target_backend == "interpreter" {
+                                                    "Interpreter"
+                                                } else {
+                                                    "Cpp"
+                                                };
                                                 return Some(format!("Backend::{}", variant));
                                             } else if p == "system" {
                                                 let variant = if cfg!(target_os = "windows") {
@@ -1016,16 +985,49 @@ impl SemanticAnalyzer {
                                                 return Some(format!("System::{}", variant));
                                             }
                                         }
-                                    } else if let Expr::Identifier(p) = &**property {
-                                        return Some(format!("{}::{}", namespace, p));
                                     }
-                                    None
                                 }
-                                Expr::LiteralString(s) => Some(s.clone()),
-                                Expr::Identifier(id) => Some(id.clone()),
-                                _ => None,
+                                None
                             }
-                        };
+                            Expr::NamespaceAccess {
+                                namespace,
+                                property,
+                            } => {
+                                if namespace == "@compile" {
+                                    if let Expr::Identifier(p) = &**property {
+                                        if p == "backend" {
+                                            let variant = if analyzer.target_backend == "cranelift"
+                                            {
+                                                "Cranelift"
+                                            } else if analyzer.target_backend == "c99" {
+                                                "C99"
+                                            } else if analyzer.target_backend == "interpreter" {
+                                                "Interpreter"
+                                            } else {
+                                                "Cpp"
+                                            };
+                                            return Some(format!("Backend::{}", variant));
+                                        } else if p == "system" {
+                                            let variant = if cfg!(target_os = "windows") {
+                                                "Windows"
+                                            } else if cfg!(target_os = "macos") {
+                                                "MacOS"
+                                            } else {
+                                                "Linux"
+                                            };
+                                            return Some(format!("System::{}", variant));
+                                        }
+                                    }
+                                } else if let Expr::Identifier(p) = &**property {
+                                    return Some(format!("{}::{}", namespace, p));
+                                }
+                                None
+                            }
+                            Expr::LiteralString(s) => Some(s.clone()),
+                            Expr::Identifier(id) => Some(id.clone()),
+                            _ => None,
+                        }
+                    };
 
                     if let (Some(s1), Some(s2)) = (
                         resolve_static_sym(self, left),

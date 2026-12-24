@@ -1,0 +1,106 @@
+// EXPECT: foreign expression token matched
+// EXPECT: consecutive foreign tokens matched
+// EXPECT: foreign statement token matched
+// EXPECT: in-place block inside in
+// EXPECT: in-place block inside return in
+// EXPECT: conditional true branch emitted
+// EXPECT: conditional false branch emitted
+
+import std::fmt::*;
+
+macro foreign_pi &&[π] -> {
+    return in {
+        println("foreign expression token matched");
+    }
+};
+
+macro _foreign_pair_ &&[¤§] -> {
+    return in {
+        println("consecutive foreign tokens matched");
+    }
+};
+
+macro foreign_statement &&[λ] -> {
+    return in {
+        println("foreign statement token matched");
+    }
+};
+
+macro emit_inplace_in = () -> {
+    return in {
+        {{
+            if (true) {
+                in {
+                    println("in-place block inside in");
+                }
+            }
+            if (false) {
+                in {
+                    println("false in-place path must not emit");
+                }
+            }
+        }}
+    }
+};
+
+macro emit_inplace_return = () -> {
+    return in {
+        {{
+            if (true) {
+                return in {
+                    println("in-place block inside return in");
+                }
+            } else {
+                return in {
+                    println("false return-in path must not emit");
+                }
+            }
+        }}
+    }
+};
+
+macro emit_condition = (condition: bool) -> {
+    if (condition) {
+        return in {
+            {{
+                if (true) {
+                    in {
+                        println("conditional true branch emitted");
+                    }
+                }
+                if (false) {
+                    in {
+                        println("dead nested true branch");
+                    }
+                }
+            }}
+        }
+    } else {
+        return in {
+            {{
+                if (false) {
+                    in {
+                        println("dead nested false branch");
+                    }
+                }
+                if (true) {
+                    in {
+                        println("conditional false branch emitted");
+                    }
+                }
+            }}
+        }
+    }
+};
+
+fn main() -> int32 {
+    foreign_pi π;
+    ¤§;
+
+    foreign_statement λ;
+    emit_inplace_in();
+    emit_inplace_return();
+    emit_condition(true);
+    emit_condition(false);
+    return 0;
+}

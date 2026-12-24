@@ -172,20 +172,22 @@ impl Interpreter {
                 if namespace == "@compile" {
                     if let Expr::Identifier(prop_name) = &**property {
                         if prop_name == "backend" {
-                            let variant =
-                                if self.in_compile_block || self.target_backend == "interpreter" {
-                                    "Interpreter"
-                                } else if self.target_backend == "cranelift" {
-                                    "Cranelift"
-                                } else if self.target_backend == "c99" {
-                                    "C99"
-                                } else {
-                                    "Cpp"
-                                };
+                            let variant = if self.target_backend == "interpreter" {
+                                "Interpreter"
+                            } else if self.target_backend == "cranelift" {
+                                "Cranelift"
+                            } else if self.target_backend == "c99" {
+                                "C99"
+                            } else {
+                                "Cpp"
+                            };
                             *expr = Expr::NamespaceAccess {
                                 namespace: "Backend".to_string(),
                                 property: Box::new(Expr::Identifier(variant.to_string())),
                             };
+                            return Ok(());
+                        } else if prop_name == "is_comptime" {
+                            *expr = Expr::LiteralBool(self.in_compile_block);
                             return Ok(());
                         } else if prop_name == "system" {
                             let variant = if cfg!(target_os = "windows") {
@@ -276,6 +278,7 @@ impl Interpreter {
                                     functions: self.functions.clone(),
                                     compile_functions: self.compile_functions.clone(),
                                     macros: self.macros.clone(),
+                                    macro_spans: self.macro_spans.clone(),
                                     macro_aliases: self.macro_aliases.clone(),
                                     macro_hygiene_id: self.macro_hygiene_id,
                                     var_types: self.var_types.clone(),
@@ -292,6 +295,8 @@ impl Interpreter {
                                     attribute_replacements: self.attribute_replacements.clone(),
                                     pending_dependencies: self.pending_dependencies.clone(),
                                     macro_expand_depth: self.macro_expand_depth,
+                                    compiler_debug: self.compiler_debug,
+                                    compiler_verbose: self.compiler_verbose,
                                 };
 
                                 if base_name == "array" {
@@ -398,9 +403,11 @@ impl Interpreter {
                     }
                 }
             }
-            Expr::MacroCall { callee, args } => {
+            Expr::MacroCall { callee, args, .. } => {
                 for a in args.iter_mut() {
-                    self.fold_expr(a)?;
+                    if !matches!(a, Expr::TokenStream(_)) {
+                        self.fold_expr(a)?;
+                    }
                 }
 
                 let macro_name = match &**callee {
@@ -447,6 +454,36 @@ impl Interpreter {
                         }
                     }
                     if let Some((params, body)) = macro_match {
+                        let needs_compile_flow = body.iter().any(|s| {
+                            matches!(
+                                s,
+                                Stmt::IfStmt { .. }
+                                    | Stmt::SwitchStmt { .. }
+                                    | Stmt::ForStmt { .. }
+                                    | Stmt::ForInStmt { .. }
+                                    | Stmt::WhileStmt { .. }
+                                    | Stmt::LoopStmt { .. }
+                            )
+                        });
+                        if needs_compile_flow {
+                            if let Some(emitted) = self.try_expand_macro_call(expr)? {
+                                let mut value_expr = None;
+                                for st in emitted {
+                                    match st {
+                                        Stmt::ExpressionStmt(e) | Stmt::CallStmt(e) => {
+                                            if value_expr.is_none() {
+                                                value_expr = Some(e);
+                                            }
+                                        }
+                                        Stmt::ReturnStmt(Some(e)) => value_expr = Some(e),
+                                        _ => {}
+                                    }
+                                }
+                                *expr = value_expr.unwrap_or(Expr::LiteralVoid);
+                                self.fold_expr(expr)?;
+                            }
+                            return Ok(());
+                        }
                         let ret_expr = body.iter().find_map(|s| match s {
                             Stmt::ReturnStmt(Some(Expr::BlockExpr {
                                 statements,
@@ -497,11 +534,9 @@ impl Interpreter {
                     Expr::Identifier(name) => Some(name.clone()),
                     _ => None,
                 };
-                let is_runtime_intrinsic = runtime_intrinsic_name
-                    .as_deref()
-                    .is_some_and(|name| {
-                        crate::middle_end::interpreter::resolve_native_intrinsic(name).is_some()
-                    });
+                let is_runtime_intrinsic = runtime_intrinsic_name.as_deref().is_some_and(|name| {
+                    crate::middle_end::interpreter::resolve_native_intrinsic(name).is_some()
+                });
                 if self.in_function_body && !self.in_compile_block && is_runtime_intrinsic {
                     return Ok(());
                 }
@@ -518,9 +553,7 @@ impl Interpreter {
                     if namespace == "@compile" {
                         if let Expr::Identifier(prop_name) = &**property {
                             if prop_name == "backend" {
-                                let variant = if self.in_compile_block
-                                    || self.target_backend == "interpreter"
-                                {
+                                let variant = if self.target_backend == "interpreter" {
                                     "Interpreter"
                                 } else if self.target_backend == "cranelift" {
                                     "Cranelift"
@@ -533,6 +566,9 @@ impl Interpreter {
                                     namespace: "Backend".to_string(),
                                     property: Box::new(Expr::Identifier(variant.to_string())),
                                 };
+                                return Ok(());
+                            } else if prop_name == "is_comptime" {
+                                *expr = Expr::LiteralBool(self.in_compile_block);
                                 return Ok(());
                             } else if prop_name == "system" {
                                 let variant = if cfg!(target_os = "windows") {
@@ -868,8 +904,7 @@ impl Interpreter {
                                     | "is_some"
                                     | "is_none"
                                     | "get"
-                            ) || super::tokenstream::TYPE_DECL_METHODS
-                                .contains(&property.as_str())
+                            ) || super::tokenstream::TYPE_DECL_METHODS.contains(&property.as_str())
                         }
                         Expr::Identifier(fn_name) => {
                             matches!(fn_name.as_str(), "create_ident")
@@ -914,8 +949,7 @@ impl Interpreter {
                                     | "is_some"
                                     | "is_none"
                                     | "get"
-                            ) || super::tokenstream::TYPE_DECL_METHODS
-                                .contains(&property.as_str())
+                            ) || super::tokenstream::TYPE_DECL_METHODS.contains(&property.as_str())
                         }
                         Expr::Identifier(fn_name) => {
                             matches!(fn_name.as_str(), "create_ident")
@@ -1074,6 +1108,7 @@ impl Interpreter {
                         functions: self.functions.clone(),
                         compile_functions: self.compile_functions.clone(),
                         macros: self.macros.clone(),
+                        macro_spans: self.macro_spans.clone(),
                         macro_aliases: self.macro_aliases.clone(),
                         macro_hygiene_id: self.macro_hygiene_id,
                         var_types: self.var_types.clone(),
@@ -1090,6 +1125,8 @@ impl Interpreter {
                         attribute_replacements: self.attribute_replacements.clone(),
                         pending_dependencies: self.pending_dependencies.clone(),
                         macro_expand_depth: self.macro_expand_depth,
+                        compiler_debug: self.compiler_debug,
+                        compiler_verbose: self.compiler_verbose,
                     };
                     for (i, p) in params.iter().enumerate() {
                         if let Some(arg_val) = eval_args.get(i) {
@@ -1184,6 +1221,7 @@ impl Interpreter {
                                     functions: self.functions.clone(),
                                     compile_functions: self.compile_functions.clone(),
                                     macros: self.macros.clone(),
+                                    macro_spans: self.macro_spans.clone(),
                                     macro_aliases: self.macro_aliases.clone(),
                                     macro_hygiene_id: self.macro_hygiene_id,
                                     var_types: self.var_types.clone(),
@@ -1200,6 +1238,8 @@ impl Interpreter {
                                     attribute_replacements: self.attribute_replacements.clone(),
                                     pending_dependencies: self.pending_dependencies.clone(),
                                     macro_expand_depth: self.macro_expand_depth,
+                                    compiler_debug: self.compiler_debug,
+                                    compiler_verbose: self.compiler_verbose,
                                 };
                                 for (g_name, g_type) in &generic_map {
                                     val_interp.env.define(
@@ -1253,8 +1293,10 @@ impl Interpreter {
                         property,
                     } if namespace == "@compile" => {
                         if let Expr::Identifier(p) = &**property {
-                            if p == "print" {
+                            if matches!(p.as_str(), "print" | "print_line") {
                                 !self.in_function_body
+                                    || self.in_compile_block
+                                    || self.target_backend != "interpreter"
                             } else {
                                 true
                             }
@@ -1263,8 +1305,17 @@ impl Interpreter {
                         }
                     }
                     Expr::Identifier(id) => {
-                        if id == "@compile::print" {
+                        if self.target_backend == "interpreter"
+                            && self.in_function_body
+                            && !self.in_compile_block
+                            && matches!(id.as_str(), "print" | "println" | "eprint" | "eprintln")
+                        {
+                            false
+                        } else if matches!(id.as_str(), "@compile::print" | "@compile::print_line")
+                        {
                             !self.in_function_body
+                                || self.in_compile_block
+                                || self.target_backend != "interpreter"
                         } else if id.starts_with("@compile::") {
                             true
                         } else if let Some((_, _, body)) = self.functions.get(id) {

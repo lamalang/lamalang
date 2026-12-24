@@ -82,6 +82,7 @@ impl SemanticAnalyzer {
                 protected_block,
                 handle_block,
                 static_block,
+                share_directive,
                 ..
             } => self.visit_struct_decl(
                 visibility,
@@ -95,6 +96,7 @@ impl SemanticAnalyzer {
                 handle_block,
                 parent.as_deref(),
                 generic_defaults,
+                share_directive,
             ),
 
             Decl::EnumDecl {

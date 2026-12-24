@@ -118,6 +118,21 @@ impl C99Generator {
             Stmt::ReturnStmt(expr) => {
                 // Pop try buffers before returning (control-flow exit).
                 self.emit_try_pops();
+                // A returned-by-value binding keeps its resources (move
+                // semantics): skip its `drop`. Share-blueprint values are
+                // exempt — the return path share-copies (counter bump), so
+                // their drop must still run to stay balanced.
+                let skip_drop = match expr.as_ref() {
+                    Some(inner @ Expr::Identifier(name)) => {
+                        let is_share = self
+                            .expr_type(inner)
+                            .and_then(|t| types::c_type(&t).ok())
+                            .is_some_and(|ct| self.share_blueprints.contains_key(&ct));
+                        if is_share { None } else { Some(name.as_str()) }
+                    }
+                    _ => None,
+                };
+                let has_pending = self.scope_drop_frames.iter().any(|f| !f.is_empty());
                 match expr {
                     Some(e) => {
                         let return_type = self.current_return_type.clone();
@@ -155,15 +170,42 @@ impl C99Generator {
                         let needs_deref = ref_to_value
                             || (matches!(e, Expr::This)
                                 && self.current_return_type.as_ref().is_some_and(|rt| {
-                                    matches!(rt, BaseType::Struct { .. } | BaseType::Blueprint { .. })
+                                    matches!(
+                                        rt,
+                                        BaseType::Struct { .. } | BaseType::Blueprint { .. }
+                                    )
                                 }));
-                        if needs_deref {
-                            self.emit_line(&format!("return *{};", code));
+                        // Evaluate into a temporary, run pending scope
+                        // drops (params + locals, reverse order), then
+                        // return — every exit path releases resources.
+                        // Share-blueprint returns are already wrapped by
+                        // `visit_expr_with_expected_type` -> `share_copy_wrap`
+                        // (the C++ copy-constructor equivalent), so `code`
+                        // carries its own counted reference while the local
+                        // still runs `drop` at scope exit.
+                        let mut ret_code = if needs_deref {
+                            format!("*{}", code)
                         } else {
-                            self.emit_line(&format!("return {};", code));
+                            code
+                        };
+                        if has_pending {
+                            self.return_temp_counter += 1;
+                            let tmp = format!("__fl_ret_{}", self.return_temp_counter);
+                            let tmp_ct = return_type
+                                .as_ref()
+                                .and_then(|rt| types::c_type(rt).ok())
+                                .or_else(|| expr_ct.clone())
+                                .unwrap_or_else(|| "int".to_string());
+                            self.emit_line(&format!("{} {} = {};", tmp_ct, tmp, ret_code));
+                            self.emit_pending_drops(0, skip_drop)?;
+                            ret_code = tmp;
                         }
+                        self.emit_line(&format!("return {};", ret_code));
                     }
                     None => {
+                        if has_pending {
+                            self.emit_pending_drops(0, None)?;
+                        }
                         if self.promote_void_main {
                             self.emit_line("return 0;");
                         } else {
@@ -197,7 +239,9 @@ impl C99Generator {
                 self.emit_line(&format!("while ({}) {{", cond));
                 self.indent_level_inc();
                 self.loop_depth += 1;
+                self.loop_frame_marks.push(self.scope_drop_frames.len());
                 self.visit_either_block(body)?;
+                self.loop_frame_marks.pop();
                 self.loop_depth -= 1;
                 self.indent_level_dec();
                 self.emit_line("}");
@@ -207,7 +251,9 @@ impl C99Generator {
                 self.emit_line("do {");
                 self.indent_level_inc();
                 self.loop_depth += 1;
+                self.loop_frame_marks.push(self.scope_drop_frames.len());
                 self.visit_either_block(body)?;
+                self.loop_frame_marks.pop();
                 self.loop_depth -= 1;
                 self.indent_level_dec();
                 let cond = self.visit_expr(condition)?;
@@ -238,7 +284,9 @@ impl C99Generator {
                 ));
                 self.indent_level_inc();
                 self.loop_depth += 1;
+                self.loop_frame_marks.push(self.scope_drop_frames.len());
                 self.visit_either_block(body)?;
+                self.loop_frame_marks.pop();
                 self.loop_depth -= 1;
                 self.indent_level_dec();
                 self.emit_line("}");
@@ -270,17 +318,17 @@ impl C99Generator {
                         self.emit_line(&format!("{} {} = {};", item_c_type, item_name, value_name));
                         self.emit_line(&format!("(void){};", item_name));
                         self.loop_depth += 1;
+                        self.loop_frame_marks.push(self.scope_drop_frames.len());
                         match body {
                             EitherBlock::Inline(stmts) => {
-                                for statement in stmts {
-                                    self.visit_stmt(statement)?;
-                                }
+                                self.visit_scoped_stmts(stmts)?;
                             }
                             EitherBlock::External(expr) => {
                                 let code = self.visit_expr(expr)?;
                                 self.emit_line(&format!("{};", code));
                             }
                         }
+                        self.loop_frame_marks.pop();
                         self.loop_depth -= 1;
                         self.indent_level_dec();
                         self.emit_line("} while (0);");
@@ -295,7 +343,7 @@ impl C99Generator {
                 let iterable_type = self.expr_type(iterable).ok_or_else(|| {
                     self.unsupported_with_context("for-in over an untyped C99 value")
                 })?;
-                let iterable_type = types::normalize_wrapper_type(&iterable_type);
+                let iterable_type = iterable_type.clone();
                 let item_name = match item.as_ref() {
                     Stmt::Declaration(Decl::VarDecl { name, .. }) => name.clone(),
                     Stmt::ExpressionStmt(Expr::Identifier(name))
@@ -342,17 +390,17 @@ impl C99Generator {
                         item_c_type, item_name, src_name, index
                     ));
                     self.loop_depth += 1;
+                    self.loop_frame_marks.push(self.scope_drop_frames.len());
                     match body {
                         EitherBlock::Inline(stmts) => {
-                            for statement in stmts {
-                                self.visit_stmt(statement)?;
-                            }
+                            self.visit_scoped_stmts(stmts)?;
                         }
                         EitherBlock::External(expr) => {
                             let code = self.visit_expr(expr)?;
                             self.emit_line(&format!("{};", code));
                         }
                     }
+                    self.loop_frame_marks.pop();
                     self.loop_depth -= 1;
                     self.indent_level_dec();
                     self.emit_line("}");
@@ -374,9 +422,7 @@ impl C99Generator {
                     && self
                         .find_handle_sig(&iterable_type, "is_done_iter")
                         .is_some()
-                    && self
-                        .find_handle_sig(&iterable_type, "next")
-                        .is_some();
+                    && self.find_handle_sig(&iterable_type, "next").is_some();
                 if iter_sig.is_none() && !self_iterates {
                     return Err(self.unsupported_with_context(
                         "for-in requires an array or a type with an `iter` handle",
@@ -428,17 +474,17 @@ impl C99Generator {
                     item_c_type, item_name, next_name, index
                 ));
                 self.loop_depth += 1;
+                self.loop_frame_marks.push(self.scope_drop_frames.len());
                 match body {
                     EitherBlock::Inline(stmts) => {
-                        for statement in stmts {
-                            self.visit_stmt(statement)?;
-                        }
+                        self.visit_scoped_stmts(stmts)?;
                     }
                     EitherBlock::External(expr) => {
                         let code = self.visit_expr(expr)?;
                         self.emit_line(&format!("{};", code));
                     }
                 }
+                self.loop_frame_marks.pop();
                 self.loop_depth -= 1;
                 self.indent_level_dec();
                 self.emit_line("}");
@@ -463,7 +509,9 @@ impl C99Generator {
                         ));
                         self.indent_level_inc();
                         self.loop_depth += 1;
+                        self.loop_frame_marks.push(self.scope_drop_frames.len());
                         self.visit_either_block(body)?;
+                        self.loop_frame_marks.pop();
                         self.loop_depth -= 1;
                         self.indent_level_dec();
                         self.emit_line("}");
@@ -472,7 +520,9 @@ impl C99Generator {
                         self.emit_line("for (;;) {");
                         self.indent_level_inc();
                         self.loop_depth += 1;
+                        self.loop_frame_marks.push(self.scope_drop_frames.len());
                         self.visit_either_block(body)?;
+                        self.loop_frame_marks.pop();
                         self.loop_depth -= 1;
                         self.indent_level_dec();
                         self.emit_line("}");
@@ -483,11 +533,16 @@ impl C99Generator {
             Stmt::BreakStmt => {
                 // Pop try buffers before breaking (control-flow exit).
                 self.emit_try_pops();
+                // Scope-local drops must run before leaving the loop body.
+                let from = self.loop_frame_marks.last().copied().unwrap_or(0);
+                self.emit_pending_drops(from, None)?;
                 self.emit_line("break;");
                 Ok(())
             }
             Stmt::ContinueStmt => {
                 self.emit_try_pops();
+                let from = self.loop_frame_marks.last().copied().unwrap_or(0);
+                self.emit_pending_drops(from, None)?;
                 if let Some(next) = self.fn_label_next {
                     if next == 0 {
                         if let Some(body) = self.fn_label_leave_body.clone() {
@@ -618,28 +673,55 @@ impl C99Generator {
                     }
                     return Ok(());
                 }
-                // `mutRef`/`ref` collapse to `T*` in C99. Compound
-                // assignment (`+=`, `-=`, ...) writes through the reference
-                // (`*p op= v`, matching C++ `add_reassign` -> `*ptr += v`),
-                // while plain `=` rebinds the pointer like C++ `operator=`.
-                let is_compound = !matches!(op.as_str(), "=" | "" | ":=" | "->" | "=>");
-                let is_ref_target = is_compound
-                    && target_bt.as_ref().is_some_and(|ty| {
-                        let (name, generics) = match ty {
-                            BaseType::Blueprint { name, generics, .. }
-                            | BaseType::Struct { name, generics, .. } => {
-                                (name.as_str(), generics.as_slice())
-                            }
-                            _ => return false,
-                        };
-                        let leaf = name.rsplit("::").next().unwrap_or(name);
-                        matches!(leaf, "mutRef" | "ref") && !generics.is_empty()
-                    });
-                if is_ref_target {
-                    self.emit_line(&format!("(*({})) {} {};", t, cop, v));
-                } else {
-                    self.emit_line(&format!("{} {} {};", t, cop, v));
+                // `x = y` where `x`'s type is a blueprint carrying `share`:
+                // plain struct assignment would alias the share cell
+                // without bumping `owners`, so the old handle is dropped
+                // and the new value is copied through the share helper —
+                // the C++ copy-assignment equivalent.
+                if matches!(op.as_str(), "=" | "")
+                    && let Some(target_ct) = expected.as_ref().and_then(|ty| types::c_type(ty).ok())
+                    && self.share_blueprints.contains_key(&target_ct)
+                {
+                    let val_ty = self.expr_type(value);
+                    let val_ct = val_ty.as_ref().and_then(|ty| types::c_type(ty).ok());
+                    let is_ptr_src = matches!(
+                        val_ty,
+                        Some(BaseType::Address(_)) | Some(BaseType::RawPointer(_))
+                    );
+                    if val_ct.as_deref() == Some(target_ct.as_str()) || is_ptr_src {
+                        // `a = a` is a no-op: skipping it avoids a phantom
+                        // `owners` bump (RC types) and a steal-then-restore
+                        // round-trip (unique). Compare the AST exprs — `v`
+                        // is already share-wrapped codegen, not the bare name.
+                        let is_self_assign =
+                            matches!(
+                                (target, value),
+                                (Expr::Identifier(a), Expr::Identifier(b)) if a == b
+                            ) || matches!((target, value), (Expr::This, Expr::This));
+                        if is_self_assign {
+                            return Ok(());
+                        }
+                        // `v` is already share-wrapped by
+                        // `visit_expr_with_expected_type` when the value type
+                        // matches. Evaluate it into a temporary *before*
+                        // dropping the old handle: the value expression may
+                        // itself read the target (`temp = f(temp.ptr)`), so
+                        // dropping first would leave it dereferencing nulled
+                        // fields.
+                        self.label_counter += 1;
+                        let tmp = format!("__fl_re_{}", self.label_counter);
+                        self.emit_line(&format!("{} {} = {};", target_ct, tmp, v));
+                        if t != v
+                            && let Some(drop_c) = self.find_handle_c_name(&target_ct, "drop")
+                        {
+                            self.note_called_speculative(&drop_c);
+                            self.emit_line(&format!("{}(&{});", drop_c, t));
+                        }
+                        self.emit_line(&format!("{} = {};", t, tmp));
+                        return Ok(());
+                    }
                 }
+                self.emit_line(&format!("{} {} {};", t, cop, v));
                 Ok(())
             }
             Stmt::UsingStmt(_) => Ok(()),
@@ -916,35 +998,86 @@ impl C99Generator {
     /// Variables consumed by `del` are skipped via `dropped_local_vars`.
     pub(crate) fn visit_scoped_stmts(&mut self, stmts: &[Stmt]) -> Result<(), String> {
         let mut decls: Vec<(String, BaseType)> = Vec::new();
+        self.scope_drop_frames.push(Vec::new());
         for s in stmts {
             self.visit_stmt(s)?;
-            if let Stmt::Declaration(Decl::VarDecl { name, type_node, .. }) = s {
+            if let Stmt::Declaration(Decl::VarDecl {
+                name, type_node, ..
+            }) = s
+            {
                 decls.push((name.clone(), type_node.clone()));
+                if let Some(frame) = self.scope_drop_frames.last_mut() {
+                    frame.push((name.clone(), type_node.clone()));
+                }
             }
         }
         for (name, declared) in decls.iter().rev() {
-            if self.dropped_local_vars.contains(name) {
-                continue;
+            let ty = self
+                .var_types
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| declared.clone());
+            self.emit_binding_drop(name, &ty)?;
+        }
+        self.scope_drop_frames.pop();
+        Ok(())
+    }
+
+    /// Emits the `drop` handle call for one binding when its type owns
+    /// resources. Non-owning types (raw pointers, addresses, arrays,
+    /// strings, pointer-lowered values) and `del`-consumed names are
+    /// skipped — the same predicate `visit_scoped_stmts` has always used.
+    pub(crate) fn emit_binding_drop(&mut self, name: &str, ty: &BaseType) -> Result<(), String> {
+        if self.dropped_local_vars.contains(name) {
+            return Ok(());
+        }
+        let norm = ty.clone();
+        if matches!(
+            norm,
+            BaseType::RawPointer(_) | BaseType::Address(_) | BaseType::Array { .. }
+        ) || matches!(norm, BaseType::Str | BaseType::UStr)
+        {
+            return Ok(());
+        }
+        let Ok(ct) = types::c_type(&norm) else {
+            return Ok(());
+        };
+        if ct.trim_end().ends_with('*') {
+            return Ok(());
+        }
+        if let Some(drop_c) = self.find_handle_c_name(&ct, "drop") {
+            self.note_called_speculative(&drop_c);
+            self.emit_line(&format!("{}(&{});", drop_c, name));
+        }
+        Ok(())
+    }
+
+    /// Emits `drop` calls for every in-scope binding from frame `from`
+    /// upward (innermost scope first, reverse declaration order), used by
+    /// early `return`/`break`/`continue` so every exit path releases
+    /// share-counters and drop handles. `skip` excludes one binding —
+    /// a returned-by-value variable keeps its resources (move semantics).
+    pub(crate) fn emit_pending_drops(
+        &mut self,
+        from: usize,
+        skip: Option<&str>,
+    ) -> Result<(), String> {
+        let mut pending: Vec<(String, BaseType)> = Vec::new();
+        for frame in self.scope_drop_frames.iter().skip(from).rev() {
+            for (name, ty) in frame.iter().rev() {
+                if skip == Some(name.as_str()) {
+                    continue;
+                }
+                let resolved = self
+                    .var_types
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| ty.clone());
+                pending.push((name.clone(), resolved));
             }
-            let ty = self.var_types.get(name).cloned().unwrap_or_else(|| declared.clone());
-            let norm = types::normalize_wrapper_type(&ty);
-            if matches!(
-                norm,
-                BaseType::RawPointer(_) | BaseType::Address(_) | BaseType::Array { .. }
-            ) || matches!(norm, BaseType::Str | BaseType::UStr)
-            {
-                continue;
-            }
-            let Ok(ct) = types::c_type(&norm) else {
-                continue;
-            };
-            if ct.trim_end().ends_with('*') {
-                continue;
-            }
-            if let Some(drop_c) = self.find_handle_c_name(&ct, "drop") {
-                self.note_called_speculative(&drop_c);
-                self.emit_line(&format!("{}(&{});", drop_c, name));
-            }
+        }
+        for (name, ty) in pending {
+            self.emit_binding_drop(&name, &ty)?;
         }
         Ok(())
     }
@@ -962,9 +1095,7 @@ impl C99Generator {
             self.emit_line(&format!("__fl_array_free({});", code));
             return Ok(());
         }
-        let ty = self
-            .del_target_type(target)
-            .map(|t| types::normalize_wrapper_type(&t));
+        let ty = self.del_target_type(target);
         match ty {
             Some(BaseType::Array { size, .. }) => {
                 // `T[]` lowers to a length-headered heap buffer; fixed-size
@@ -1035,7 +1166,7 @@ impl C99Generator {
     /// by matching lowered C names (mono `__fl_*` names, written names, and
     /// pointee names for pointer receivers).
     fn struct_field_type(&self, owner_ty: &BaseType, field: &str) -> Option<BaseType> {
-        let norm = types::normalize_wrapper_type(owner_ty);
+        let norm = (owner_ty).clone();
         let mut names: Vec<String> = Vec::new();
         if let Ok(ct) = types::c_type(&norm) {
             names.push(ct.trim_end_matches('*').to_string());
@@ -1116,7 +1247,8 @@ impl C99Generator {
                     if let Some(is_uchar_buf) = buf_kind {
                         use crate::backend::c::runtime::C99RuntimeHelper;
                         self.runtime_helpers.insert(C99RuntimeHelper::Ustr);
-                        let lit_code = format!("\"{}\"", crate::backend::c::expr::escape_c_string(lit));
+                        let lit_code =
+                            format!("\"{}\"", crate::backend::c::expr::escape_c_string(lit));
                         let init = if is_uchar_buf {
                             "__fl_ustr_create".to_string()
                         } else {
@@ -1214,35 +1346,94 @@ impl C99Generator {
                     });
                     if let Some((signature, args)) = signature {
                         self.note_called_speculative(&signature.c_name);
-                        let storage_type = ct.trim_end_matches('*');
-                        if !ct.ends_with('*') {
-                            // By-value struct/enum construction: `init`
-                            // returns the filled value, so call it on a
-                            // zero-initialized compound literal receiver.
-                            let mut call_args = vec![format!("&(({}){{0}})", storage_type)];
-                            call_args.extend(self.visit_call_args(args, Some(&signature), 1)?);
-                            self.emit_line(&format!(
-                                "{} {} = {}({});",
-                                ct,
-                                name,
-                                signature.c_name,
-                                call_args.join(", ")
-                            ));
-                        } else {
+                        // `Wrapper x = new T(args)` where `Wrapper` is a
+                        // blueprint carrying `share` and a `ptr` field that
+                        // points at the allocated type: heap-allocate the
+                        // pointee, run `init` on it, then wrap the pointer
+                        // through the share-from helper — the C++
+                        // `Wrapper(T* p)` constructor equivalent.
+                        let share_wrap = self.share_blueprints.contains_key(ct.as_str())
+                            && new_ct.is_some()
+                            && self
+                                .structs
+                                .iter()
+                                .find(|s| s.name == ct)
+                                .and_then(|def| {
+                                    def.fields
+                                        .iter()
+                                        .find(|(n, _)| n == "ptr")
+                                        .map(|(_, t)| t.clone())
+                                })
+                                .and_then(|ptr_ty| match ptr_ty {
+                                    BaseType::RawPointer(inner)
+                                    | BaseType::Address(inner)
+                                    | BaseType::Type(inner) => Some(*inner),
+                                    _ => None,
+                                })
+                                .and_then(|inner| types::c_type(&inner).ok())
+                                .is_some_and(|pointee| Some(pointee.as_str()) == new_ct.as_deref());
+                        if share_wrap {
+                            let helper = self.ensure_share_helper(
+                                ct.as_str(),
+                                crate::backend::c::generator::ShareHelperKind::FromPtr,
+                            )?;
                             use crate::backend::c::runtime::C99RuntimeHelper;
                             self.runtime_helpers.insert(C99RuntimeHelper::Heap);
+                            let new_storage = new_ct.clone().unwrap_or_default();
+                            self.label_counter += 1;
+                            let tmp = format!("__fl_new_{}_{}", name, self.label_counter);
                             self.emit_line(&format!(
-                                "{} {} = ({}*)__fl_malloc(sizeof({}));",
-                                ct, name, storage_type, storage_type
+                                "{}* {} = ({}*)__fl_malloc(sizeof({}));",
+                                new_storage, tmp, new_storage, new_storage
                             ));
-                            let mut call_args = vec![name.clone()];
+                            let mut call_args = vec![tmp.clone()];
                             call_args.extend(self.visit_call_args(args, Some(&signature), 1)?);
                             self.emit_line(&format!(
                                 "*{} = {}({});",
-                                name,
+                                tmp,
                                 signature.c_name,
                                 call_args.join(", ")
                             ));
+                            self.emit_line(&format!("{} {} = {}({});", ct, name, helper, tmp));
+                        } else {
+                            let storage_type = ct.trim_end_matches('*');
+                            if !ct.ends_with('*') {
+                                // By-value struct/enum construction: `init`
+                                // returns the filled value, so call it on a
+                                // zero-initialized compound literal receiver.
+                                let mut call_args = vec![format!("&(({}){{0}})", storage_type)];
+                                call_args.extend(self.visit_call_args(
+                                    args,
+                                    Some(&signature),
+                                    1,
+                                )?);
+                                self.emit_line(&format!(
+                                    "{} {} = {}({});",
+                                    ct,
+                                    name,
+                                    signature.c_name,
+                                    call_args.join(", ")
+                                ));
+                            } else {
+                                use crate::backend::c::runtime::C99RuntimeHelper;
+                                self.runtime_helpers.insert(C99RuntimeHelper::Heap);
+                                self.emit_line(&format!(
+                                    "{} {} = ({}*)__fl_malloc(sizeof({}));",
+                                    ct, name, storage_type, storage_type
+                                ));
+                                let mut call_args = vec![name.clone()];
+                                call_args.extend(self.visit_call_args(
+                                    args,
+                                    Some(&signature),
+                                    1,
+                                )?);
+                                self.emit_line(&format!(
+                                    "*{} = {}({});",
+                                    name,
+                                    signature.c_name,
+                                    call_args.join(", ")
+                                ));
+                            }
                         }
                     } else if !ct.ends_with('*')
                         && (matches!(
@@ -1253,15 +1444,74 @@ impl C99Generator {
                         ) || (matches!(
                             registered_type,
                             BaseType::Struct { .. } | BaseType::Enum { .. }
-                        ) && new_ct
+                        ) && (new_ct
                             .as_deref()
-                            .is_some_and(|n| n.trim_end_matches('*') == ct.trim_end_matches('*'))))
+                            .is_some_and(|n| n.trim_end_matches('*') == ct.trim_end_matches('*'))
+                            || self.share_blueprints.contains_key(ct.as_str()))))
                     {
+                        // `Wrapper x = new Pointee(args)` where `Wrapper`
+                        // is a blueprint carrying `share` whose `ptr` field
+                        // points at the allocated type: heap-allocate the
+                        // pointee, initialize it, then wrap the pointer
+                        // through the share-from helper — the C++
+                        // `Wrapper(T* p)` constructor equivalent (the
+                        // `init`-signature path above handles the same
+                        // shape when a constructor exists).
+                        let share_pointee = self
+                            .structs
+                            .iter()
+                            .find(|s| s.name == ct)
+                            .and_then(|def| {
+                                def.fields
+                                    .iter()
+                                    .find(|(n, _)| n == "ptr")
+                                    .map(|(_, t)| t.clone())
+                            })
+                            .and_then(|ptr_ty| match ptr_ty {
+                                BaseType::RawPointer(inner)
+                                | BaseType::Address(inner)
+                                | BaseType::Type(inner) => Some(*inner),
+                                _ => None,
+                            })
+                            .and_then(|inner| types::c_type(&inner).ok());
+                        if self.share_blueprints.contains_key(ct.as_str())
+                            && share_pointee.is_some()
+                            && share_pointee.as_deref() == new_ct.as_deref()
+                        {
+                            let helper = self.ensure_share_helper(
+                                ct.as_str(),
+                                crate::backend::c::generator::ShareHelperKind::FromPtr,
+                            )?;
+                            use crate::backend::c::runtime::C99RuntimeHelper;
+                            self.runtime_helpers.insert(C99RuntimeHelper::Heap);
+                            let new_storage = new_ct.clone().unwrap_or_default();
+                            self.label_counter += 1;
+                            let tmp = format!("__fl_new_{}_{}", name, self.label_counter);
+                            self.emit_line(&format!(
+                                "{}* {} = ({}*)__fl_malloc(sizeof({}));",
+                                new_storage, tmp, new_storage, new_storage
+                            ));
+                            if let Some((init_code, _)) =
+                                self.aggregate_new_code(&new_storage, new_args)?
+                            {
+                                self.emit_line(&format!("*{} = {};", tmp, init_code));
+                            } else if new_args.len() == 1 {
+                                let val = self.visit_expr_with_expected_type(
+                                    &new_args[0],
+                                    Some(new_type_node),
+                                )?;
+                                self.emit_line(&format!("*{} = {};", tmp, val));
+                            } else if self.structs.iter().any(|s| s.name == new_storage) {
+                                self.emit_line(&format!("*{} = ({}){{0}};", tmp, new_storage));
+                            } else {
+                                self.emit_line(&format!("*{} = ({})0;", tmp, new_storage));
+                            }
+                            self.emit_line(&format!("{} {} = {}({});", ct, name, helper, tmp));
                         // `T x = new T(args)` with no `init` constructor
                         // lowers to positional aggregate init (C++ `T(a, b)`)
                         // when the declared and allocated base types match;
                         // covered fields skip their declared default assigns.
-                        if let Some((init_code, covered)) =
+                        } else if let Some((init_code, covered)) =
                             self.aggregate_new_code(&ct, new_args)?
                         {
                             self.emit_line(&format!("{} {} = {};", ct, name, init_code));
@@ -1282,10 +1532,7 @@ impl C99Generator {
                         // the C++ backend's `new U()` pointer semantics.
                         use crate::backend::c::runtime::C99RuntimeHelper;
                         self.runtime_helpers.insert(C99RuntimeHelper::Heap);
-                        let new_storage = new_ct
-                            .as_deref()
-                            .unwrap_or(&ct)
-                            .trim_end_matches('*');
+                        let new_storage = new_ct.as_deref().unwrap_or(&ct).trim_end_matches('*');
                         self.emit_line(&format!(
                             "{} {} = ({}*)__fl_malloc(sizeof({}));",
                             ct, name, new_storage, new_storage
@@ -1308,10 +1555,8 @@ impl C99Generator {
                             Expr::ArrayLiteral(elems) => {
                                 let mut parts = Vec::with_capacity(elems.len());
                                 for elem in elems {
-                                    let val = self.visit_expr_with_expected_type(
-                                        elem,
-                                        Some(elem_ty),
-                                    )?;
+                                    let val =
+                                        self.visit_expr_with_expected_type(elem, Some(elem_ty))?;
                                     parts.push(format!("&(({}){{{}}})", elem_ct, val));
                                 }
                                 self.emit_line(&format!(
@@ -1432,8 +1677,7 @@ impl C99Generator {
                                 | BaseType::Label { .. }
                         )
                         && let Ok(type_c_name) = types::c_type(&registered_type)
-                        && let Some(h) =
-                            self.find_handle_c_name(&type_c_name, "equal_assign")
+                        && let Some(h) = self.find_handle_c_name(&type_c_name, "equal_assign")
                     {
                         self.note_called_speculative(&h);
                         self.emit_line(&format!("{} {} = {{0}};", ct, name));
@@ -1519,7 +1763,7 @@ impl C99Generator {
                 // Record the statically-known length so `...name` spreads
                 // can expand elements (mirrors C++ `array_lengths`).
                 self.array_lengths.insert(name.clone(), array_length);
-                // Every FastLang array lowers to a length-headered `T*`
+                // Every Lama array lowers to a length-headered `T*`
                 // (matching the C++ backend's `fastlang_array` semantics)
                 // so `.len`, `del`, iteration, and `impl array<T>` methods
                 // work uniformly regardless of the declared bound.
@@ -1632,7 +1876,7 @@ impl C99Generator {
                         )
                     })?;
                 let owner_c = types::c_type(&owner_ty)?;
-                let owner_norm = types::normalize_wrapper_type(&owner_ty);
+                let owner_norm = owner_ty.clone();
                 let mut names: Vec<String> = Vec::new();
                 if let Ok(ct) = types::c_type(&owner_norm) {
                     names.push(ct);
@@ -1709,24 +1953,20 @@ impl C99Generator {
             return Ok(None);
         }
         let handle_name = handle.as_str();
-        let Some(struct_name) = self.struct_name_of(target) else {
-            return Ok(None);
-        };
-        // Prefer the dedicated reassign handle (e.g. `add_reassign`), falling
-        // back to the base handle (e.g. `add`) when only that is defined.
-        let c_name = self
-            .find_handle_c_name(&struct_name, handle_name)
-            .or_else(|| {
+        let c_name = self.struct_handle_names(target).iter().find_map(|name| {
+            self.find_handle_c_name(name, handle_name).or_else(|| {
                 handle_name
                     .strip_suffix("_reassign")
-                    .and_then(|base| self.find_handle_c_name(&struct_name, base))
-            });
+                    .and_then(|base| self.find_handle_c_name(name, base))
+            })
+        });
         let Some(c_name) = c_name else {
             return Ok(None);
         };
         self.note_called_speculative(&c_name);
         let t = self.visit_expr(target)?;
         let v = self.visit_expr(value)?;
+        let this_arg = self.receiver_this_code(target, &t)?;
         // Void-returning handles (`equal`, `arrow`, ...) mutate through
         // `this` — emit a plain call, not `t = handle(...)`.
         let returns_void = self
@@ -1735,9 +1975,9 @@ impl C99Generator {
             .find(|f| f.c_name == c_name)
             .is_some_and(|f| matches!(f.ret, BaseType::Void));
         if returns_void {
-            Ok(Some(format!("{}(&{}, {})", c_name, t, v)))
+            Ok(Some(format!("{}({}, {})", c_name, this_arg, v)))
         } else {
-            Ok(Some(format!("{} = {}(&{}, {})", t, c_name, t, v)))
+            Ok(Some(format!("{} = {}({}, {})", t, c_name, this_arg, v)))
         }
     }
 
@@ -1944,19 +2184,17 @@ impl C99Generator {
         name: &str,
         value: &Expr,
     ) -> Result<bool, String> {
-        if !self.share_blueprints.contains_key(ct) {
-            return Ok(false);
-        }
         // The C++ backend only synthesizes these constructors when the
         // blueprint has a `ptr` field; require the same shape here.
-        let applicable = self
-            .structs
-            .iter()
-            .find(|s| s.name == ct)
-            .is_some_and(|def| def.fields.iter().any(|(n, _)| n == "ptr"));
-        if !applicable {
+        let ptr_field_ty = self.structs.iter().find(|s| s.name == ct).and_then(|def| {
+            def.fields
+                .iter()
+                .find(|(n, _)| n == "ptr")
+                .map(|(_, t)| t.clone())
+        });
+        let Some(ptr_field_ty) = ptr_field_ty else {
             return Ok(false);
-        }
+        };
         // `&v` lowers to a C `&` expression; `expr_type` reports the
         // pointee, so detect the address-of shape directly alongside the
         // pointer-typed cases (`T*`, `ref<T>` receivers).
@@ -1965,19 +2203,38 @@ impl C99Generator {
             self.expr_type(value),
             Some(BaseType::Address(_)) | Some(BaseType::RawPointer(_))
         );
+        if !self.share_blueprints.contains_key(ct) {
+            // Non-share pointer-field blueprints (`ref<T>`): `Wrapper x =
+            // &v` / `Wrapper x = ptr` lowers to a designated compound
+            // literal — the C++ `Wrapper(T*)` constructor equivalent.
+            if is_addr_of || is_ptr_typed {
+                let ptr_ct = types::c_type(&ptr_field_ty)?;
+                let val = self.visit_expr(value)?;
+                self.emit_line(&format!(
+                    "{} {} = ({}){{ .ptr = ({})({}) }};",
+                    ct, name, ct, ptr_ct, val
+                ));
+                return Ok(true);
+            }
+            return Ok(false);
+        }
         if is_addr_of || is_ptr_typed {
-            let helper =
-                self.ensure_share_helper(ct, crate::backend::c::generator::ShareHelperKind::FromPtr)?;
+            let helper = self
+                .ensure_share_helper(ct, crate::backend::c::generator::ShareHelperKind::FromPtr)?;
             let val = self.visit_expr(value)?;
             self.emit_line(&format!("{} {} = {}({});", ct, name, helper, val));
             return Ok(true);
         }
         match self.expr_type(value) {
-            Some(val_ty) if types::c_type(&val_ty).ok().as_deref() == Some(ct) => {
-                let helper =
-                    self.ensure_share_helper(ct, crate::backend::c::generator::ShareHelperKind::Copy)?;
+            Some(val_ty)
+                if types::c_type(&val_ty).ok().as_deref() == Some(ct)
+                    && !matches!(value, Expr::Call { .. }) =>
+            {
+                let helper = self
+                    .ensure_share_helper(ct, crate::backend::c::generator::ShareHelperKind::Copy)?;
                 let val = self.visit_expr(value)?;
-                self.emit_line(&format!("{} {} = {}({});", ct, name, helper, val));
+                let src = self.share_copy_src(value, &val);
+                self.emit_line(&format!("{} {} = {}({}, {});", ct, name, helper, val, src));
                 Ok(true)
             }
             _ => Ok(false),
@@ -1986,7 +2243,7 @@ impl C99Generator {
 
     /// Registers the signature and queues the definition for a blueprint
     /// share helper; returns its C name.
-    fn ensure_share_helper(
+    pub(crate) fn ensure_share_helper(
         &mut self,
         ct: &str,
         kind: crate::backend::c::generator::ShareHelperKind,
@@ -2018,9 +2275,24 @@ impl C99Generator {
                         .ok_or_else(|| format!("share blueprint `{}` has no `ptr` field", ct))?;
                     vec![("p".to_string(), ptr_ty)]
                 }
-                ShareHelperKind::Copy => vec![("other".to_string(), struct_bt.clone())],
+                ShareHelperKind::Copy => vec![
+                    ("__fl_val".to_string(), struct_bt.clone()),
+                    (
+                        "__fl_src".to_string(),
+                        BaseType::RawPointer(Box::new(struct_bt.clone())),
+                    ),
+                ],
             };
             self.needed_fns.insert(helper.clone());
+            // The prototype belongs with the blueprint's owner module so it
+            // lands in that module's header (visible to every includer);
+            // the definition is emitted into the same TU by the drain.
+            let owner_module = self
+                .structs
+                .iter()
+                .find(|s| s.name == ct)
+                .map(|s| s.module.clone())
+                .unwrap_or_else(|| self.current_module.clone());
             self.fns.push(FnSig {
                 c_name: helper.clone(),
                 base_name: helper.clone(),
@@ -2032,7 +2304,7 @@ impl C99Generator {
                 is_method: false,
                 impl_target: None,
                 is_inline: false,
-                module: self.current_module.clone(),
+                module: owner_module,
                 is_public: true,
             });
         }

@@ -2,60 +2,65 @@
 
 ## Invocation
 
-The compiler executable is commonly used as `fast` (or `fast_lang`). It can
+The compiler executable is `lama` (Rust package `lama_lang`). It can
 run a project command or compile a source file directly:
 
 ```text
-fast run
-fast run src/main.fast
-fast build
-fast src/main.fast
+lama run
+lama run src/main.lc
+lama build
+lama src/main.lc
 ```
 
 Common commands:
 
 | Command | Purpose |
 | --- | --- |
-| `fast new NAME` | Create a project with a `Fast.toml` manifest |
-| `fast init` | Initialize a manifest in the current directory |
-| `fast run` | Compile and execute the project entry point |
-| `fast build` | Compile without executing |
-| `fast clean` | Remove generated build artifacts |
-| `fast lib list` | Show configured native library paths |
-| `fast lib add PATH` | Add a global native library search path |
-| `fast pkg add NAME` | Add a package dependency |
-| `fast pkg install` | Resolve and install package dependencies |
+| `lama new NAME` | Create a project with a `Lama.toml` manifest |
+| `lama init` | Initialize a manifest in the current directory |
+| `lama run` | Compile and execute the project entry point |
+| `lama build` | Compile without executing |
+| `lama clean` | Remove generated build artifacts |
+| `lama lib list` | Show configured native library paths |
+| `lama lib add PATH` | Add a global native library search path |
+| `lama pkg add NAME` | Add a package dependency |
+| `lama pkg install` | Resolve and install package dependencies |
 
-Use `fast --help` for the complete option list.
+Use `lama --help` for the complete option list. `.lc` is the primary source
+extension; external projects may still load `.fast` and `.fs` files with a
+deprecation warning. `Fast.toml` remains a legacy manifest fallback when
+`Lama.toml` is absent.
 
 ## Compiler options
 
 Important options include:
 
 ```text
--b, --backend cpp|cranelift
+-b, --backend cpp|c99|cranelift|interpreter
 -I, --include DIRECTORY
 -o, --output PATH
---emit-cpp
---emit-ast FILE
---emit-ir
---aot
+--emit-ast [FILE], --ast
+--emit-expanded [FILE]
+--emit-cpp, --cpp-only           (C++ backend)
+--emit-ir, --print-ir
+--aot                            (Cranelift backend)
 --target TARGET
---debug
+--debug, --verbose
+--debug-error, --debug-errors
+--timings
 --clean
+-v, --v, --version
 ```
 
-The exact backend set is a compiler policy and may change independently from
-the FastLang language syntax. The language documentation should not assume a
-particular generated representation.
+`-b i` is an accepted shorthand for the `interpreter` backend. Unsupported options are rejected, and backend-specific options are checked against the selected backend. The version options print `lama <version>` and exit successfully.
 
 ## Compilation pipeline
 
 Conceptually, compilation proceeds through these stages:
 
 1. Source loading and module resolution.
-2. Lexing into FastLang tokens.
-3. Parsing into the FastLang AST.
+2. Lexing into Lama tokens.
+3. Parsing into the Lama AST.
 4. Declaration and macro registration.
 5. Compile-time evaluation and AST expansion where requested.
 6. Semantic analysis and type checking.
@@ -73,5 +78,6 @@ source location. Typical categories are syntax errors, semantic/type errors,
 compile-time errors, native compilation errors, and linker errors.
 
 `--debug` enables compiler tracing. `--debug-errors` asks the analyzer to
-collect more semantic errors before stopping.
+collect more semantic errors before stopping. `--verbose` enables verbose
+compiler output.
 

@@ -510,7 +510,11 @@ impl Parser {
                             self.check_no_higher_level_decl(s, stmt_start)?;
                         }
                     }
-                    stmts.extend(list);
+                    if self.inplace_block_depth > 0 {
+                        stmts.push(Stmt::Splice(list));
+                    } else {
+                        stmts.extend(list);
+                    }
                 }
                 Ok(Some(stmt)) => {
                     if self.fn_body_depth > 0 {

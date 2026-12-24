@@ -1,3 +1,6 @@
+use super::tokenstream::{
+    TYPE_DECL_METHODS, is_comptime_token_array, object_field_value, token_tree_expr, unwrap_option,
+};
 use crate::frontend::parser::ast::{self, *};
 use crate::frontend::parser::parser::Parser;
 use crate::middle_end::interpreter::Interpreter;
@@ -7,20 +10,14 @@ use crate::middle_end::interpreter::eval::{
 };
 use crate::middle_end::interpreter::intrinsics::CompilerIntrinsics;
 use crate::middle_end::semantic::analyzer::{detect_execution_mode, resolve_call_generics};
-use super::tokenstream::{
-    object_field_value, is_comptime_token_array, token_tree_expr, unwrap_option,
-    TYPE_DECL_METHODS,
-};
 
 impl Interpreter {
-    fn compile_print_parts(&mut self, args: &[Expr]) -> Vec<String> {
+    fn compile_print_parts(&mut self, args: &[Expr]) -> Result<Vec<String>, String> {
         let mut parts = Vec::new();
         for arg in args {
             let value = match arg {
-                Expr::Spread { operand, .. } => self
-                    .eval_expr(operand)
-                    .unwrap_or_else(|_| (**operand).clone()),
-                _ => self.eval_expr(arg).unwrap_or_else(|_| arg.clone()),
+                Expr::Spread { operand, .. } => self.eval_expr(operand)?,
+                _ => self.eval_expr(arg)?,
             };
             if let Expr::ArrayLiteral(elements) = value {
                 parts.extend(
@@ -32,7 +29,7 @@ impl Interpreter {
                 parts.push(self.format_expr_for_print(&value));
             }
         }
-        parts
+        Ok(parts)
     }
 
     pub fn eval_expr(&mut self, expr: &Expr) -> Result<Expr, String> {
@@ -127,6 +124,55 @@ impl Interpreter {
                 Ok(expr.clone())
             }
             Expr::Cast { expr, target_type } => {
+                // Identity casts on aggregates (`x as T` where `x` already
+                // has type `T`) are no-ops: CTFE cannot convert struct/enum
+                // values, so a same-type cast must evaluate the operand.
+                if matches!(
+                    target_type,
+                    BaseType::Struct { .. }
+                        | BaseType::Blueprint { .. }
+                        | BaseType::Enum { .. }
+                        | BaseType::New(_)
+                ) {
+                    let inner_ty = self.get_expr_type(expr);
+                    let clean = |s: &str| {
+                        s.trim_start_matches("struct::")
+                            .trim_start_matches("blueprint::")
+                            .trim_start_matches("enum::")
+                            .trim_end_matches('*')
+                            .trim_end_matches('&')
+                            .to_string()
+                    };
+                    let inner_clean = clean(&inner_ty);
+                    let target_clean = clean(&target_type.as_str());
+                    let mut is_compatible = inner_clean == target_clean;
+                    if !is_compatible && let Some(env_rc) = &self.current_env {
+                        // `#[extend(T)]` subtypes upcast to `T` for compile-time
+                        // purposes: walk the parent chain looking for the target.
+                        let mut seen = std::collections::HashSet::new();
+                        let mut stack = vec![inner_clean.clone()];
+                        while let Some(cur) = stack.pop() {
+                            if cur == target_clean {
+                                is_compatible = true;
+                                break;
+                            }
+                            if !seen.insert(cur.clone()) {
+                                continue;
+                            }
+                            let parents = env_rc
+                                .borrow()
+                                .lookup_blueprint(&cur)
+                                .map(|bp| bp.parents.clone())
+                                .unwrap_or_default();
+                            for p in parents {
+                                stack.push(clean(&p));
+                            }
+                        }
+                    }
+                    if inner_ty != "unknown" && !inner_ty.is_empty() && is_compatible {
+                        return self.eval_expr(expr);
+                    }
+                }
                 let val = self.eval_expr(expr)?;
                 let target_name = match target_type {
                     BaseType::GenericParam(g_name) => g_name.clone(),
@@ -198,7 +244,21 @@ impl Interpreter {
                 Ok(Expr::LiteralVoid)
             }
             Expr::PropertyAccess { object, property } => {
-                let obj_val = unwrap_option(self.eval_expr(object).unwrap_or_else(|_| *object.clone()));
+                if let Expr::TokenStream(ts) = &**object {
+                    match property.as_str() {
+                        "tokens" => {
+                            return Ok(Expr::ArrayLiteral(
+                                ts.trees.iter().filter_map(token_tree_expr).collect(),
+                            ));
+                        }
+                        "source" | "as_str" => {
+                            return Ok(Expr::LiteralString(ts.as_str()));
+                        }
+                        _ => {}
+                    }
+                }
+                let obj_val =
+                    unwrap_option(self.eval_expr(object).unwrap_or_else(|_| *object.clone()));
                 if let Expr::ObjectLiteral(stmts) = &obj_val
                     && let Some(value) = object_field_value(stmts, property)
                 {
@@ -213,7 +273,7 @@ impl Interpreter {
                                 ts.trees.iter().filter_map(token_tree_expr).collect(),
                             ));
                         }
-                        "source" => return Ok(Expr::LiteralString(ts.as_str())),
+                        "source" | "as_str" => return Ok(Expr::LiteralString(ts.as_str())),
                         _ => {}
                     }
                 }
@@ -393,6 +453,24 @@ impl Interpreter {
                     (Expr::LiteralInt(a), ">=", Expr::LiteralInt(b)) => {
                         Ok(Expr::LiteralBool(a >= b))
                     }
+                    (Expr::LiteralUInt(a), "==", Expr::LiteralUInt(b)) => {
+                        Ok(Expr::LiteralBool(a == b))
+                    }
+                    (Expr::LiteralUInt(a), "!=", Expr::LiteralUInt(b)) => {
+                        Ok(Expr::LiteralBool(a != b))
+                    }
+                    (Expr::LiteralUInt(a), "<", Expr::LiteralUInt(b)) => {
+                        Ok(Expr::LiteralBool(a < b))
+                    }
+                    (Expr::LiteralUInt(a), "<=", Expr::LiteralUInt(b)) => {
+                        Ok(Expr::LiteralBool(a <= b))
+                    }
+                    (Expr::LiteralUInt(a), ">", Expr::LiteralUInt(b)) => {
+                        Ok(Expr::LiteralBool(a > b))
+                    }
+                    (Expr::LiteralUInt(a), ">=", Expr::LiteralUInt(b)) => {
+                        Ok(Expr::LiteralBool(a >= b))
+                    }
                     (Expr::LiteralFloat(a), "==", Expr::LiteralFloat(b)) => {
                         Ok(Expr::LiteralBool(a == b))
                     }
@@ -494,11 +572,7 @@ impl Interpreter {
                         match (l_cmp, r_cmp) {
                             (Some(a), Some(b)) => {
                                 let eq = a == b;
-                                Ok(Expr::LiteralBool(if operator == "==" {
-                                    eq
-                                } else {
-                                    !eq
-                                }))
+                                Ok(Expr::LiteralBool(if operator == "==" { eq } else { !eq }))
                             }
                             _ => Ok(Expr::BinaryOp {
                                 left: Box::new(l_val),
@@ -546,8 +620,20 @@ impl Interpreter {
                     });
                 }
                 if let Expr::PropertyAccess { object, property } = &**callee {
-                    let raw_obj =
-                        self.eval_expr(object).unwrap_or_else(|_| *object.clone());
+                    if let Expr::TokenStream(ts) = &**object {
+                        match property.as_str() {
+                            "tokens" => {
+                                return Ok(Expr::ArrayLiteral(
+                                    ts.trees.iter().filter_map(token_tree_expr).collect(),
+                                ));
+                            }
+                            "source" | "as_str" => {
+                                return Ok(Expr::LiteralString(ts.as_str()));
+                            }
+                            _ => {}
+                        }
+                    }
+                    let raw_obj = self.eval_expr(object).unwrap_or_else(|_| *object.clone());
                     if let Some(res) = self.eval_option_method(&raw_obj, property, args) {
                         return Ok(res);
                     }
@@ -837,17 +923,33 @@ impl Interpreter {
                 };
 
                 if target_fn_name == "@compile::backend" {
-                    let backend =
-                        if self.in_compile_block || self.target_backend == "interpreter" {
-                            "Interpreter"
-                        } else if self.target_backend == "c99" {
-                            "C99"
-                        } else if self.target_backend == "cranelift" {
-                            "Cranelift"
-                        } else {
-                            "Cpp"
-                        };
+                    let backend = if self.target_backend == "interpreter" {
+                        "Interpreter"
+                    } else if self.target_backend == "c99" {
+                        "C99"
+                    } else if self.target_backend == "cranelift" {
+                        "Cranelift"
+                    } else {
+                        "Cpp"
+                    };
                     return Ok(Expr::LiteralString(backend.to_string()));
+                }
+                if target_fn_name == "@compile::is_comptime" {
+                    return Ok(Expr::LiteralBool(self.in_compile_block));
+                }
+                if target_fn_name == "@compile::is_active" {
+                    let flag = args
+                        .first()
+                        .and_then(|arg| match self.eval_expr(arg).ok()? {
+                            Expr::LiteralString(name) => Some(name),
+                            _ => None,
+                        });
+                    let active = match flag.as_deref() {
+                        Some("Debug") => self.compiler_debug,
+                        Some("Verbose") => self.compiler_verbose,
+                        _ => false,
+                    };
+                    return Ok(Expr::LiteralBool(active));
                 }
                 if target_fn_name == "@compile::typeof" || target_fn_name == "typeof" {
                     if let Some(arg) = args.first() {
@@ -871,11 +973,11 @@ impl Interpreter {
                     return Ok(expr.clone());
                 }
                 if target_fn_name == "@compile::print" {
-                    print!("{}", self.compile_print_parts(args).join(" "));
+                    print!("{}", self.compile_print_parts(args)?.join(" "));
                     return Ok(Expr::LiteralVoid);
                 }
                 if target_fn_name == "@compile::print_line" {
-                    println!("{}", self.compile_print_parts(args).join(" "));
+                    println!("{}", self.compile_print_parts(args)?.join(" "));
                     return Ok(Expr::LiteralVoid);
                 }
 
@@ -1000,8 +1102,7 @@ impl Interpreter {
                             Expr::TokenStream(ts) => ts.as_str(),
                             other => self.format_expr_for_print(&other),
                         };
-                        let tokens =
-                            crate::frontend::lexer::scanner::Scanner::scan_all(&code);
+                        let tokens = crate::frontend::lexer::scanner::Scanner::scan_all(&code);
                         let mut parser = Parser::new(tokens);
                         let extracted = parser.parse_expression()?;
                         return Ok(extracted);
@@ -1023,20 +1124,25 @@ impl Interpreter {
                                 return Ok(Expr::Identifier(clean));
                             }
                             other => {
-                                return Ok(Expr::Identifier(
-                                    self.format_expr_for_print(&other),
-                                ));
+                                return Ok(Expr::Identifier(self.format_expr_for_print(&other)));
                             }
                         }
                     }
                     return Err("@compile::ident requires an expression".to_string());
                 }
 
-                if target_fn_name == "@compile::input" {
-                    use std::io::BufRead;
-                    let mut line = String::new();
-                    let _ = std::io::stdin().lock().read_line(&mut line);
-                    return Ok(Expr::LiteralString(line.trim_end().to_string()));
+                if target_fn_name == "@compile::transform_fastreact_html" {
+                    if let Some(arg) = args.first() {
+                        let val = self.eval_expr(arg).unwrap_or_else(|_| arg.clone());
+                        if let Expr::LiteralString(s) = val {
+                            return Ok(Expr::LiteralString(
+                                crate::backend::cpp::expr::transform_fastreact_html(&s),
+                            ));
+                        }
+                    }
+                    return Err(
+                        "@compile::transform_fastreact_html requires a string literal".to_string(),
+                    );
                 }
 
                 if target_fn_name == "@compile::insert_dependency" {
@@ -1050,7 +1156,7 @@ impl Interpreter {
                         }
                     }
                     return Err(
-                        "@compile::insert_dependency requires a string literal path".to_string(),
+                        "@compile::insert_dependency requires a string literal path".to_string()
                     );
                 }
 
@@ -1146,10 +1252,6 @@ impl Interpreter {
                 {
                     let clean = target_fn_name.trim_start_matches("@compile::");
                     if !CompilerIntrinsics::is_compile_member(clean) {
-                        eprintln!(
-                            "STACKTRACE:\n{:?}",
-                            std::backtrace::Backtrace::force_capture()
-                        );
                         return self.fastlang_throw(&format!(
                             "Unknown compile intrinsic '{}'",
                             target_fn_name
@@ -1170,6 +1272,7 @@ impl Interpreter {
                         functions: self.functions.clone(),
                         compile_functions: self.compile_functions.clone(),
                         macros: self.macros.clone(),
+                        macro_spans: self.macro_spans.clone(),
                         macro_aliases: self.macro_aliases.clone(),
                         macro_hygiene_id: self.macro_hygiene_id,
                         var_types: self.var_types.clone(),
@@ -1186,10 +1289,23 @@ impl Interpreter {
                         attribute_replacements: self.attribute_replacements.clone(),
                         pending_dependencies: self.pending_dependencies.clone(),
                         macro_expand_depth: self.macro_expand_depth,
+                        compiler_debug: self.compiler_debug,
+                        compiler_verbose: self.compiler_verbose,
                     };
                     for (i, param) in params.iter().enumerate() {
                         if let Some(arg_val) = eval_args.get(i) {
                             micro_interp.env.define(param.name.clone(), arg_val.clone());
+                            // Type-track from the *unevaluated* argument so
+                            // `throw e`-style handle resolution survives
+                            // value folding (e.g. `T{...}` -> ObjectLiteral).
+                            let arg_t = args
+                                .get(i)
+                                .map(|a| self.get_expr_type(a))
+                                .filter(|t| t != "unknown")
+                                .unwrap_or_else(|| self.get_expr_type(arg_val));
+                            if arg_t != "unknown" {
+                                micro_interp.env.define_type(&param.name, arg_t);
+                            }
                             let arg_t = self.get_expr_type(arg_val);
                             micro_interp.var_types.insert(param.name.clone(), arg_t);
                         }
@@ -1264,6 +1380,7 @@ impl Interpreter {
                             functions: self.functions.clone(),
                             compile_functions: self.compile_functions.clone(),
                             macros: self.macros.clone(),
+                            macro_spans: self.macro_spans.clone(),
                             macro_aliases: self.macro_aliases.clone(),
                             macro_hygiene_id: self.macro_hygiene_id,
                             var_types: self.var_types.clone(),
@@ -1280,6 +1397,8 @@ impl Interpreter {
                             attribute_replacements: self.attribute_replacements.clone(),
                             pending_dependencies: self.pending_dependencies.clone(),
                             macro_expand_depth: self.macro_expand_depth,
+                            compiler_debug: self.compiler_debug,
+                            compiler_verbose: self.compiler_verbose,
                         };
                         for (g_name, g_type) in &generic_map {
                             func_interp.env.define(
@@ -1306,6 +1425,14 @@ impl Interpreter {
                             };
                             if let Some(val) = arg_val {
                                 func_interp.env.define(param.name.clone(), val.clone());
+                                let arg_t = args
+                                    .get(i)
+                                    .map(|a| func_interp.get_expr_type(a))
+                                    .filter(|t| t != "unknown")
+                                    .unwrap_or_else(|| func_interp.get_expr_type(&val));
+                                if arg_t != "unknown" {
+                                    func_interp.env.define_type(&param.name, arg_t);
+                                }
                                 let arg_t = func_interp.get_expr_type(&val);
                                 func_interp.var_types.insert(param.name.clone(), arg_t);
                             }
@@ -1337,6 +1464,12 @@ impl Interpreter {
                 namespace,
                 property,
             } => {
+                if namespace == "@compile"
+                    && let Expr::Identifier(name) = &**property
+                    && name == "is_comptime"
+                {
+                    return Ok(Expr::LiteralBool(self.in_compile_block));
+                }
                 if namespace == "Backend"
                     && let Expr::Identifier(name) = &**property
                 {
@@ -1345,6 +1478,11 @@ impl Interpreter {
                 // `TokenKind::Ident` etc. evaluate to their variant name so
                 // comptime `token.kind == TokenKind::Ident` comparisons work.
                 if namespace == "TokenKind"
+                    && let Expr::Identifier(name) = &**property
+                {
+                    return Ok(Expr::LiteralString(name.clone()));
+                }
+                if namespace == "CompilerFlag"
                     && let Expr::Identifier(name) = &**property
                 {
                     return Ok(Expr::LiteralString(name.clone()));

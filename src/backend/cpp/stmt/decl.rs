@@ -857,12 +857,14 @@ impl CodeGenerator {
                         self.indent_level -= 1;
                         self.emit("} catch (const std::exception& __e) {");
                         self.indent_level += 1;
-                        self.emit("std::fprintf(stderr, \"\\n[FastLang Runtime Panic] Fatal Exception: %s\\n\", __e.what());");
+                        self.emit("std::fprintf(stderr, \"\\n[Lama Runtime Panic] Fatal Exception: %s\\n\", __e.what());");
                         self.emit("return 1;");
                         self.indent_level -= 1;
                         self.emit("} catch (...) {");
                         self.indent_level += 1;
-                        self.emit("std::fprintf(stderr, \"\\n[FastLang Runtime Panic] Uncaught Error\\n\");");
+                        self.emit(
+                            "std::fprintf(stderr, \"\\n[Lama Runtime Panic] Uncaught Error\\n\");",
+                        );
                         self.emit("return 1;");
                         self.indent_level -= 1;
                         self.emit("}");

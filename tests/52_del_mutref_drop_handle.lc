@@ -1,0 +1,11 @@
+import std::fmt::*;
+
+fn main() -> int32 {
+    int32* heap_value = new int32(5);
+    mutRef<int32> owned = heap_value;
+    owned.claim();
+    del owned;
+    println("MUTREF OWNED DROP OK");
+    return 0;
+}
+// EXPECT: MUTREF OWNED DROP OK

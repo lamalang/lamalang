@@ -21,6 +21,10 @@ impl Interpreter {
                 // Try to evaluate the argument (simple resolution)
                 let val = self.eval_expr(arg).unwrap_or_else(|_| arg.clone());
                 self.env.define(param.name.clone(), val);
+                let ty = self.get_expr_type(arg);
+                if ty != "unknown" {
+                    self.env.define_type(&param.name, ty);
+                }
             }
         }
 
@@ -47,6 +51,10 @@ impl Interpreter {
             if let Some(arg) = args.get(i) {
                 let val = self.eval_expr(arg).unwrap_or_else(|_| arg.clone());
                 self.env.define(param.name.clone(), val);
+                let ty = self.get_expr_type(arg);
+                if ty != "unknown" {
+                    self.env.define_type(&param.name, ty);
+                }
             }
         }
 
@@ -70,14 +78,16 @@ impl Interpreter {
             }
             Stmt::CompileValidation { body, args } => {
                 let old_compile_block = self.in_compile_block;
-                let old_backend = self.target_backend.clone();
                 self.in_compile_block = true;
-                self.target_backend = "interpreter".to_string();
                 self.env.push_scope();
                 for (i, arg) in args.iter().enumerate() {
                     let val = self.eval_expr(arg).unwrap_or_else(|_| arg.clone());
                     if let Expr::Identifier(id) = arg {
                         self.env.define(id.clone(), val.clone());
+                        let ty = self.get_expr_type(arg);
+                        if ty != "unknown" {
+                            self.env.define_type(id, ty);
+                        }
                     }
                     self.env.define(format!("arg_{}", i), val);
                 }
@@ -101,7 +111,6 @@ impl Interpreter {
                     let _ = self.env.assign(&id, val);
                 }
                 self.in_compile_block = old_compile_block;
-                self.target_backend = old_backend;
                 res
             }
             Stmt::ForInStmt {
@@ -150,8 +159,77 @@ impl Interpreter {
                 Ok(None)
             }
             Stmt::ThrowStmt(expr) => {
-                let val = self.eval_expr(expr)?;
-                let msg = self.extract_string_from_expr(&val);
+                // When the thrown value's type provides `handle fn throw()`,
+                // invoke it to obtain the canonical throwable/message — this
+                // lets custom non-`Error` throwables work at compile time.
+                // Inside `@compile` blocks, named types without a `throw`
+                // handle are rejected with a clear diagnostic.
+                // Resolve the thrown type from the expression shape: `new T()`
+                // / `T{...}` carry the type name syntactically, while plain
+                // values go through `get_expr_type`.
+                let ty = match expr {
+                    Expr::New { type_node, .. } => type_node.as_str(),
+                    Expr::Instantiate { target, .. } => match target.as_ref() {
+                        Expr::Identifier(id) => id.clone(),
+                        other => self.get_expr_type(other),
+                    },
+                    Expr::Cast { target_type, .. } => target_type.as_str(),
+                    Expr::Identifier(id) => self
+                        .env
+                        .get_type(id)
+                        .unwrap_or_else(|| self.get_expr_type(expr)),
+                    _ => self.get_expr_type(expr),
+                };
+                let clean_ty = self.extract_clean_blueprint_name(&ty);
+                let throw_key = format!("{}::throw", clean_ty);
+                let has_throw_handle =
+                    !clean_ty.is_empty() && self.functions.contains_key(&throw_key);
+                if self.in_compile_block
+                    && !has_throw_handle
+                    && !matches!(
+                        clean_ty.as_str(),
+                        "" | "unknown"
+                            | "int32"
+                            | "int64"
+                            | "int16"
+                            | "int8"
+                            | "uint32"
+                            | "uint64"
+                            | "uint16"
+                            | "uint8"
+                            | "usize"
+                            | "isize"
+                            | "float32"
+                            | "float64"
+                            | "bool"
+                            | "char"
+                            | "str"
+                            | "ustr"
+                            | "void"
+                    )
+                {
+                    return Err(format!(
+                        "Compile Error: type '{}' does not implement 'handle fn throw()'",
+                        ty
+                    ));
+                }
+                let msg = if has_throw_handle {
+                    let val = self.eval_expr(expr)?;
+                    self.env.push_scope();
+                    self.env.define("this".to_string(), val);
+                    let (params, body) = self
+                        .functions
+                        .get(&throw_key)
+                        .map(|(_, p, b)| (p.clone(), b.clone()))
+                        .unwrap_or_default();
+                    let ret = self.eval_method(&body, &params, &[]);
+                    self.env.pop_scope();
+                    let out = ret?.unwrap_or(Expr::LiteralUndefined);
+                    self.extract_string_from_expr(&out)
+                } else {
+                    let val = self.eval_expr(expr)?;
+                    self.extract_string_from_expr(&val)
+                };
                 self.fastlang_throw(&msg)?;
                 Ok(None)
             }
@@ -166,6 +244,10 @@ impl Interpreter {
             Stmt::Declaration(Decl::VarDecl { name, value, .. }) => {
                 let val = self.eval_expr(value)?;
                 self.env.define(name.clone(), val);
+                let ty = self.get_expr_type(value);
+                if ty != "unknown" {
+                    self.env.define_type(name, ty);
+                }
                 Ok(None)
             }
             Stmt::Declaration(Decl::ArrayDecl { name, value, .. }) => {
@@ -462,9 +544,10 @@ impl Interpreter {
     /// resolves to a registered macro), execute the macro body at compile time
     /// and return the statements it injects into the caller. Returns `None`
     /// when `e` is not a macro call.
-    fn try_expand_macro_call(&mut self, e: &Expr) -> Result<Option<Vec<Stmt>>, String> {
+    pub(crate) fn try_expand_macro_call(&mut self, e: &Expr) -> Result<Option<Vec<Stmt>>, String> {
+        let dummy_span = crate::frontend::lexer::token::Span::DUMMY;
         let call_info = match e {
-            Expr::MacroCall { callee, args } => {
+            Expr::MacroCall { callee, args, span } => {
                 let m_name = match &**callee {
                     Expr::Identifier(id) => Some(id.clone()),
                     Expr::NamespaceAccess {
@@ -479,7 +562,7 @@ impl Interpreter {
                     }
                     _ => None,
                 };
-                m_name.map(|name| (name, args.clone()))
+                m_name.map(|name| (name, args.clone(), *span))
             }
             Expr::Call { callee, args, .. } => {
                 let m_name = match &**callee {
@@ -496,12 +579,12 @@ impl Interpreter {
                     }
                     _ => None,
                 };
-                m_name.map(|name| (name, args.clone()))
+                m_name.map(|name| (name, args.clone(), dummy_span))
             }
             _ => None,
         };
 
-        let inline_info = if let Some((ref name, ref call_args)) = call_info {
+        let inline_info = if let Some((ref name, ref call_args, call_span)) = call_info {
             let candidates = vec![
                 name.clone(),
                 name.trim_start_matches('$').to_string(),
@@ -526,7 +609,19 @@ impl Interpreter {
                         .find(|(p, _)| p.len() == call_args.len())
                         .or_else(|| overloads.first())
                     {
-                        found = Some((params.clone(), call_args.clone(), body.clone()));
+                        let def_span = self
+                            .macro_spans
+                            .get(resolved)
+                            .copied()
+                            .or_else(|| self.macro_spans.get(cand).copied())
+                            .unwrap_or(dummy_span);
+                        found = Some((
+                            params.clone(),
+                            call_args.clone(),
+                            body.clone(),
+                            call_span,
+                            def_span,
+                        ));
                         break;
                     }
                 }
@@ -536,16 +631,16 @@ impl Interpreter {
             None
         };
 
-        if let Some((params, mut call_args, body)) = inline_info {
+        if let Some((params, mut call_args, body, call_site, def_site)) = inline_info {
             for a in call_args.iter_mut() {
-                self.fold_expr(a)?;
+                if !matches!(a, Expr::TokenStream(_)) {
+                    self.fold_expr(a)?;
+                }
             }
             let param_map = self.build_micro_param_map(&params, &call_args);
+            super::macro_exec::warn_unprefixed_template_locals(&body, &params);
             self.macro_hygiene_id = self.macro_hygiene_id.saturating_add(1);
-            let expansion = crate::frontend::lexer::token::register_expansion(
-                crate::frontend::lexer::token::Span::DUMMY,
-                crate::frontend::lexer::token::Span::DUMMY,
-            );
+            let expansion = crate::frontend::lexer::token::register_expansion(call_site, def_site);
             let hygienic_template = hygienize_macro_template(&body, &params, expansion);
             let substituted_body: Vec<Stmt> = hygienic_template
                 .iter()
@@ -555,11 +650,75 @@ impl Interpreter {
             // `in { ... }` / `return in { ... }` blocks inject
             // statements into the caller; everything else is
             // evaluated purely at compile time.
-            let mut emitted = self.exec_macro_body(&substituted_body)?;
-            self.evaluate_ast(&mut emitted)?;
+            let mut emitted = self
+                .exec_macro_body(&substituted_body)
+                .map_err(|err| Self::attach_expansion_spans(err, call_site, def_site))?;
+            for stmt in &emitted {
+                if let Stmt::ReassignStmt {
+                    target: Expr::Identifier(id),
+                    value,
+                    ..
+                } = stmt
+                    && let Some(var_ty) = self.var_types.get(id)
+                {
+                    let value_ty = match value {
+                        Expr::LiteralString(_) | Expr::TokenStream(_) => Some("str"),
+                        Expr::LiteralInt(_) => Some("int"),
+                        Expr::LiteralFloat(_) => Some("float"),
+                        Expr::LiteralBool(_) => Some("bool"),
+                        _ => None,
+                    };
+                    if let Some(value_ty) = value_ty {
+                        let base = var_ty.trim_end_matches('*');
+                        let mismatch = match value_ty {
+                            "str" => {
+                                base.starts_with("int")
+                                    || base.starts_with("uint")
+                                    || base == "usize"
+                                    || base == "isize"
+                                    || base.starts_with("float")
+                                    || base.starts_with("char")
+                                    || base == "bool"
+                                    || base == "byte"
+                            }
+                            "int" | "float" => base == "str" || base == "bool",
+                            "bool" => {
+                                base == "str"
+                                    || base.starts_with("int")
+                                    || base.starts_with("float")
+                            }
+                            _ => false,
+                        };
+                        if mismatch {
+                            let err = format!(
+                                "Semantic Error: cannot assign value of type '{}' to variable '{}' of type '{}'",
+                                value_ty, id, var_ty
+                            );
+                            return Err(Self::attach_expansion_spans(err, call_site, def_site));
+                        }
+                    }
+                }
+            }
+            self.evaluate_ast(&mut emitted)
+                .map_err(|err| Self::attach_expansion_spans(err, call_site, def_site))?;
             return Ok(Some(emitted));
         }
         Ok(None)
+    }
+
+    pub(crate) fn attach_expansion_spans(
+        mut message: String,
+        call_site: crate::frontend::lexer::token::Span,
+        def_site: crate::frontend::lexer::token::Span,
+    ) -> String {
+        use crate::frontend::lexer::token::Span;
+        if call_site != Span::DUMMY || def_site != Span::DUMMY {
+            message.push_str(&format!(
+                "\n__FL_EXPANSION__:{}:{}:{}:{}",
+                call_site.lo, call_site.hi, def_site.lo, def_site.hi
+            ));
+        }
+        message
     }
 
     pub fn evaluate_ast(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), String> {
@@ -598,10 +757,13 @@ impl Interpreter {
                         params,
                         pattern,
                         body,
+                        span,
                         ..
                     } = decl
                     {
+                        self.macro_spans.insert(name.clone(), *span);
                         let clean_m = name.trim_start_matches('$');
+                        self.macro_spans.insert(clean_m.to_string(), *span);
                         self.macros
                             .entry(name.clone())
                             .or_default()

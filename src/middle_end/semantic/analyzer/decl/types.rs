@@ -15,7 +15,37 @@ impl SemanticAnalyzer {
         handle_block: &[Decl],
         parent: Option<&str>,
         generic_defaults: &[(String, BaseType)],
+        share_directive: &Option<crate::frontend::parser::ast::BlueprintShareDirective>,
     ) -> Result<(), String> {
+        // `share <field>` on a struct mirrors the blueprint directive:
+        // the named field must exist and receive the shared cell.
+        if let Some(sd) = share_directive {
+            let field_names: Vec<&str> = public_block
+                .iter()
+                .chain(private_block.iter())
+                .chain(protected_block.iter())
+                .filter_map(|d| match d {
+                    Decl::VarDecl { name, .. } | Decl::ArrayDecl { name, .. } => {
+                        Some(name.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !field_names.contains(&sd.target_field.as_str()) {
+                return Err(format!(
+                    "Semantic Error: Share target field '{}' not found in struct '{}'.",
+                    sd.target_field, name
+                ));
+            }
+            // The share constructor helpers address the pointee through a
+            // field literally named `ptr` (same contract as blueprints).
+            if !field_names.contains(&"ptr") {
+                return Err(format!(
+                    "Semantic Error: Struct '{}' declares 'share' but has no 'ptr' field for the pointee.",
+                    name
+                ));
+            }
+        }
         let parents = parent
             .map(|parent| vec![parent.to_string()])
             .unwrap_or_default();

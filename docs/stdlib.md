@@ -22,12 +22,12 @@ The standard library is organized into modules imported with `std::`.
 | `std::web` | Web-oriented helper APIs |
 | `std::sql` | SQLite database access |
 
-The standard library may use compiler intrinsics, native C functions, and backend-specific implementations behind a stable FastLang-facing API.
+The standard library may use compiler intrinsics, native C functions, and backend-specific implementations behind a stable Lama-facing API.
 
 ## Printing
 
 ```fast
-import std::fmt;
+import std::fmt::*;
 
 println("answer: ", 42);
 ```

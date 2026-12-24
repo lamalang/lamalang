@@ -80,7 +80,7 @@ pub fn lower_expr<M: Module>(
                 _ => Some(l_val),
             }
         }
-        Expr::Call { callee, args, .. } | Expr::MacroCall { callee, args } => {
+        Expr::Call { callee, args, .. } | Expr::MacroCall { callee, args, .. } => {
             let mut arg_vals = Vec::new();
             for arg in args {
                 if let Some(val) = lower_expr(module, builder, ctx, arg) {

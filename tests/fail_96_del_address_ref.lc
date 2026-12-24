@@ -1,0 +1,8 @@
+import std::fmt::*;
+// Expected failure: `del` on a T& reference is a compile-time error.
+fn main() -> int32 {
+    int32 x = 10;
+    int32& a = &x;
+    del a; // EXPECT_ERROR: non-owning
+    return 0;
+}

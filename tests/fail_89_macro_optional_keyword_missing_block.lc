@@ -1,0 +1,9 @@
+macro _optional_else_ &choose [condition: bool] [&else &fallback]? -> {
+    return in {}
+}
+
+fn main() -> int32 {
+    choose true else;
+    return 0;
+}
+// EXPECT_ERROR: Macro pattern branch matched '&else' but expected literal token for '&fallback'

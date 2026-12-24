@@ -1,0 +1,45 @@
+// Lama Example: Enums, Using, and Pattern Matching (.lc)
+import std;
+import std::fmt::*;
+
+enum Status {
+    Idle,
+    Running(int32),
+    Success(str),
+    Failed(int32, str),
+}
+
+fn process_status(s: Status) -> void {
+    match (s) -> {
+        Idle => {
+            println("State: System is idle.");
+        }
+        Running(progress) => {
+            println("State: In progress: ", progress);
+        }
+        Success(msg) => {
+            println("State: Success! ", msg);
+        }
+        Failed(err_code, reason) => {
+            println("State: Failed with code ", err_code);
+            println("Reason: ", reason);
+        }
+    }
+}
+
+fn main() -> int32 {
+    // Import enum variants into current scope
+    using Status;
+
+    Status s1 = Idle;
+    Status s2 = Running(45);
+    Status s3 = Success("Task completed successfully.");
+    Status s4 = Failed(404, "Not Found");
+
+    process_status(s1);
+    process_status(s2);
+    process_status(s3);
+    process_status(s4);
+
+    return 0;
+}

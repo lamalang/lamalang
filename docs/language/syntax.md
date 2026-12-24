@@ -1,6 +1,6 @@
 # Language syntax
 
-FastLang source is UTF-8 text. Statements commonly end at a closing brace or
+Lama source is UTF-8 text. Statements commonly end at a closing brace or
 semicolon; blocks use braces. The language uses `->` for block-style control
 flow and for return types in declarations.
 
@@ -24,9 +24,9 @@ Math::add(1, 2);
 
 ## Declarations
 
-```rust
+```fast
 int32 count = 0;
-name := "FastLang";
+name := "Lama";
 
 fn main() -> int32 {
     return 0;
@@ -40,7 +40,7 @@ reassignment operator.
 
 Numeric literals may be decimal, hexadecimal, octal, or binary:
 
-```rust
+```fast
 int32 a = 42;
 int32 b = 0xff;
 int32 c = 0o77;
@@ -50,12 +50,11 @@ int32 d = 0b1010;
 Explicit casts use `as`; the standard library also exposes the generic `cast`
 method:
 
-```rust
+```fast
 int32 whole = 3.9 as int32;
 int32 other = cast<int32>(3.9); // cast is a compile-time method
 ```
-`cast` allow you to cast any compatible type to any other type only work at compile time.
-`as` is a runtime cast that can be used in any context.
+`cast` allows compatible conversions through a compile-time method. `as` is an explicit cast that can be used in ordinary runtime expressions.
 ## Operators
 
 Arithmetic, comparison, boolean, assignment, indexing, member access, and

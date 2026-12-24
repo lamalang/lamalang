@@ -360,8 +360,10 @@ impl SemanticAnalyzer {
         let prev_context = self.scope.current_context.clone();
         let prev_deleted = self.memory.deleted_vars.clone();
         let prev_heap = self.memory.heap_allocated_vars.clone();
+        let prev_borrowed = self.memory.borrowed_vars.clone();
         self.memory.deleted_vars.clear();
         self.memory.heap_allocated_vars.clear();
+        self.memory.borrowed_vars.clear();
         let ctx_name = if let Some(ref tname) = self.scope.current_type_name {
             format!("{}::{}", tname, name)
         } else {
@@ -589,6 +591,7 @@ impl SemanticAnalyzer {
         self.scope.current_context = prev_context;
         self.memory.deleted_vars = prev_deleted;
         self.memory.heap_allocated_vars = prev_heap;
+        self.memory.borrowed_vars = prev_borrowed;
         self.scope.in_generic_template = prev_in_generic;
         Ok(())
     }

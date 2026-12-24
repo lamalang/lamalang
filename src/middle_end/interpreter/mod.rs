@@ -1,21 +1,21 @@
 pub mod attributes;
 pub mod backend_ready;
 pub mod env;
+pub mod error;
 pub mod eval;
 pub mod fast_type;
-pub mod intrinsics;
-pub mod error;
 pub mod ffi;
+pub mod intrinsics;
 pub mod program;
 pub mod value;
 pub mod vm;
 
 pub use env::InterpreterEnv;
+pub use error::{ControlFlow, InterpreterError, InterpreterErrorKind};
 pub use eval::Interpreter;
 pub use fast_type::FastType;
 pub use intrinsics::CompilerIntrinsics;
-pub use error::{ControlFlow, InterpreterError, InterpreterErrorKind};
+pub use intrinsics::{NativeIntrinsic, resolve_native_intrinsic};
 pub use program::ProgramTables;
 pub use value::{EnvFrame, Frame, FunctionValue, Value};
 pub use vm::ValueInterpreter;
-pub use intrinsics::{resolve_native_intrinsic, NativeIntrinsic};

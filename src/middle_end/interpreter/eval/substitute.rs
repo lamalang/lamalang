@@ -1,7 +1,23 @@
 use super::*;
+use crate::frontend::lexer::token::{ExpnId, Span, TokenStream, TokenTree, apply_mark};
 use crate::frontend::parser::ast::*;
-use crate::frontend::lexer::token::{apply_mark, ExpnId, Span, TokenStream, TokenTree};
 use std::collections::{HashMap, HashSet};
+
+fn substitute_decl_name(name: &str, param_map: &HashMap<String, Expr>) -> String {
+    match param_map.get(name) {
+        Some(Expr::Identifier(new_name)) => new_name.clone(),
+        Some(Expr::Call { callee, args, .. })
+            if matches!(&**callee, Expr::Identifier(variant) if variant == "Some")
+                && args.len() == 1 =>
+        {
+            match &args[0] {
+                Expr::Identifier(new_name) => new_name.clone(),
+                _ => name.to_string(),
+            }
+        }
+        _ => name.to_string(),
+    }
+}
 
 pub fn is_compile_condition(expr: &Expr) -> bool {
     match expr {
@@ -156,14 +172,33 @@ pub fn substitute_expr(expr: &Expr, param_map: &HashMap<String, Expr>) -> Expr {
             callee,
             generics,
             args,
-        } => Expr::Call {
+        } => {
+            let substituted_callee = substitute_expr(callee, param_map);
+            let substituted_args: Vec<Expr> =
+                args.iter().map(|a| substitute_expr(a, param_map)).collect();
+            if substituted_args.is_empty()
+                && let Expr::PropertyAccess { object, property } = &substituted_callee
+                && property == "get_or"
+                && let Expr::Call {
+                    callee: option_constructor,
+                    args: option_args,
+                    ..
+                } = &**object
+                && matches!(&**option_constructor, Expr::Identifier(name) if name == "Some")
+                && option_args.len() == 1
+            {
+                return option_args[0].clone();
+            }
+            Expr::Call {
+                callee: Box::new(substituted_callee),
+                generics: generics.clone(),
+                args: substituted_args,
+            }
+        }
+        Expr::MacroCall { callee, args, span } => Expr::MacroCall {
             callee: Box::new(substitute_expr(callee, param_map)),
-            generics: generics.clone(),
             args: args.iter().map(|a| substitute_expr(a, param_map)).collect(),
-        },
-        Expr::MacroCall { callee, args } => Expr::MacroCall {
-            callee: Box::new(substitute_expr(callee, param_map)),
-            args: args.iter().map(|a| substitute_expr(a, param_map)).collect(),
+            span: *span,
         },
         Expr::PropertyAccess { object, property } => Expr::PropertyAccess {
             object: Box::new(substitute_expr(object, param_map)),
@@ -260,14 +295,15 @@ pub fn substitute_expr(expr: &Expr, param_map: &HashMap<String, Expr>) -> Expr {
         // expansion marker is applied only during the template pre-pass,
         // before call-site captures are inserted.
         Expr::TokenStream(stream) => {
-            let mark = param_map.get(HYGIENE_MARK_KEY).and_then(|value| match value {
-                Expr::LiteralUInt(id) => Some(ExpnId(*id as u32)),
-                _ => None,
-            });
-            Expr::TokenStream(mark.map_or_else(
-                || stream.clone(),
-                |mark| mark_token_stream(stream, mark),
-            ))
+            let mark = param_map
+                .get(HYGIENE_MARK_KEY)
+                .and_then(|value| match value {
+                    Expr::LiteralUInt(id) => Some(ExpnId(*id as u32)),
+                    _ => None,
+                });
+            Expr::TokenStream(
+                mark.map_or_else(|| stream.clone(), |mark| mark_token_stream(stream, mark)),
+            )
         }
     }
 }
@@ -277,11 +313,7 @@ const HYGIENE_MARK_KEY: &str = "\0__fastlang_expansion_mark";
 /// Give macro-template locals fresh names and mark template-owned token
 /// streams. This runs before parameter substitution, so captured expressions
 /// and token streams retain call-site identity.
-pub fn hygienize_macro_template(
-    body: &[Stmt],
-    params: &[Param],
-    expansion: ExpnId,
-) -> Vec<Stmt> {
+pub fn hygienize_macro_template(body: &[Stmt], params: &[Param], expansion: ExpnId) -> Vec<Stmt> {
     let mut locals = HashSet::new();
     for stmt in body {
         collect_macro_locals(stmt, &mut locals);
@@ -300,7 +332,20 @@ pub fn hygienize_macro_template(
         HYGIENE_MARK_KEY.to_string(),
         Expr::LiteralUInt(expansion.0 as u128),
     );
-    body.iter().map(|stmt| substitute_stmt(stmt, &map)).collect()
+    body.iter()
+        .map(|stmt| substitute_stmt(stmt, &map))
+        .collect()
+}
+
+pub fn mark_macro_template_token_streams(body: &[Stmt], expansion: ExpnId) -> Vec<Stmt> {
+    let mut marker = HashMap::new();
+    marker.insert(
+        HYGIENE_MARK_KEY.to_string(),
+        Expr::LiteralUInt(expansion.0 as u128),
+    );
+    body.iter()
+        .map(|stmt| substitute_stmt(stmt, &marker))
+        .collect()
 }
 
 fn mark_token_stream(stream: &TokenStream, mark: ExpnId) -> TokenStream {
@@ -349,8 +394,9 @@ fn collect_macro_locals(stmt: &Stmt, locals: &mut HashSet<String>) {
         | Stmt::ThisBlock(statements)
         | Stmt::Splice(statements) => collect_list(statements, locals),
         Stmt::Declaration(Decl::LabelDecl { body, .. }) => collect_list(body, locals),
-        Stmt::CompileValidation { body, .. }
-        | Stmt::CaseStmt { body, .. } => collect_list(body, locals),
+        Stmt::CompileValidation { body, .. } | Stmt::CaseStmt { body, .. } => {
+            collect_list(body, locals)
+        }
         Stmt::SwitchStmt { cases, .. } => collect_list(cases, locals),
         Stmt::ForIn {
             item_decl, body, ..
@@ -431,10 +477,7 @@ pub fn substitute_stmt(stmt: &Stmt, param_map: &HashMap<String, Expr>) -> Stmt {
                 type_node: type_node.clone(),
                 place: place.clone(),
                 assign_op: assign_op.clone(),
-                name: match param_map.get(name) {
-                    Some(Expr::Identifier(new_name)) => new_name.clone(),
-                    _ => name.clone(),
-                },
+                name: substitute_decl_name(name, param_map),
                 value: substitute_expr(value, param_map),
             },
             Decl::DestructureDecl {
@@ -481,10 +524,7 @@ pub fn substitute_stmt(stmt: &Stmt, param_map: &HashMap<String, Expr>) -> Stmt {
                 editability: editability.clone(),
                 type_node: type_node.clone(),
                 assign_op: assign_op.clone(),
-                name: match param_map.get(name) {
-                    Some(Expr::Identifier(new_name)) => new_name.clone(),
-                    _ => name.clone(),
-                },
+                name: substitute_decl_name(name, param_map),
                 length: substitute_expr(length, param_map),
                 value: substitute_expr(value, param_map),
             },

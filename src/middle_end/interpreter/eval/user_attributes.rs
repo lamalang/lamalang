@@ -1,4 +1,6 @@
-use super::{Interpreter, hygienize_macro_template, substitute_stmt};
+use super::{
+    Interpreter, hygienize_macro_template, mark_macro_template_token_streams, substitute_stmt,
+};
 use crate::frontend::lexer::token::{Span, register_expansion};
 use crate::frontend::parser::ast::{
     Attribute, BaseType, Decl, Expr, MacroKeyword, MacroPatternItem, Param, Stmt,
@@ -17,6 +19,7 @@ struct UserAttribute {
     targets: Vec<String>,
     params: Vec<Param>,
     body: Vec<Stmt>,
+    def_span: Span,
 }
 
 impl Interpreter {
@@ -108,22 +111,30 @@ impl Interpreter {
         for attr in custom {
             if let Some(definition) = definitions.get(&attr.name) {
                 if !target_matches(&definition.targets, target) {
-                    return Err(format!(
-                        "Semantic Error: user attribute '#[{}]' does not target '{}' (span {}..{})",
-                        attr.name, target, attr.span.lo, attr.span.hi
+                    return Err(Self::attach_expansion_spans(
+                        format!(
+                            "Semantic Error: user attribute '#[{}]' does not target '{}' (span {}..{})",
+                            attr.name, target, attr.span.lo, attr.span.hi
+                        ),
+                        attr.span,
+                        definition.def_span,
                     ));
                 }
                 let required = definition.params.iter().filter(|p| !p.is_variadic).count();
                 let variadic = definition.params.last().is_some_and(|p| p.is_variadic);
                 if attr.args.len() < required || (!variadic && attr.args.len() != required) {
-                    return Err(format!(
-                        "Semantic Error: user attribute '#[{}]' expects {}{} argument(s), got {} (span {}..{})",
-                        attr.name,
-                        required,
-                        if variadic { " or more" } else { "" },
-                        attr.args.len(),
-                        attr.span.lo,
-                        attr.span.hi
+                    return Err(Self::attach_expansion_spans(
+                        format!(
+                            "Semantic Error: user attribute '#[{}]' expects {}{} argument(s), got {} (span {}..{})",
+                            attr.name,
+                            required,
+                            if variadic { " or more" } else { "" },
+                            attr.args.len(),
+                            attr.span.lo,
+                            attr.span.hi
+                        ),
+                        attr.span,
+                        definition.def_span,
                     ));
                 }
                 let item_id = format!("__fl_user_attribute_item_{}", *next_item_id);
@@ -132,7 +143,10 @@ impl Interpreter {
                 self.attribute_items.insert(item_id.clone(), decl.clone());
                 let mut args = Vec::with_capacity(attr.args.len());
                 for (index, arg) in attr.args.iter().enumerate() {
-                    let param = definition.params.get(index).or_else(|| definition.params.last());
+                    let param = definition
+                        .params
+                        .get(index)
+                        .or_else(|| definition.params.last());
                     args.push(eval_attribute_arg(self, arg, param));
                 }
                 // `in { ... }` / `return in { ... }` positionally emit
@@ -142,7 +156,7 @@ impl Interpreter {
                 let param_map = self.build_micro_param_map(&definition.params, &args);
                 // C99-safe `$var` hygiene: rename def-site template locals
                 // under a fresh expansion id, then substitute caller args.
-                let expansion = register_expansion(attr.span, Span::DUMMY);
+                let expansion = register_expansion(attr.span, definition.def_span);
                 let substitute_emitted = |stmts: &[Stmt]| -> Vec<Stmt> {
                     hygienize_macro_template(stmts, &definition.params, expansion)
                         .iter()
@@ -160,14 +174,18 @@ impl Interpreter {
                         Expr::LiteralString(format!("type<{}>", item_id)),
                     );
                 }
-                let execution =
-                    self.eval_method(&parts.eval_body, &definition.params, &args);
+                let eval_body = mark_macro_template_token_streams(&parts.eval_body, expansion);
+                let execution = self.eval_method(&eval_body, &definition.params, &args);
                 self.env.pop_scope();
                 self.in_compile_block = previous_compile;
                 let returned = execution.map_err(|error| {
-                    format!(
-                        "Compile Error: user attribute '#[{}]' failed: {} (span {}..{})",
-                        attr.name, error, attr.span.lo, attr.span.hi
+                    Self::attach_expansion_spans(
+                        format!(
+                            "Compile Error: user attribute '#[{}]' failed: {} (span {}..{})",
+                            attr.name, error, attr.span.lo, attr.span.hi
+                        ),
+                        attr.span,
+                        definition.def_span,
                     )
                 })?;
                 // A `TokenStream` (or `unknown` evaluating to one) returned
@@ -210,7 +228,12 @@ impl Interpreter {
                 self.attribute_items.remove(&item_id);
             }
         }
-        self.expand_emitted_decls(&mut emitted_before, definitions, member_target, next_item_id)?;
+        self.expand_emitted_decls(
+            &mut emitted_before,
+            definitions,
+            member_target,
+            next_item_id,
+        )?;
         self.expand_emitted_decls(&mut emitted_after, definitions, member_target, next_item_id)?;
 
         let mut output = Vec::new();
@@ -232,30 +255,36 @@ impl Interpreter {
         } else {
             match &mut decl {
                 Decl::StructDecl {
-                public_block,
-                private_block,
-                protected_block,
-                handle_block,
-                static_block,
-                ..
-            } => {
-                for members in [public_block, private_block, protected_block, handle_block, static_block] {
-                    self.expand_decl_list(members, definitions, "method", next_item_id)?;
+                    public_block,
+                    private_block,
+                    protected_block,
+                    handle_block,
+                    static_block,
+                    ..
+                } => {
+                    for members in [
+                        public_block,
+                        private_block,
+                        protected_block,
+                        handle_block,
+                        static_block,
+                    ] {
+                        self.expand_decl_list(members, definitions, "method", next_item_id)?;
+                    }
                 }
-            }
-            Decl::ImplDecl {
-                methods,
-                handle_block,
-                static_block,
-                ..
-            } => {
-                for members in [methods, handle_block, static_block] {
-                    self.expand_decl_list(members, definitions, "method", next_item_id)?;
+                Decl::ImplDecl {
+                    methods,
+                    handle_block,
+                    static_block,
+                    ..
+                } => {
+                    for members in [methods, handle_block, static_block] {
+                        self.expand_decl_list(members, definitions, "method", next_item_id)?;
+                    }
                 }
-            }
-            Decl::EnumDecl { handle_block, .. } => {
-                self.expand_decl_list(handle_block, definitions, "method", next_item_id)?;
-            }
+                Decl::EnumDecl { handle_block, .. } => {
+                    self.expand_decl_list(handle_block, definitions, "method", next_item_id)?;
+                }
                 Decl::NamespaceDecl { decls, .. } | Decl::CompileDecl { decls, .. } => {
                     self.expand_decl_list(decls, definitions, "fn", next_item_id)?;
                 }
@@ -302,12 +331,7 @@ impl Interpreter {
     ) -> Result<(), String> {
         let mut expanded = Vec::with_capacity(decls.len());
         for decl in std::mem::take(decls) {
-            expanded.extend(self.expand_decl(
-                decl,
-                definitions,
-                member_target,
-                next_item_id,
-            )?);
+            expanded.extend(self.expand_decl(decl, definitions, member_target, next_item_id)?);
         }
         *decls = expanded;
         Ok(())
@@ -350,12 +374,24 @@ fn take_decl_attributes(decl: &mut Decl) -> Vec<Attribute> {
 
 fn set_decl_attributes(decl: &mut Decl, attributes: Vec<Attribute>) {
     match decl {
-        Decl::StructDecl { attributes: slot, .. }
-        | Decl::ImplDecl { attributes: slot, .. }
-        | Decl::EnumDecl { attributes: slot, .. }
-        | Decl::FnDecl { attributes: slot, .. }
-        | Decl::DefineDecl { attributes: slot, .. }
-        | Decl::MacroDecl { attributes: slot, .. } => *slot = attributes,
+        Decl::StructDecl {
+            attributes: slot, ..
+        }
+        | Decl::ImplDecl {
+            attributes: slot, ..
+        }
+        | Decl::EnumDecl {
+            attributes: slot, ..
+        }
+        | Decl::FnDecl {
+            attributes: slot, ..
+        }
+        | Decl::DefineDecl {
+            attributes: slot, ..
+        }
+        | Decl::MacroDecl {
+            attributes: slot, ..
+        } => *slot = attributes,
         _ => {}
     }
 }
@@ -428,6 +464,7 @@ fn definition_from_marked_decl(decl: &Decl) -> Option<Result<UserAttribute, Stri
             name,
             params,
             body,
+            span,
             ..
         } => UserAttribute {
             name: name.trim_start_matches('$').to_string(),
@@ -435,11 +472,13 @@ fn definition_from_marked_decl(decl: &Decl) -> Option<Result<UserAttribute, Stri
             targets,
             params: params.clone(),
             body: body.clone(),
+            def_span: *span,
         },
         Decl::FnDecl {
             name,
             params,
             body,
+            attributes,
             ..
         } => UserAttribute {
             name: name.clone(),
@@ -447,6 +486,7 @@ fn definition_from_marked_decl(decl: &Decl) -> Option<Result<UserAttribute, Stri
             targets,
             params: params.clone(),
             body: body.clone(),
+            def_span: attributes.first().map(|a| a.span).unwrap_or(Span::DUMMY),
         },
         _ => return None,
     };
@@ -459,6 +499,7 @@ fn definition_from_decl(decl: &Decl) -> Option<UserAttribute> {
         params,
         pattern,
         body,
+        span,
         ..
     } = decl
     else {
@@ -483,6 +524,7 @@ fn definition_from_decl(decl: &Decl) -> Option<UserAttribute> {
         targets,
         params: params.clone(),
         body: body.clone(),
+        def_span: *span,
     })
 }
 
@@ -515,7 +557,10 @@ fn is_attribute_definition(decl: &Decl) -> bool {
     matches!(decl, Decl::FnDecl { .. }) && attribute_marker_attr(decl).is_some()
 }
 
-fn collect_definitions(stmts: &[Stmt], out: &mut HashMap<String, UserAttribute>) -> Result<(), String> {
+fn collect_definitions(
+    stmts: &[Stmt],
+    out: &mut HashMap<String, UserAttribute>,
+) -> Result<(), String> {
     for stmt in stmts {
         let Stmt::Declaration(decl) = stmt else {
             continue;
@@ -525,22 +570,40 @@ fn collect_definitions(stmts: &[Stmt], out: &mut HashMap<String, UserAttribute>)
     Ok(())
 }
 
-fn collect_definition_decl(decl: &Decl, out: &mut HashMap<String, UserAttribute>) -> Result<(), String> {
+fn collect_definition_decl(
+    decl: &Decl,
+    out: &mut HashMap<String, UserAttribute>,
+) -> Result<(), String> {
     if let Some(marked) = definition_from_marked_decl(decl) {
         let definition = marked?;
         check_attribute_name(&definition.name)?;
-        if out.insert(definition.name.clone(), definition.clone()).is_some() {
-            return Err(format!("Semantic Error: duplicate user attribute declaration '{}'", definition.name));
+        if out
+            .insert(definition.name.clone(), definition.clone())
+            .is_some()
+        {
+            return Err(format!(
+                "Semantic Error: duplicate user attribute declaration '{}'",
+                definition.name
+            ));
         }
         return Ok(());
     }
     if let Some(definition) = definition_from_decl(decl) {
         if definition.targets.is_empty() {
-            return Err(format!("Syntax Error: user attribute '{}' must declare at least one target", definition.name));
+            return Err(format!(
+                "Syntax Error: user attribute '{}' must declare at least one target",
+                definition.name
+            ));
         }
         check_attribute_name(&definition.name)?;
-        if out.insert(definition.name.clone(), definition.clone()).is_some() {
-            return Err(format!("Semantic Error: duplicate user attribute declaration '{}'", definition.name));
+        if out
+            .insert(definition.name.clone(), definition.clone())
+            .is_some()
+        {
+            return Err(format!(
+                "Semantic Error: duplicate user attribute declaration '{}'",
+                definition.name
+            ));
         }
         return Ok(());
     }
@@ -590,6 +653,7 @@ pub(crate) fn encode_attribute_definition(
     targets: Vec<String>,
     params: Vec<Param>,
     body: Vec<Stmt>,
+    span: Span,
 ) -> Decl {
     let mut pattern = vec![MacroPatternItem::Keyword(MacroKeyword::Custom(format!(
         "{}{}",
@@ -607,5 +671,6 @@ pub(crate) fn encode_attribute_definition(
         pattern,
         body,
         sealed: false,
+        span,
     }
 }

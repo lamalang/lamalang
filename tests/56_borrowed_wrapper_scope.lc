@@ -1,0 +1,15 @@
+import std::fmt::*;
+import std::types::collections::pointers::*;
+
+fn main() -> int32 {
+    int32 stack_value = 10;
+    mutRef<int32> reused = &stack_value;
+    {
+        int32* heap_value = new int32(20);
+        mutRef<int32> owned = heap_value;
+        owned.claim();
+        del owned;
+    }
+    println("borrowed outer value: ", *reused); // EXPECT: borrowed outer value: 10
+    return 0;
+}

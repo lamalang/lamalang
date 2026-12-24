@@ -34,7 +34,7 @@ thread_local! {
 }
 
 /// Strips `struct::`/`enum::`/`blueprint::` kind qualifiers from a type
-/// spelling. FastLang has a single type namespace, so `struct::node<i32>`
+/// spelling. Lama has a single type namespace, so `struct::node<i32>`
 /// and `blueprint::node<i32>` denote the same type and must canonicalize
 /// identically for monomorphization naming and alias lookup.
 pub fn canonical_type_spelling(spelling: &str) -> String {
@@ -78,7 +78,7 @@ pub fn lookup_generic_type_alias(name: &str, generics: &[BaseType]) -> Option<St
 thread_local! {
     /// Maps a monomorphized `__fl_*` C name back to the source type name
     /// (last `::` segment) so backends can resolve enum variant constructors
-    /// and diagnostics against the spelling used in FastLang source.
+    /// and diagnostics against the spelling used in Lama source.
     static MONO_SOURCE_NAMES: RefCell<HashMap<String, String>> =
         RefCell::new(HashMap::new());
 }
@@ -92,7 +92,7 @@ pub fn register_mono_source_name(c_name: &str, source_name: &str) {
     });
 }
 
-/// Returns the FastLang source name for a monomorphized `__fl_*` C name.
+/// Returns the Lama source name for a monomorphized `__fl_*` C name.
 pub fn mono_source_name(c_name: &str) -> Option<String> {
     MONO_SOURCE_NAMES.with(|names| names.borrow().get(c_name).cloned())
 }
@@ -389,7 +389,7 @@ pub fn subst_expr(expr: &mut Expr, map: &HashMap<String, BaseType>) {
                 subst_expr(arg, map);
             }
         }
-        Expr::MacroCall { callee, args } => {
+        Expr::MacroCall { callee, args, .. } => {
             subst_expr(callee, map);
             for arg in args {
                 subst_expr(arg, map);
@@ -665,6 +665,7 @@ pub fn subst_decl(decl: &mut Decl, map: &HashMap<String, BaseType>) {
             layout_fields,
             handle_block,
             static_block,
+            share_directive,
             ..
         } => {
             for decl in public_block
@@ -676,6 +677,14 @@ pub fn subst_decl(decl: &mut Decl, map: &HashMap<String, BaseType>) {
                 .chain(static_block)
             {
                 subst_decl(decl, map);
+            }
+            if let Some(sd) = share_directive {
+                if let Some(cond) = &mut sd.condition {
+                    subst_expr(cond, map);
+                }
+                if let Some(block) = &mut sd.then_block {
+                    subst_stmts(block, map);
+                }
             }
         }
         Decl::EnumDecl {
@@ -1093,7 +1102,7 @@ pub fn resolve_defaults_in_expr(
                 resolve_defaults_in_expr(arg, default_handles, namer);
             }
         }
-        Expr::MacroCall { callee, args } => {
+        Expr::MacroCall { callee, args, .. } => {
             resolve_defaults_in_expr(callee, default_handles, namer);
             for arg in args {
                 resolve_defaults_in_expr(arg, default_handles, namer);
@@ -1887,7 +1896,7 @@ fn scan_expr_for_uses(expr: &Expr, requests: &mut Vec<InstRequest>) {
                 scan_expr_for_uses(arg, requests);
             }
         }
-        Expr::MacroCall { callee, args } => {
+        Expr::MacroCall { callee, args, .. } => {
             scan_expr_for_uses(callee, requests);
             for arg in args {
                 scan_expr_for_uses(arg, requests);
@@ -2717,11 +2726,7 @@ fn non_generic_sig_matches(cx: &FnMonoCx, path: &str, arg_types: &[Option<BaseTy
 
 /// Resolves which template a call path refers to: exact path, then path
 /// suffix (`math::pow` -> `std::math::pow`), then bare key when unambiguous.
-fn find_fn_template(
-    cx: &FnMonoCx,
-    path: &str,
-    arg_types: &[Option<BaseType>],
-) -> Option<usize> {
+fn find_fn_template(cx: &FnMonoCx, path: &str, arg_types: &[Option<BaseType>]) -> Option<usize> {
     // A non-generic function with the same name shadows the generic
     // template only when its signature accepts the call's arguments.
     if cx.non_generic.contains(path) && non_generic_sig_matches(cx, path, arg_types) {
@@ -3196,9 +3201,9 @@ fn rebuild_fn_mono_tables(cx: &mut FnMonoCx, main_ast: &[Stmt], modules: &[Loade
                 fns.entry(key.clone())
                     .or_default()
                     .push((params.len(), return_type.clone()));
-                sigs.entry(key).or_default().push(
-                    params.iter().map(|p| p.type_node.clone()).collect(),
-                );
+                sigs.entry(key)
+                    .or_default()
+                    .push(params.iter().map(|p| p.type_node.clone()).collect());
             }
             Decl::ImplDecl {
                 methods,

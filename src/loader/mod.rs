@@ -6,8 +6,8 @@ use std::time::SystemTime;
 use crate::frontend::lexer::scanner::Scanner;
 use crate::frontend::lexer::token::TokenKind;
 use crate::frontend::parser::ast::{Decl, Stmt, TypeMetadata};
-use crate::frontend::parser::parser::Parser;
-use crate::project::{FastManifest, GlobalConfig, resolve_and_fetch_dependency};
+use crate::frontend::parser::parser::{MacroDeclId, Parser};
+use crate::project::{GlobalConfig, LamaManifest, resolve_and_fetch_dependency};
 use crate::{extract_line_col_from_msg, report_visual_error};
 pub fn merge_metadata(
     target: &mut HashMap<String, TypeMetadata>,
@@ -36,7 +36,11 @@ pub struct Program {
     pub main_deps: Vec<ImportSpec>,
 }
 
-type ParsedFile = (Vec<Stmt>, HashMap<String, TypeMetadata>);
+type ParsedFile = (
+    Vec<Stmt>,
+    HashMap<String, TypeMetadata>,
+    Vec<(Decl, Option<MacroDeclId>)>,
+);
 type ParsedFileCache = HashMap<PathBuf, (SystemTime, Arc<ParsedFile>)>;
 
 fn parsed_file_cache() -> &'static Mutex<ParsedFileCache> {
@@ -59,23 +63,88 @@ pub struct ProjectLoader {
     pub project_root: Option<PathBuf>,
     pub packages_dir: Option<PathBuf>,
     pub global_libs: Vec<PathBuf>,
-    pub manifest: Option<FastManifest>,
+    pub manifest: Option<LamaManifest>,
     pub verbose: bool,
     pub macro_patterns: Vec<Decl>,
+    pub macro_decl_ids: Vec<Option<MacroDeclId>>,
     pub loaded_macro_paths: HashSet<PathBuf>,
 }
 
+fn warn_legacy_source(path: &Path) {
+    if let Some(ext @ ("fast" | "fs")) = path.extension().and_then(|ext| ext.to_str()) {
+        static WARNED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+        if !WARNED
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+            .unwrap()
+            .insert(path.to_path_buf())
+        {
+            return;
+        }
+        eprintln!(
+            "Warning: source extension '.{ext}' is deprecated for '{}'; rename it to '.lc'",
+            path.display()
+        );
+    }
+}
+
 pub fn get_std_dirs() -> Vec<PathBuf> {
+    let config = GlobalConfig::load();
+    get_std_dirs_with_config(config.std_path.as_deref())
+}
+
+fn get_std_dirs_with_config(configured: Option<&str>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(custom) = std::env::var("FAST_STD_PATH") {
+    if let Ok(custom) = std::env::var("LAMA_STD_PATH") {
         let p = PathBuf::from(custom);
         if p.exists() {
             dirs.push(p);
         }
     }
+    if std::env::var_os("LAMA_STD_PATH").is_none()
+        && let Ok(custom) = std::env::var("FAST_STD_PATH")
+    {
+        let p = PathBuf::from(custom);
+        if p.exists() {
+            static WARNED: OnceLock<Mutex<bool>> = OnceLock::new();
+            let mut warned = WARNED.get_or_init(|| Mutex::new(false)).lock().unwrap();
+            if !*warned {
+                eprintln!("Warning: FAST_STD_PATH is deprecated; use LAMA_STD_PATH instead");
+                *warned = true;
+            }
+            dirs.push(p);
+        }
+    }
+    if std::env::var_os("LAMA_STD_PATH").is_none()
+        && std::env::var_os("FAST_STD_PATH").is_none()
+        && let Some(configured) = configured
+    {
+        let path = PathBuf::from(configured);
+        if path.exists() && !dirs.contains(&path) {
+            dirs.push(path);
+        }
+    }
+    for installed in ["/usr/share/lama/std", "/usr/local/share/lama/std"] {
+        let path = PathBuf::from(installed);
+        if path.exists() && !dirs.contains(&path) {
+            dirs.push(path);
+        }
+    }
     for installed in ["/usr/share/fastlang/std", "/usr/local/share/fastlang/std"] {
         let path = PathBuf::from(installed);
         if path.exists() && !dirs.contains(&path) {
+            static WARNED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+            if WARNED
+                .get_or_init(|| Mutex::new(HashSet::new()))
+                .lock()
+                .unwrap()
+                .insert(path.clone())
+            {
+                eprintln!(
+                    "Warning: '{}' is deprecated; move the standard library to '/usr/share/lama/std'",
+                    path.display()
+                );
+            }
             dirs.push(path);
         }
     }
@@ -113,13 +182,14 @@ impl Default for ProjectLoader {
 
 impl ProjectLoader {
     pub fn new() -> Self {
-        let global_libs = GlobalConfig::load().get_resolved_paths();
+        let config = GlobalConfig::load();
+        let global_libs = config.get_resolved_paths();
         let mut includes = vec![
             "src/".to_string(),
             "src/examples/".to_string(),
             "src/std/".to_string(),
         ];
-        for s_dir in get_std_dirs() {
+        for s_dir in get_std_dirs_with_config(config.std_path.as_deref()) {
             let path_str = format!("{}/", s_dir.display());
             if !includes.contains(&path_str) {
                 includes.push(path_str);
@@ -133,11 +203,12 @@ impl ProjectLoader {
             manifest: None,
             verbose: false,
             macro_patterns: Vec::new(),
+            macro_decl_ids: Vec::new(),
             loaded_macro_paths: HashSet::new(),
         }
     }
 
-    pub fn new_with_project(project_root: PathBuf, manifest: Option<FastManifest>) -> Self {
+    pub fn new_with_project(project_root: PathBuf, manifest: Option<LamaManifest>) -> Self {
         let mut loader = Self::new();
         loader.project_root = Some(project_root.clone());
         loader.manifest = manifest.clone();
@@ -172,18 +243,20 @@ impl ProjectLoader {
     }
 
     pub fn resolve_path(&self, mod_name: &str) -> Option<String> {
-        let extensions = [".fast", ".fs"];
+        let extensions = [".lc", ".fast", ".fs"];
 
         // 1. Relative paths (e.g. ./utils or ../shared)
         if mod_name.starts_with("./") || mod_name.starts_with("../") {
             for ext in &extensions {
                 let test = format!("{}{}", mod_name, ext);
                 if Path::new(&test).exists() {
+                    warn_legacy_source(Path::new(&test));
                     return Some(test);
                 }
                 if let Some(ref root) = self.project_root {
                     let full = root.join(&test);
                     if full.exists() {
+                        warn_legacy_source(&full);
                         return Some(full.to_string_lossy().to_string());
                     }
                 }
@@ -195,12 +268,13 @@ impl ProjectLoader {
         for ext in &extensions {
             if let Some(sub) = mod_name.strip_prefix("std/") {
                 // Directory-entry modules win over legacy single files:
-                // std/types/types.fast beats std/types.fast.
+                // std/types/types.lc beats std/types.lc.
                 for s_dir in &std_dirs {
                     let directory = s_dir.join(sub);
                     if let Some(name) = Path::new(sub).file_name() {
                         let entry = directory.join(format!("{}{}", name.to_string_lossy(), ext));
                         if entry.exists() {
+                            warn_legacy_source(&entry);
                             return Some(entry.to_string_lossy().to_string());
                         }
                     }
@@ -208,36 +282,42 @@ impl ProjectLoader {
                 for s_dir in &std_dirs {
                     let test = s_dir.join(format!("{}{}", sub, ext));
                     if test.exists() {
+                        warn_legacy_source(&test);
                         return Some(test.to_string_lossy().to_string());
                     }
                 }
                 let test = format!("src/{}{}", mod_name, ext);
                 if Path::new(&test).exists() {
+                    warn_legacy_source(Path::new(&test));
                     return Some(test);
                 }
                 let test_nostd = format!("{}{}", mod_name, ext);
                 if Path::new(&test_nostd).exists() {
+                    warn_legacy_source(Path::new(&test_nostd));
                     return Some(test_nostd);
                 }
             } else if mod_name == "std" {
                 for s_dir in &std_dirs {
                     let test = s_dir.join(format!("std{}", ext));
                     if test.exists() {
+                        warn_legacy_source(&test);
                         return Some(test.to_string_lossy().to_string());
                     }
                 }
                 let test = format!("src/std/std{}", ext);
                 if Path::new(&test).exists() {
+                    warn_legacy_source(Path::new(&test));
                     return Some(test);
                 }
                 let test_nostd = format!("std/std{}", ext);
                 if Path::new(&test_nostd).exists() {
+                    warn_legacy_source(Path::new(&test_nostd));
                     return Some(test_nostd);
                 }
             }
         }
 
-        // 3. Local packages/ directory (e.g. packages/<mod_name>/src/lib.fast or packages/<mod_name>.fast)
+        // 3. Local packages/ directory (e.g. packages/<mod_name>/src/lib.lc or packages/<mod_name>.lc)
         if let Some(ref pkg_dir) = self.packages_dir
             && pkg_dir.exists()
         {
@@ -257,6 +337,7 @@ impl ProjectLoader {
                 ];
                 for c in &candidates {
                     if c.exists() {
+                        warn_legacy_source(c);
                         return Some(c.to_string_lossy().to_string());
                     }
                 }
@@ -277,6 +358,7 @@ impl ProjectLoader {
                     ];
                     for c in &candidates {
                         if c.exists() {
+                            warn_legacy_source(c);
                             return Some(c.to_string_lossy().to_string());
                         }
                     }
@@ -292,17 +374,20 @@ impl ProjectLoader {
                 if let Some(name) = Path::new(mod_name).file_name() {
                     let entry = module_path.join(format!("{}{}", name.to_string_lossy(), ext));
                     if entry.exists() {
+                        warn_legacy_source(&entry);
                         return Some(entry.to_string_lossy().to_string());
                     }
                 }
                 let test = format!("{}{}{}", path, mod_name, ext);
                 if Path::new(&test).exists() {
+                    warn_legacy_source(Path::new(&test));
                     return Some(test);
                 }
             }
 
             let local_test = format!("{}{}", mod_name, ext);
             if Path::new(&local_test).exists() {
+                warn_legacy_source(Path::new(&local_test));
                 return Some(local_test);
             }
         }
@@ -470,7 +555,7 @@ impl ProjectLoader {
                             ver.clone().unwrap_or_else(|| "latest".to_string()),
                         );
                         if let Some(ref root) = self.project_root {
-                            let _ = m.save_to_file(&root.join("Fast.toml"));
+                            let _ = m.save_to_file(&root.join(LamaManifest::MANIFEST_FILENAME));
                         }
                     }
                 }
@@ -558,7 +643,7 @@ impl ProjectLoader {
         if self.loaded_macro_paths.contains(&canonical) {
             return;
         }
-        self.loaded_macro_paths.insert(canonical);
+        self.loaded_macro_paths.insert(canonical.clone());
 
         let Ok(contents) = std::fs::read_to_string(path) else {
             return;
@@ -574,13 +659,6 @@ impl ProjectLoader {
             let is_eof = tok.kind == TokenKind::EOF;
             if let TokenKind::Error(ref message) = tok.kind {
                 eprintln!("Lexer Error in {}: {}", path, message);
-                return;
-            }
-            if let TokenKind::Unknown { ref text, .. } = tok.kind {
-                eprintln!(
-                    "Syntax Error in {}: unknown token '{}' outside a balanced #{{...}} TokenStream",
-                    path, text
-                );
                 return;
             }
             if tok.kind == TokenKind::TypeMacro {
@@ -624,24 +702,15 @@ impl ProjectLoader {
         }
 
         if has_macro {
-            let mut parser = Parser::new(tokens).with_macro_patterns(self.macro_patterns.clone());
-            if let Ok(prog) = parser.parse_program() {
-                for s in prog.statements {
-                    match s {
-                        Stmt::Declaration(Decl::MacroDecl { .. }) => {
-                            if let Stmt::Declaration(d) = s {
-                                self.macro_patterns.push(d);
-                            }
-                        }
-                        Stmt::Declaration(Decl::NamespaceDecl { decls, .. }) => {
-                            for d in decls {
-                                if matches!(d, Decl::MacroDecl { .. }) {
-                                    self.macro_patterns.push(d);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
+            let mut parser = Parser::new(tokens)
+                .with_macro_patterns_and_ids(
+                    self.macro_patterns.clone(),
+                    self.macro_decl_ids.clone(),
+                )
+                .with_source_file(Some(canonical.clone()));
+            if parser.parse_program().is_ok() {
+                for (decl, id) in parser.current_file_macros() {
+                    self.register_macro_decl(decl, id);
                 }
             }
         }
@@ -664,7 +733,7 @@ impl ProjectLoader {
             .filter(|(cached_mtime, _)| *cached_mtime == modified)
             .map(|(_, parsed)| Arc::clone(parsed))
         {
-            self.register_cached_macros(&cached.0);
+            self.register_cached_macros(&cached.2);
             return Ok((cached.0.clone(), cached.1.clone()));
         }
 
@@ -683,13 +752,6 @@ impl ProjectLoader {
             if let TokenKind::Error(ref msg) = tok.kind {
                 return Err(format!("Lexer Error in {}: {}", path, msg));
             }
-            if let TokenKind::Unknown { ref text, .. } = tok.kind {
-                return Err(format!(
-                    "Syntax Error in {}: unknown token '{}' outside a balanced #{{...}} TokenStream",
-                    path, text
-                ));
-            }
-
             match tok.kind {
                 TokenKind::InlineComment | TokenKind::MultiLineComment => {}
                 _ => tokens.push(tok),
@@ -724,35 +786,34 @@ impl ProjectLoader {
             }
         }
 
-        let mut parser = Parser::new(tokens).with_macro_patterns(self.macro_patterns.clone());
+        let mut parser = Parser::new(tokens)
+            .with_macro_patterns_and_ids(self.macro_patterns.clone(), self.macro_decl_ids.clone())
+            .with_source_file(Some(cache_path.clone()));
         let prog = parser.parse_program();
 
         match prog {
             Ok(program) => {
-                for s in &program.statements {
-                    match s {
-                        Stmt::Declaration(d @ Decl::MacroDecl { .. }) => {
-                            self.macro_patterns.push(d.clone());
-                        }
-                        Stmt::Declaration(Decl::NamespaceDecl { decls, .. }) => {
-                            for d in decls {
-                                if matches!(d, Decl::MacroDecl { .. }) {
-                                    self.macro_patterns.push(d.clone());
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
+                let file_macros = parser.current_file_macros();
+                for (decl, id) in &file_macros {
+                    self.register_macro_decl(decl.clone(), id.clone());
                 }
                 let metadata = parser.metadata.clone();
                 let stmts = program.statements;
-                let parsed = Arc::new((stmts, metadata));
+                let parsed = Arc::new((stmts, metadata, file_macros));
                 if let Ok(mut cache) = parsed_file_cache().lock() {
                     cache.insert(cache_path, (modified, Arc::clone(&parsed)));
                 }
                 Ok((parsed.0.clone(), parsed.1.clone()))
             }
             Err(err_msg) => {
+                let err_msg = if let TokenKind::Unknown { text, .. } = &parser.peek().kind {
+                    format!(
+                        "Syntax Error in {}: unknown token '{}' outside a balanced #{{...}} TokenStream",
+                        path, text
+                    )
+                } else {
+                    err_msg
+                };
                 let (line_opt, col_opt) = extract_line_col_from_msg(&err_msg);
                 let clean_msg = if let Some(line_idx) = err_msg.find("at line ") {
                     err_msg[..line_idx]
@@ -775,21 +836,45 @@ impl ProjectLoader {
         }
     }
 
-    fn register_cached_macros(&mut self, statements: &[Stmt]) {
-        for statement in statements {
-            match statement {
-                Stmt::Declaration(decl @ Decl::MacroDecl { .. }) => {
-                    self.macro_patterns.push(decl.clone());
-                }
-                Stmt::Declaration(Decl::NamespaceDecl { decls, .. }) => {
-                    for decl in decls {
-                        if matches!(decl, Decl::MacroDecl { .. }) {
-                            self.macro_patterns.push(decl.clone());
-                        }
-                    }
-                }
-                _ => {}
+    fn register_macro_decl(&mut self, decl: Decl, id: Option<MacroDeclId>) {
+        self.macro_decl_ids.resize(self.macro_patterns.len(), None);
+        if let Some(id) = &id
+            && let Some(pos) = self
+                .macro_decl_ids
+                .iter()
+                .position(|existing| existing.as_ref() == Some(id))
+        {
+            self.macro_patterns[pos] = decl;
+            self.macro_decl_ids[pos] = Some(id.clone());
+            return;
+        }
+        let is_override = match &decl {
+            Decl::MacroDecl { attributes, .. } => attributes.iter().any(|a| a.name == "override"),
+            _ => false,
+        };
+        if is_override {
+            let replace_pos = self.macro_patterns.iter().position(|existing| {
+                matches!(
+                    (existing, &decl),
+                    (
+                        Decl::MacroDecl { name: a, pattern: pa, .. },
+                        Decl::MacroDecl { name: b, pattern: pb, .. },
+                    ) if a == b && pa == pb
+                )
+            });
+            if let Some(pos) = replace_pos {
+                self.macro_patterns[pos] = decl;
+                self.macro_decl_ids[pos] = id;
+                return;
             }
+        }
+        self.macro_patterns.push(decl);
+        self.macro_decl_ids.push(id);
+    }
+
+    fn register_cached_macros(&mut self, macros: &[(Decl, Option<MacroDeclId>)]) {
+        for (decl, id) in macros {
+            self.register_macro_decl(decl.clone(), id.clone());
         }
     }
 
@@ -800,6 +885,14 @@ impl ProjectLoader {
         } else {
             path.to_string()
         };
+
+        if target_module.is_none() {
+            warn_legacy_source(Path::new(&entry_path));
+        }
+
+        if target_module.is_none() {
+            warn_legacy_source(Path::new(&entry_path));
+        }
 
         if !Path::new(&entry_path).exists() {
             return Err(format!("Entry file '{}' not found.", entry_path));
@@ -825,7 +918,7 @@ impl ProjectLoader {
         let mut loaded_paths = HashSet::new();
         loaded_paths.insert(canonical_entry);
 
-        // Auto-load standard library prelude (std.fs) if available
+        // Auto-load standard library prelude if available.
         if let Some(std_file) = self.resolve_path("std") {
             let canonical_std = Path::new(&std_file)
                 .canonicalize()

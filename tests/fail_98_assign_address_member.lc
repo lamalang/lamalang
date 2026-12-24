@@ -1,0 +1,13 @@
+import std::fmt::*;
+// Expected failure: member mutation through a T& reference is rejected.
+struct Point -> {
+    public -> {
+        int32 x = 0;
+    }
+}
+fn main() -> int32 {
+    Point pt = Point { x = 1 };
+    Point& pr = &pt;
+    pr.x = 5; // EXPECT_ERROR: immutable reference
+    return 0;
+}

@@ -1,0 +1,12 @@
+macro _conflict_left_ &static_conflict [value: int32] -> {
+    return in {}
+}
+
+macro _conflict_right_ &static_conflict [other: int32] -> {
+    return in {}
+}
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: Macro conflict:

@@ -1,0 +1,4 @@
+// Lama Standard Library: formatted console I/O
+// Directory-module entry: re-exports the split submodules.
+public import std::fmt::print::*;
+public import std::fmt::convert::*;

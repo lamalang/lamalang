@@ -10,9 +10,9 @@ SOURCE = ASSETS / "fast_white.png"
 def main():
     logo = Image.open(SOURCE).convert("RGB")
     logo = logo.resize((256, 256), Image.Resampling.LANCZOS)
-    logo.save(ASSETS / "fastlang.png", format="PNG", optimize=True)
+    logo.save(ASSETS / "lama.png", format="PNG", optimize=True)
     logo.save(
-        ASSETS / "fastlang.ico",
+        ASSETS / "lama.ico",
         format="ICO",
         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
     )

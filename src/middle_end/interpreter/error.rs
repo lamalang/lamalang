@@ -1,4 +1,4 @@
-use crate::frontend::lexer::token::{context_marks, expansion_info, Span};
+use crate::frontend::lexer::token::{Span, context_marks, expansion_info};
 use crate::middle_end::interpreter::value::Value;
 use std::fmt;
 
@@ -17,15 +17,27 @@ pub enum InterpreterErrorKind {
 
 impl InterpreterError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into(), span: None, kind: InterpreterErrorKind::Runtime }
+        Self {
+            message: message.into(),
+            span: None,
+            kind: InterpreterErrorKind::Runtime,
+        }
     }
 
     pub fn at(message: impl Into<String>, span: Span) -> Self {
-        Self { message: message.into(), span: Some(span), kind: InterpreterErrorKind::Runtime }
+        Self {
+            message: message.into(),
+            span: Some(span),
+            kind: InterpreterErrorKind::Runtime,
+        }
     }
 
     pub fn unsupported(message: impl Into<String>) -> Self {
-        Self { message: message.into(), span: None, kind: InterpreterErrorKind::UnsupportedFeature }
+        Self {
+            message: message.into(),
+            span: None,
+            kind: InterpreterErrorKind::UnsupportedFeature,
+        }
     }
 
     pub fn is_unsupported(&self) -> bool {

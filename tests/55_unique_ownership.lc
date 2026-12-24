@@ -1,0 +1,82 @@
+import std::fmt::*;
+import std::types::collections::pointers::*;
+
+// `unique<T>` copy-steal ownership: copying a `unique` whose pointee is
+// already claimed transfers ownership — the source wrapper is nulled and
+// the destination becomes the sole owner. `drop` must run exactly once.
+
+struct Counter -> {
+    public -> {
+        int32 n = 0;
+    }
+}
+
+struct Tracked -> {
+    public -> {
+        int32 id = 0;
+        Counter* counter = undefined;
+    }
+    handle -> {
+        fn drop() -> void {
+            (*this.counter).n = (*this.counter).n + 1;
+        }
+    }
+}
+
+impl Tracked -> {
+    fn init(id: int32, c: Counter*) -> Tracked {
+        this.id = id;
+        this.counter = c;
+        return this;
+    }
+}
+
+fn scoped(c: Counter*) -> void {
+    unique<Tracked> t = new Tracked(7, c);
+    t.claim();
+    unique<Tracked> v = t;
+    if (t.ptr) {
+        println("SOURCE ALIVE");
+    } else {
+        println("SOURCE NULLED"); // EXPECT: SOURCE NULLED
+    }
+    println("v id: ", (*v.ptr).id); // EXPECT: v id: 7
+    println("drops mid: ", (*c).n); // EXPECT: drops mid: 0
+    v = v;
+    println("self id: ", (*v.ptr).id); // EXPECT: self id: 7
+    println("drops self: ", (*c).n); // EXPECT: drops self: 0
+}
+
+fn take(u: unique<Tracked>) -> int32 {
+    return (*u.ptr).id;
+}
+
+fn early(c: Counter*) -> unique<Tracked> {
+    unique<Tracked> e = new Tracked(9, c);
+    e.claim();
+    if ((*e.ptr).id == 9) {
+        return e;
+    }
+    unique<Tracked> dead = new Tracked(10, c);
+    dead.claim();
+    return dead;
+}
+
+fn main() -> int32 {
+    Counter c = Counter { n = 0 };
+    scoped(&c);
+    println("drops after scoped: ", c.n); // EXPECT: drops after scoped: 1
+    unique<Tracked> p = new Tracked(3, &c);
+    p.claim();
+    println("param: ", take(p)); // EXPECT: param: 3
+    bool p_is_null = true;
+    if (p.ptr) {
+        p_is_null = false;
+    }
+    println("p null after call: ", p_is_null); // EXPECT: p null after call: true
+    println("drops after param: ", c.n); // EXPECT: drops after param: 2
+    unique<Tracked> r = early(&c);
+    println("ret id: ", (*r.ptr).id); // EXPECT: ret id: 9
+    println("drops after early: ", c.n); // EXPECT: drops after early: 2
+    return 0;
+}

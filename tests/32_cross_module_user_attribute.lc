@@ -1,0 +1,22 @@
+import std::fmt::*;
+import tests::fixtures::public_attribute_support::*;
+
+#[cross_module_attr]
+fn replaced_by_imported_attribute() -> void {
+    println("SHOULD NOT RUN");
+}
+
+#[inject_caller_local]
+fn caller_with_same_tmp() -> void {
+    int32 $tmp = 99;
+    println("CALLER_TMP: ", $tmp);
+}
+
+fn main() -> int32 {
+    cross_module_generated();
+    caller_with_same_tmp();
+    return 0;
+}
+// EXPECT: CROSS_ATTR: 17
+// EXPECT: INJECTED_TMP: 17
+// EXPECT: CALLER_TMP: 99

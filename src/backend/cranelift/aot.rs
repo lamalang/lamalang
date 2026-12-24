@@ -35,7 +35,7 @@ impl CraneliftAotBackend {
 
         let builder = cranelift_object::ObjectBuilder::new(
             isa,
-            "fast_lang_module",
+            "lama_module",
             cranelift_module::default_libcall_names(),
         )
         .unwrap();

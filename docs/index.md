@@ -1,9 +1,10 @@
-# FastLang Documentation
+# Lama Documentation
 
-This is the public documentation map for FastLang. Each major language area has its own page so syntax and behavior can evolve without rewriting one large document.
+This is the public documentation map for Lama. Each major language area has its own page so syntax and behavior can evolve without rewriting one large document.
 
 ## Start here
 
+- [Short language guide](language-guide.md)
 - [Installation](installation.md)
 - [Introduction and syntax](language/syntax.md)
 - [Declarations and scopes](language/declarations.md)
@@ -24,7 +25,7 @@ This is the public documentation map for FastLang. Each major language area has 
 ## Compiler and project system
 
 - [Installing and invoking the compiler](compiler.md)
-- [Projects and Fast.toml](projects.md)
+- [Projects and Lama.toml](projects.md)
 - [Foreign functions and native libraries](language/ffi.md)
 - [Standard library](stdlib.md)
 - [Web and document primitives](language/web.md)
@@ -32,7 +33,5 @@ This is the public documentation map for FastLang. Each major language area has 
 
 ## Documentation policy
 
-These pages describe the intended public language surface. Internal planning notes, discarded syntax, implementation experiments, and test-only fixtures do not define the language contract.
-
-The internal design notes remain in [internal/todo.fast](internal/todo.fast) for planning, but they are not part of the public API documentation.
+These pages describe implemented public behavior and mark planned or deferred work explicitly. Experimental syntax and test-only fixtures do not define a language guarantee.
 

@@ -1,7 +1,11 @@
 [package]
-name = "fast_lang"
-version = "0.1.6-s2nsnf"
+name = "lamac"
+version = "0.1.6-s3nsnf"
 edition = "2024"
+
+[[bin]]
+name = "lama"
+path = "src/main.rs"
 
 [dependencies]
 colored = "2.1"

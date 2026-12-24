@@ -22,6 +22,9 @@
 **/.vs
 *.json
 packages/
+/.lama/
+# Legacy user configuration directory retained for compatibility.
+/.fast/
 tests/test_*.html
 tests/test_*.json
 tests/test_temp.json

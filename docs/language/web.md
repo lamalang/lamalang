@@ -1,11 +1,11 @@
 # Web and document primitives
 
-FastLang's standard library includes document values, HTML construction, HTTP servers, and FastReact-oriented response helpers.
+Lama's standard library includes document values, HTML construction, HTTP servers, and FastReact-oriented response helpers.
 
 ## HTML documents
 
 ```fast
-str name = "FastLang";
+str name = "Lama";
 HtmlDocument page = @html {
     <main>
         <h1>Hello, @f{name}</h1>
@@ -13,7 +13,7 @@ HtmlDocument page = @html {
 };
 ```
 
-`@f{...}` embeds a FastLang expression into the document tree.
+`@f{...}` embeds a Lama expression into the document tree.
 
 ## HTTP routes
 

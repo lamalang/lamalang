@@ -1,0 +1,14 @@
+// User-defined attribute errors report application site and definition site.
+attribute needs_one(x : int32) for _ : [fn] -> {
+}
+
+#[needs_one]
+fn target_fn() -> void {
+}
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: fail_79_user_attribute_dual_span.lc:5:1
+// EXPECT_ERROR: expanded from macro defined at
+// EXPECT_ERROR: fail_79_user_attribute_dual_span.lc:2:1

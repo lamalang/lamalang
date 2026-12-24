@@ -1,0 +1,11 @@
+// Bare ^[...] without a preceding exclusion delimiter array is rejected.
+macro bad_caret ^[inner : str] -> {
+    return in {
+        inner;
+    };
+}
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: bare '^[...]' requires a preceding exclusion delimiter array

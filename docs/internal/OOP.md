@@ -1,9 +1,9 @@
-# FastLang OOP Model
+# Lama OOP Model
 
 ## Types
 
 - `struct` (inline or block member visibility), `enum`, `impl` blocks, `handle` blocks (operator/behaviour hooks: `display`, `copy`, `throw`, `share`, `default`, ...), `blueprint` (experimental).
-- `class`, `extends`, `abstract`, and `virtual` are not FastLang keywords; use `struct`, `#[extend(...)]`, and `#[abstract]` instead.
+- `class`, `extends`, `abstract`, and `virtual` are not Lama keywords; use `struct`, `#[extend(...)]`, and `#[abstract]` instead.
 
 ## Functions in an `impl`
 

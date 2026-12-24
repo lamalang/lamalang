@@ -1,0 +1,16 @@
+import std::fmt::*;
+
+// Repetition should accept a trailing comma with an explicit optional separator.
+macro _r4_ [target: ident] {
+    ...[
+        [key: str[]]&[:][value: int32[]]
+    ]
+    &[,]?
+} -> {
+    return in { println("R4 explicit trailing comma matched"); }
+}
+
+fn main() -> int32 {
+    r4_probe { "first" : 1, "second" : 2, };
+    return 0;
+}

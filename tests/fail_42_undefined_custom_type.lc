@@ -1,0 +1,5 @@
+fn main() {
+    UndefinedCustomType value = new UndefinedCustomType();
+}
+
+// EXPECT_ERROR: Type 'UndefinedCustomType' is not defined in this scope.

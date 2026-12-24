@@ -1,0 +1,10 @@
+// Cross-module macro support for tests/fixtures/unit_macro_hygiene.lc.
+// TEST_SUPPORT_ONLY
+import std::fmt::*;
+
+public macro module_hygiene[v : int32] -> {
+    return in {
+        int32 tmp = v;
+        println("MODULE: ", tmp);
+    };
+}

@@ -1,0 +1,10 @@
+macro t -> {
+    return in {}
+}
+
+int32 t = 0;
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: bare-anchor macro 't' conflicts with a global variable

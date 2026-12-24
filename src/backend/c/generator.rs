@@ -10,7 +10,7 @@ use crate::frontend::parser::ast::*;
 pub struct FnSig {
     /// Mangled C name (namespaces as `ns__`, overloads suffixed).
     pub c_name: String,
-    /// Original FastLang function name.
+    /// Original Lama function name.
     pub base_name: String,
     /// Namespace prefix with trailing `__` (empty for top-level).
     pub ns: String,
@@ -259,6 +259,17 @@ pub struct C99Generator {
     /// Local variable names already consumed by an explicit `del`; scope
     /// exit must not run their `drop` handle a second time.
     pub dropped_local_vars: std::collections::HashSet<String>,
+    /// Stack of in-scope droppable bindings `(name, declared type)`, one
+    /// frame per `visit_scoped_stmts` call plus a bottom frame for
+    /// by-value parameters. Early `return`/`break`/`continue` emit `drop`
+    /// calls for these so share-counters and drop handles are released on
+    /// every exit path, not just normal scope fallthrough.
+    pub scope_drop_frames: Vec<Vec<(String, BaseType)>>,
+    /// `scope_drop_frames.len()` recorded before each loop body so
+    /// `break`/`continue` know which frames to unwind.
+    pub loop_frame_marks: Vec<usize>,
+    /// Counter for unique `__fl_ret_N` temporaries on early returns.
+    pub return_temp_counter: usize,
     /// Call-graph edges (caller C name -> callee C names) captured by the
     /// last `compute_needed_fns` run; used to derive per-module header
     /// `#include` dependencies.
@@ -620,7 +631,7 @@ fn collect_body_type_names(stmts: &[Stmt], out: &mut std::collections::HashSet<S
                     collect_expr(a, out);
                 }
             }
-            Expr::MacroCall { callee, args } => {
+            Expr::MacroCall { callee, args, .. } => {
                 collect_expr(callee, out);
                 for a in args {
                     collect_expr(a, out);
@@ -865,6 +876,9 @@ impl C99Generator {
             current_extern_header: None,
             var_types: HashMap::new(),
             dropped_local_vars: std::collections::HashSet::new(),
+            scope_drop_frames: Vec::new(),
+            loop_frame_marks: Vec::new(),
+            return_temp_counter: 0,
             variadic_lengths: HashMap::new(),
             ns_prefix: String::new(),
             impl_target: None,
@@ -1050,6 +1064,31 @@ impl C99Generator {
         }
         let needed_structs = self.compute_needed_structs(modules, main_ast);
         let type_refs = self.compute_module_type_refs(modules, main_ast, &needed_structs);
+
+        // Share-blueprint constructor-equivalent helpers (`FromPtr`/`Copy`)
+        // are referenced throughout body emission — var decls, assignments,
+        // returns, `new` wrapping — all of which run after prototypes are
+        // emitted. Pre-register every applicable blueprint so the helper
+        // signatures join `self.fns` in time for prototype emission; their
+        // bodies are rendered later by the synthesized-fn drain.
+        {
+            let share_cts: Vec<String> = self.share_blueprints.keys().cloned().collect();
+            for ct in share_cts {
+                let has_ptr_field = self
+                    .structs
+                    .iter()
+                    .any(|s| s.name == ct && s.fields.iter().any(|(n, _)| n == "ptr"));
+                if !has_ptr_field {
+                    continue;
+                }
+                let _ = self.ensure_share_helper(
+                    &ct,
+                    crate::backend::c::generator::ShareHelperKind::FromPtr,
+                );
+                let _ = self
+                    .ensure_share_helper(&ct, crate::backend::c::generator::ShareHelperKind::Copy);
+            }
+        }
 
         // Modules with zero reachable declarations emit no files at all.
         let mut used_modules: Vec<String> = Vec::new();
@@ -1387,13 +1426,12 @@ impl C99Generator {
                         let leaf = module.name.rsplit('/').next().unwrap_or(&module.name);
                         additional_roots.iter().any(|root| {
                             (root.starts_with(&format!("{}::", leaf))
-                                || root.starts_with(&format!("{}::", module.name.replace('/', "::"))))
+                                || root
+                                    .starts_with(&format!("{}::", module.name.replace('/', "::"))))
                                 && root.rsplit("::").next() == Some(name.as_str())
                         })
                     });
-                    has_generic_type
-                        && has_reachable_module_fn
-                        && !module.name.starts_with("std/")
+                    has_generic_type && has_reachable_module_fn && !module.name.starts_with("std/")
                 })
                 .map(|module| safe_module_name(&module.name))
                 .collect();
@@ -1952,16 +1990,16 @@ impl C99Generator {
                     continue;
                 };
                 // Only emit into the TU that owns the blueprint's struct
-                // definition when it is a module type; main-file types are
-                // always visible in the main TU. For module types the .c
-                // file is the canonical definition site.
+                // definition: module types belong to their module .c, and
+                // main-file (`""`) types belong to the main TU — an empty
+                // owner must not leak into whichever module drains first.
                 let owner = self
                     .structs
                     .iter()
                     .find(|s| s.name == ct)
                     .map(|s| s.module.clone())
                     .unwrap_or_default();
-                if !owner.is_empty() && owner != self.current_module {
+                if owner != self.current_module {
                     i += 1;
                     continue;
                 }
@@ -2050,18 +2088,32 @@ impl C99Generator {
                 self.output.push('\n');
             }
             ShareHelperKind::Copy => {
-                self.emit_line(&format!("{} {}({} other) {{", ct, helper_name, ct));
+                // `other` must reach the *caller's* source object: share
+                // directives may mutate it (e.g. `unique<T>` copy-steal
+                // nulls `other.ptr`). `__fl_src` carries that address for
+                // lvalue sources; rvalue sources pass NULL and `other`
+                // aliases the by-value parameter (steal writes are then
+                // harmless no-ops on a dead copy).
+                self.emit_line(&format!(
+                    "{} {}({} __fl_val, {}* __fl_src) {{",
+                    ct, helper_name, ct, ct
+                ));
                 self.indent_level_inc();
-                self.emit_line(&format!("{} _r = other;", ct));
+                self.emit_line(&format!("{}* other = __fl_src ? __fl_src : &__fl_val;", ct));
+                // `other` is only referenced when the share directive has a
+                // condition/then-block; mark it used for plain `share` decls.
+                self.emit_line("(void)other;");
+                self.emit_line(&format!("{} _r = __fl_val;", ct));
                 self.emit_line(&format!("{}* this = &_r;", ct));
                 // Bind `this`/`other` for condition and then-block rendering.
                 let saved_this = self.var_types.insert(
                     "this".to_string(),
                     BaseType::RawPointer(Box::new(struct_bt.clone())),
                 );
-                let saved_other = self
-                    .var_types
-                    .insert("other".to_string(), struct_bt.clone());
+                let saved_other = self.var_types.insert(
+                    "other".to_string(),
+                    BaseType::RawPointer(Box::new(struct_bt.clone())),
+                );
                 let saved_impl = self.impl_target.replace(ct.to_string());
                 let saved_ret = self.current_return_type.replace(struct_bt.clone());
                 let cond_code = match &info.condition {
@@ -2504,9 +2556,10 @@ impl C99Generator {
                     let mut progressed = false;
                     let mut i = 0;
                     while i < pending.len() {
-                        let blocked = pending.iter().enumerate().any(|(j, (other, _))| {
-                            j != i && line_has_ident(pending[i].1, other)
-                        });
+                        let blocked = pending
+                            .iter()
+                            .enumerate()
+                            .any(|(j, (other, _))| j != i && line_has_ident(pending[i].1, other));
                         if blocked {
                             i += 1;
                         } else {
@@ -3200,44 +3253,87 @@ impl C99Generator {
             .map(|(index, item)| (item.name().to_string(), index))
             .collect();
 
+        // Field/payload types of each `__fl_*` item, keyed by C type name —
+        // resolves composites through their real layout so pointer-backed
+        // generic arguments create no completeness edge.
+        let mut item_fields: std::collections::HashMap<String, Vec<BaseType>> =
+            std::collections::HashMap::new();
+        for item in &items {
+            let fields: Vec<BaseType> = match item {
+                TypeItem::Struct(def) => def.fields.iter().map(|(_, ty)| ty.clone()).collect(),
+                TypeItem::Enum(def) => def
+                    .variants
+                    .iter()
+                    .flat_map(|variant| match &variant.payload {
+                        EnumVariantPayload::Tuple(tys) => tys.clone(),
+                        EnumVariantPayload::Struct(fields) => {
+                            fields.iter().map(|f| f.type_node.clone()).collect()
+                        }
+                        EnumVariantPayload::None => Vec::new(),
+                    })
+                    .collect(),
+            };
+            item_fields.insert(item.name().to_string(), fields);
+        }
+
         // Collects the names of declared types that `ty` requires to be
         // complete (by-value fields/elements/payloads). Pointers and
         // references may point at incomplete types and create no edge.
         fn collect_required(
             ty: &BaseType,
             type_modules: &std::collections::HashMap<String, String>,
+            item_fields: &std::collections::HashMap<String, Vec<BaseType>>,
+            visiting: &mut std::collections::HashSet<String>,
             out: &mut Vec<String>,
         ) {
-            // Collapsed smart-pointer wrappers lower to `T*`; their generic
-            // arguments are behind a pointer and create no completeness edge.
-            let normalized = types::normalize_wrapper_type(ty);
+            let normalized = (ty).clone();
             let ty = &normalized;
             match ty {
                 BaseType::RawPointer(_) | BaseType::Address(_) => {}
                 BaseType::Array { base_type, .. } => {
-                    collect_required(base_type, type_modules, out);
+                    collect_required(base_type, type_modules, item_fields, visiting, out);
                 }
                 BaseType::Tuple(fields) => {
                     for (_, elem) in fields {
-                        collect_required(elem, type_modules, out);
+                        collect_required(elem, type_modules, item_fields, visiting, out);
                     }
                 }
                 _ => {
-                    if let Ok(name) = types::c_type(ty)
-                        && type_modules.contains_key(&name)
-                        && !out.contains(&name)
-                    {
-                        out.push(name);
-                    }
-                    match ty {
-                        BaseType::Struct { generics, .. }
-                        | BaseType::Enum { generics, .. }
-                        | BaseType::Blueprint { generics, .. } => {
-                            for g in generics {
-                                collect_required(g, type_modules, out);
-                            }
+                    let name = types::c_type(ty)
+                        .ok()
+                        .filter(|name| type_modules.contains_key(name));
+                    let mut resolved = false;
+                    if let Some(name) = &name {
+                        if !out.contains(name) {
+                            out.push(name.clone());
                         }
-                        _ => {}
+                        if let Some(fields) = item_fields.get(name)
+                            && visiting.insert(name.clone())
+                        {
+                            resolved = true;
+                            for field_ty in fields {
+                                collect_required(
+                                    field_ty,
+                                    type_modules,
+                                    item_fields,
+                                    visiting,
+                                    out,
+                                );
+                            }
+                            visiting.remove(name);
+                        }
+                    }
+                    if !resolved {
+                        match ty {
+                            BaseType::Struct { generics, .. }
+                            | BaseType::Enum { generics, .. }
+                            | BaseType::Blueprint { generics, .. } => {
+                                for g in generics {
+                                    collect_required(g, type_modules, item_fields, visiting, out);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -3246,18 +3342,31 @@ impl C99Generator {
         let mut required: Vec<Vec<String>> = Vec::with_capacity(items.len());
         for item in &items {
             let mut names = Vec::new();
+            let mut visiting = std::collections::HashSet::new();
             match item {
                 TypeItem::Enum(def) => {
                     for variant in &def.variants {
                         match &variant.payload {
                             EnumVariantPayload::Tuple(fields) => {
                                 for ty in fields {
-                                    collect_required(ty, &type_modules, &mut names);
+                                    collect_required(
+                                        ty,
+                                        &type_modules,
+                                        &item_fields,
+                                        &mut visiting,
+                                        &mut names,
+                                    );
                                 }
                             }
                             EnumVariantPayload::Struct(fields) => {
                                 for field in fields {
-                                    collect_required(&field.type_node, &type_modules, &mut names);
+                                    collect_required(
+                                        &field.type_node,
+                                        &type_modules,
+                                        &item_fields,
+                                        &mut visiting,
+                                        &mut names,
+                                    );
                                 }
                             }
                             EnumVariantPayload::None => {}
@@ -3266,7 +3375,13 @@ impl C99Generator {
                 }
                 TypeItem::Struct(def) => {
                     for (_, ty) in &def.fields {
-                        collect_required(ty, &type_modules, &mut names);
+                        collect_required(
+                            ty,
+                            &type_modules,
+                            &item_fields,
+                            &mut visiting,
+                            &mut names,
+                        );
                     }
                 }
             }
@@ -3348,6 +3463,31 @@ impl C99Generator {
         let names: std::collections::HashSet<String> =
             items.iter().map(|item| item.name().to_string()).collect();
 
+        // Field/payload types of each emitted item, keyed by C type name.
+        // Used to resolve composite types through their real layout instead
+        // of syntactic generic arguments: a `mutRef<node<T>>` field only
+        // stores `node<T>*`, so `node<T>` creates no completeness edge even
+        // though it appears in the wrapper's generic argument list.
+        let mut item_fields: std::collections::HashMap<String, Vec<BaseType>> =
+            std::collections::HashMap::new();
+        for item in &items {
+            let fields: Vec<BaseType> = match item {
+                TypeItem::Struct(def) => def.fields.iter().map(|(_, ty)| ty.clone()).collect(),
+                TypeItem::Enum(def) => def
+                    .variants
+                    .iter()
+                    .flat_map(|variant| match &variant.payload {
+                        EnumVariantPayload::Tuple(tys) => tys.clone(),
+                        EnumVariantPayload::Struct(fields) => {
+                            fields.iter().map(|f| f.type_node.clone()).collect()
+                        }
+                        EnumVariantPayload::None => Vec::new(),
+                    })
+                    .collect(),
+            };
+            item_fields.insert(item.name().to_string(), fields);
+        }
+
         // `dep_name` returns the by-value type dependencies of `ty`: the C
         // type name with array/pointer wrappers removed, or `None` when the
         // type is (or contains at top level) a pointer/reference — pointers
@@ -3359,32 +3499,50 @@ impl C99Generator {
                 _ => types::c_type(ty).ok(),
             }
         }
-        fn field_deps(ty: &BaseType, names: &std::collections::HashSet<String>) -> Vec<String> {
-            // Collapsed smart-pointer wrappers (`mutRef<T>` etc.) lower to
-            // `T*`: the field is a pointer, so neither the wrapper nor its
-            // generic arguments create a by-value dependency edge.
-            let normalized = types::normalize_wrapper_type(ty);
+        fn field_deps(
+            ty: &BaseType,
+            names: &std::collections::HashSet<String>,
+            item_fields: &std::collections::HashMap<String, Vec<BaseType>>,
+            visiting: &mut std::collections::HashSet<String>,
+        ) -> Vec<String> {
+            let normalized = (ty).clone();
             let ty = &normalized;
             let mut out = Vec::new();
+            let mut composite_name = None;
             if let Some(candidate) = dep_name(ty)
                 && names.contains(&candidate)
-                && !out.contains(&candidate)
             {
-                out.push(candidate);
+                composite_name = Some(candidate.clone());
+                if !out.contains(&candidate) {
+                    out.push(candidate);
+                }
             }
-            // Recurse into generic arguments so e.g. `Wrapper<Inner>` still
-            // orders `Inner` first even if `Wrapper` itself is not emitted.
+            // Recurse through the emitted definition's real field types so
+            // pointer-backed generic arguments (e.g. `mutRef<T>`'s `T* ptr`)
+            // do not create phantom by-value edges. Types without an emitted
+            // definition fall back to syntactic generic-argument recursion.
             match ty {
-                BaseType::Struct { generics, .. }
-                | BaseType::Enum { generics, .. }
-                | BaseType::Blueprint { generics, .. } => {
-                    for g in generics {
-                        out.extend(field_deps(g, names));
+                BaseType::Struct { .. } | BaseType::Enum { .. } | BaseType::Blueprint { .. } => {
+                    if let Some(name) = composite_name
+                        && let Some(fields) = item_fields.get(&name)
+                        && visiting.insert(name.clone())
+                    {
+                        for field_ty in fields {
+                            out.extend(field_deps(field_ty, names, item_fields, visiting));
+                        }
+                        visiting.remove(&name);
+                    } else if let BaseType::Struct { generics, .. }
+                    | BaseType::Enum { generics, .. }
+                    | BaseType::Blueprint { generics, .. } = ty
+                    {
+                        for g in generics {
+                            out.extend(field_deps(g, names, item_fields, visiting));
+                        }
                     }
                 }
                 BaseType::Tuple(fields) => {
                     for (_, elem) in fields {
-                        out.extend(field_deps(elem, names));
+                        out.extend(field_deps(elem, names, item_fields, visiting));
                     }
                 }
                 _ => {}
@@ -3396,20 +3554,26 @@ impl C99Generator {
         let mut deps: Vec<std::collections::HashSet<String>> = Vec::new();
         for item in &items {
             let mut set = std::collections::HashSet::new();
+            let mut visiting = std::collections::HashSet::new();
             match item {
                 TypeItem::Enum(def) => {
                     for variant in &def.variants {
                         match &variant.payload {
                             EnumVariantPayload::Tuple(fields) => {
                                 for ty in fields {
-                                    for dep in field_deps(ty, &names) {
+                                    for dep in field_deps(ty, &names, &item_fields, &mut visiting) {
                                         set.insert(dep);
                                     }
                                 }
                             }
                             EnumVariantPayload::Struct(fields) => {
                                 for field in fields {
-                                    for dep in field_deps(&field.type_node, &names) {
+                                    for dep in field_deps(
+                                        &field.type_node,
+                                        &names,
+                                        &item_fields,
+                                        &mut visiting,
+                                    ) {
                                         set.insert(dep);
                                     }
                                 }
@@ -3420,7 +3584,7 @@ impl C99Generator {
                 }
                 TypeItem::Struct(def) => {
                     for (_, ty) in &def.fields {
-                        for dep in field_deps(ty, &names) {
+                        for dep in field_deps(ty, &names, &item_fields, &mut visiting) {
                             set.insert(dep);
                         }
                     }
@@ -4995,7 +5159,7 @@ impl C99Generator {
                 // exit even without an explicit `del`; queue every `drop`
                 // candidate for droppable declared types (the called set
                 // keeps only the ones actually emitted).
-                let norm = types::normalize_wrapper_type(type_node);
+                let norm = (type_node).clone();
                 let droppable = matches!(
                     norm,
                     BaseType::Struct { .. }
@@ -5528,7 +5692,7 @@ impl C99Generator {
                 self.scan_expr_for_calls(then_branch, calls);
                 self.scan_expr_for_calls(else_branch, calls);
             }
-            Expr::MacroCall { callee, args } => {
+            Expr::MacroCall { callee, args, .. } => {
                 self.scan_expr_for_calls(callee, calls);
                 for a in args {
                     self.scan_expr_for_calls(a, calls);
@@ -6059,7 +6223,7 @@ impl C99Generator {
         body: &[Stmt],
         ctx: FnDefContext<'_>,
     ) -> Result<(), String> {
-        // FastLang's inline hint does not change C99 linkage or qualifiers.
+        // Lama's inline hint does not change C99 linkage or qualifiers.
         let _ = ctx.is_inline;
         let FnDefContext {
             labels,
@@ -6091,7 +6255,7 @@ impl C99Generator {
             && is_instance
         {
             // `impl array<T>` targets lower `this` to the element pointer
-            // itself (`T*`), since FastLang arrays are length-headered
+            // itself (`T*`), since Lama arrays are length-headered
             // pointers rather than a struct wrapper.
             if let Some(elem) = crate::middle_end::monomorphize::array_impl_elem(target) {
                 let elem_ct = types::c_type(&elem)
@@ -6201,7 +6365,29 @@ impl C99Generator {
             // `dropped_local_vars` is per-function state: `del` marks a
             // name consumed so scope exit skips its `drop` handle.
             self.dropped_local_vars.clear();
+            self.scope_drop_frames.clear();
+            self.loop_frame_marks.clear();
+            // By-value parameters that carry share counters / drop handles
+            // must be released on every exit path — callers hand over a
+            // `__fl_share_copy_*` (or construct) per argument, so the
+            // callee owns one reference per by-value param. They live in
+            // the bottom drop frame so `return`/`break`/`continue` emit
+            // their drops alongside locals.
+            let mut param_frame = Vec::new();
+            for p in params {
+                if p.is_variadic {
+                    continue;
+                }
+                let param_type = self.inferred_parameter_type(p);
+                param_frame.push((p.name.clone(), param_type));
+            }
+            self.scope_drop_frames.push(param_frame);
             self.visit_scoped_stmts(body)?;
+            // The body frame was popped by `visit_scoped_stmts`; what
+            // remains is the parameter frame — release it on fallthrough
+            // (early returns already emitted their own drops).
+            self.emit_pending_drops(0, None)?;
+            self.scope_drop_frames.pop();
             // Non-void functions whose body can fall through (e.g. a `match`
             // without a default arm) still need a return for C99.
             if ret != "void" && !matches!(body.last(), Some(Stmt::ReturnStmt(_))) {
@@ -6252,7 +6438,7 @@ impl C99Generator {
         if candidates.len() == 1 {
             return Ok(candidates[0].c_name.clone());
         }
-        // Overloads: match by FastLang param count (instance methods carry an
+        // Overloads: match by Lama param count (instance methods carry an
         // extra leading `this` in the collected signature).
         let want = params.len();
         let by_count: Vec<&&FnSig> = candidates
@@ -6450,7 +6636,7 @@ fn expr_uses_this(expr: &Expr) -> bool {
         Expr::Call { callee, args, .. } => {
             expr_uses_this(callee) || args.iter().any(expr_uses_this)
         }
-        Expr::MacroCall { callee, args } => {
+        Expr::MacroCall { callee, args, .. } => {
             expr_uses_this(callee) || args.iter().any(expr_uses_this)
         }
         Expr::Instantiate { target, args } => {

@@ -1,0 +1,9 @@
+macro _bad_tag_
+    [kind: [name: ident] &[,] | &[_]] -> {
+    return in {}
+}
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: cannot mix captures with flat '&[...]' literals

@@ -1,0 +1,17 @@
+// TEST_SUPPORT_ONLY
+import std::fmt::*;
+
+public #[attribute(item : fn)]
+macro cross_module_attr -> {
+    return in {
+        fn cross_module_generated() -> void {
+            int32 $tmp = 17;
+            println("CROSS_ATTR: ", $tmp);
+        }
+    };
+}
+
+public #[attribute(item : fn)]
+fn inject_caller_local() -> void {
+    item.prepend_body(##{ int32 $tmp = 17; println("INJECTED_TMP: ", $tmp); }##);
+}

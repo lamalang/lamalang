@@ -1,0 +1,10 @@
+import tests::fixtures::r8_conflict_support::*;
+
+macro _local_conflict_ &imported_conflict [other: int32] -> {
+    return in {}
+}
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: Macro conflict:

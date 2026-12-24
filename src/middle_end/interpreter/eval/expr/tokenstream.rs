@@ -1,11 +1,11 @@
 use crate::frontend::lexer::token::{
-    Delim, Span, TokenKind as LexTokenKind, TokenStream, TokenTree,
+    Delim, Span, TokenKind as LexTokenKind, TokenStream, TokenTree, context_marks,
 };
 use crate::frontend::parser::ast::*;
 use crate::frontend::parser::parser::Parser;
 use crate::middle_end::interpreter::Interpreter;
 use crate::middle_end::interpreter::env::InterpreterEnv;
-use crate::middle_end::interpreter::eval::strip_type_wrapper;
+use crate::middle_end::interpreter::eval::{hygienize_macro_template, strip_type_wrapper};
 use crate::middle_end::semantic::analyzer::resolve_call_generics;
 use std::collections::HashMap;
 
@@ -272,9 +272,7 @@ pub(crate) fn is_comptime_token_bag(expr: &Expr) -> bool {
 /// only exist at compile time, so `.len`/`.is_empty` may fold safely.
 pub(crate) fn is_comptime_token_array(expr: &Expr) -> bool {
     match expr {
-        Expr::ArrayLiteral(elems) => {
-            !elems.is_empty() && elems.iter().all(is_comptime_token_bag)
-        }
+        Expr::ArrayLiteral(elems) => !elems.is_empty() && elems.iter().all(is_comptime_token_bag),
         _ => false,
     }
 }
@@ -356,7 +354,7 @@ impl Interpreter {
 
     /// `@compile::token_kind` / `@compile::token_payload` /
     /// `@compile::tokenstream_concat` intrinsic handlers backing the real
-    /// FastLang method bodies declared in `std::types::comptime`.
+    /// Lama method bodies declared in `std::types::comptime`.
     pub fn eval_token_intrinsic(
         &mut self,
         name: &str,
@@ -458,7 +456,11 @@ impl Interpreter {
                 return Some(element_type.trim().to_string());
             }
             if container_type.starts_with("array<") && container_type.ends_with('>') {
-                return Some(container_type[6..container_type.len() - 1].trim().to_string());
+                return Some(
+                    container_type[6..container_type.len() - 1]
+                        .trim()
+                        .to_string(),
+                );
             }
         }
         self.receiver_declared_type(expr)
@@ -527,6 +529,7 @@ impl Interpreter {
             functions: self.functions.clone(),
             compile_functions: self.compile_functions.clone(),
             macros: self.macros.clone(),
+            macro_spans: self.macro_spans.clone(),
             macro_aliases: self.macro_aliases.clone(),
             macro_hygiene_id: self.macro_hygiene_id,
             var_types: self.var_types.clone(),
@@ -543,6 +546,8 @@ impl Interpreter {
             attribute_replacements: self.attribute_replacements.clone(),
             pending_dependencies: self.pending_dependencies.clone(),
             macro_expand_depth: self.macro_expand_depth,
+            compiler_debug: self.compiler_debug,
+            compiler_verbose: self.compiler_verbose,
         };
         func_interp.env.define("this".to_string(), obj_val.clone());
         for (g_name, g_type) in &generic_map {
@@ -604,7 +609,11 @@ impl Interpreter {
                 stmts.push(stmt);
             }
         }
-        Ok(stmts)
+        if let Some(expansion) = context_marks(ts.span.ctxt).last().copied() {
+            Ok(hygienize_macro_template(&stmts, &[], expansion))
+        } else {
+            Ok(stmts)
+        }
     }
 
     /// Look up the `Decl` bound to a `type<...>` name: attribute items first,
@@ -1259,7 +1268,7 @@ impl Interpreter {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Expr::MacroCall { callee, args } => format!(
+            Expr::MacroCall { callee, args, .. } => format!(
                 "{}({})",
                 Self::expr_source(callee),
                 args.iter()

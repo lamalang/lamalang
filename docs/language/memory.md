@@ -1,6 +1,6 @@
 # Memory, pointers, references, and cleanup
 
-FastLang makes value and aliasing behavior visible in the type system. The compiler tracks ordinary values, heap-backed values, raw pointers, references, and mutable references separately.
+Lama makes value and aliasing behavior visible in the type system. The compiler tracks ordinary values, heap-backed values, raw pointers, references, and mutable references separately.
 
 ## Allocation
 

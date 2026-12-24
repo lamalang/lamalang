@@ -1,0 +1,13 @@
+macro _for_each_local_
+    &iter
+    [ele_kind: [ele: ident] | &[_]]
+    [&[,] [idx_kind: [ind: ident] | &[_]] ]?
+    &in [iter: ident] [body: block] -> {
+    return in {}
+}
+
+fn main() -> int32 {
+    iter value, in values {}
+    return 0;
+}
+// EXPECT_ERROR: Syntax Error

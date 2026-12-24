@@ -1,0 +1,155 @@
+import std::fmt::*;
+import tests::fixtures::hygiene_support::*;
+
+// 1. Macro-local non-shadowing (`tmp` local inside the macro vs caller `tmp`).
+macro _swap_ &swap [a : ident, b : ident] -> {
+    return in {
+        int32 tmp = a;
+        a = b;
+        b = tmp;
+    };
+}
+
+// 2. Caller `ident` capture.
+macro assign_ident[target : ident, v : int32] -> {
+    return in {
+        target = v;
+    };
+}
+
+// 3. Nested macro-calling-macro.
+macro inner_msg[v : str] -> {
+    return in {
+        println("NESTED: ", v);
+    };
+}
+
+macro outer_msg[v : str] -> {
+    return in {
+        inner_msg v;
+    };
+}
+
+// 4. Recursive same-macro invocation.
+macro countdown[n : int32] -> {
+    if (n > 0) {
+        return in {
+            println("CD: ", n);
+            countdown n - 1;
+        };
+    }
+}
+
+// 5. Emit-before `in {}` hygiene.
+macro emit_before[v : int32] -> {
+    in {
+        int32 pre = v;
+        println("PRE: ", pre);
+    };
+}
+
+// 6. Post-statement `in {}` hygiene.
+macro post_emit[v : int32] -> {
+    int32 local = v + 1;
+    in {
+        int32 post = local;
+        println("POST: ", post);
+    };
+}
+
+// 7. Loop-splicing (`return in {}` inside a compile-time loop) hygiene.
+macro loop_splice[n : int32] -> {
+    in {
+        int32 loop_tmp = 0;
+    };
+    for (int32 i = 0; i < n; i++) {
+        return in {
+            loop_tmp = i * 10;
+            println("LOOP: ", loop_tmp);
+        };
+    }
+}
+
+// 9. User-defined attribute hygiene.
+attribute emit_attr_helper for item : [fn] -> {
+    in {
+        fn attr_helper() -> void {
+            int32 tmp = 88;
+            println("ATTR_HELPER: ", tmp);
+        }
+    }
+}
+
+// 10. Hygiene under repeated invocation in the same scope.
+macro repeated[v : int32] -> {
+    return in {
+        int32 tmp = v;
+        println("REPEAT: ", tmp);
+    };
+}
+
+#[emit_attr_helper]
+fn attributed_fn() -> void {
+    int32 tmp = 5;
+    println("FN_TMP: ", tmp);
+}
+
+fn main() -> int32 {
+    int32 tmp = 99;
+    int32 x = 1;
+    int32 y = 2;
+    swap x, y;
+    println("SWAP: ", x, " ", y, " TMP: ", tmp);
+    // EXPECT: SWAP: 2 1 TMP: 99
+
+    int32 out = 0;
+    assign_ident out, 42;
+    println("IDENT: ", out);
+    // EXPECT: IDENT: 42
+
+    outer_msg "ok";
+    // EXPECT: NESTED: ok
+
+    countdown 2;
+    // EXPECT: CD: 2
+    // EXPECT: CD: 1
+
+    int32 pre = 21;
+    emit_before 11;
+    // EXPECT: PRE: 11
+    println("PRE_KEEP: ", pre);
+    // EXPECT: PRE_KEEP: 21
+
+    post_emit 9;
+    // EXPECT: POST: 10
+    println("POST_TMP: ", tmp);
+    // EXPECT: POST_TMP: 99
+
+    loop_splice 2;
+    // EXPECT: LOOP: 0
+    // EXPECT: LOOP: 10
+    println("LOOP_TMP: ", tmp);
+    // EXPECT: LOOP_TMP: 99
+
+    // 8. Cross-module `public macro` hygiene.
+    int32 mod_tmp = 7;
+    module_hygiene 33;
+    // EXPECT: MODULE: 33
+    println("MODULE_TMP: ", mod_tmp);
+    // EXPECT: MODULE_TMP: 7
+
+    attributed_fn();
+    // EXPECT: FN_TMP: 5
+    attr_helper();
+    // EXPECT: ATTR_HELPER: 88
+    println("ATTR_TMP: ", tmp);
+    // EXPECT: ATTR_TMP: 99
+
+    repeated 1;
+    // EXPECT: REPEAT: 1
+    repeated 2;
+    // EXPECT: REPEAT: 2
+    println("REPEAT_TMP: ", tmp);
+    // EXPECT: REPEAT_TMP: 99
+    return 0;
+}

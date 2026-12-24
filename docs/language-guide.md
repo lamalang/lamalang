@@ -1,8 +1,8 @@
-# FastLang Language Guide
+# Lama Language Guide
 
-This page is the short overview of FastLang. For the maintainable reference, use the modular [documentation index](index.md).
+This page is the short overview of Lama. For the maintainable reference, use the modular [documentation index](index.md).
 
-FastLang is a statically typed native language with explicit values, references, pointers, generic functions, pattern matching, compile-time facilities, macros, foreign-function support, and standard-library modules for I/O, networking, documents, web applications, time, threads, and SQLite.
+Lama is a statically typed native language with explicit values, references, pointers, generic functions, pattern matching, compile-time facilities, macros, foreign-function support, and standard-library modules for I/O, networking, documents, web applications, time, threads, and SQLite.
 
 The reference is intentionally split by feature:
 
@@ -13,8 +13,8 @@ The reference is intentionally split by feature:
 - [Objects](language/objects.md)
 - [Macros](language/macros.md)
 - [Compile-time programming](language/compile-time.md)
-- [Projects and `Fast.toml`](projects.md)
+- [Projects and `Lama.toml`](projects.md)
 - [Compiler CLI](compiler.md)
 
-The public pages describe the language contract. The internal TODO is design material and may contain abandoned syntax or future ideas.
+The [public roadmap](roadmap.md) separates planned work from behavior available in the current compiler.
 

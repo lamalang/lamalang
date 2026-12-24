@@ -1,0 +1,13 @@
+macro _typed_int_ &typed_runtime [value: int32] -> {
+    return in {}
+}
+
+macro _typed_string_ &typed_runtime [value: str] -> {
+    return in {}
+}
+
+fn main() -> int32 {
+    typed_runtime 5;
+    return 0;
+}
+// EXPECT_ERROR: ambiguous macro call matches multiple patterns

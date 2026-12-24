@@ -148,7 +148,7 @@ struct fastlang_fn_ptr {
 
 using type = const char*;
 // ============================================================================
-// === [FastLang Array Runtime Implementation] ================================
+// === [Lama Array Runtime Implementation] ====================================
 // === (Temporary C++ Interop - To be migrated to Native Alloc in next release)
 // ============================================================================
 

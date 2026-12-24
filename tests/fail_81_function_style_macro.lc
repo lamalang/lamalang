@@ -1,0 +1,8 @@
+macro double_value [value: int32] -> int32 {
+    return value * 2;
+}
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: function-style macro return types are not supported

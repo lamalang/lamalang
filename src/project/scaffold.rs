@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use super::manifest::{FastManifest, ProjectType};
+use super::manifest::{LamaManifest, ProjectType};
 
 pub fn create_new_project(
     raw_name: &str,
@@ -34,7 +34,7 @@ pub fn create_new_project(
 
     if project_dir.exists() && raw_name != "." {
         return Err(format!(
-            "Directory '{}' already exists. Use 'fast init' inside it instead.",
+            "Directory '{}' already exists. Use 'lama init' inside it instead.",
             project_dir.display()
         ));
     }
@@ -52,7 +52,7 @@ pub fn init_project_in_dir(
     project_name: String,
     project_type: ProjectType,
 ) -> Result<(), String> {
-    let manifest_path = dir.join(FastManifest::MANIFEST_FILENAME);
+    let manifest_path = dir.join(LamaManifest::MANIFEST_FILENAME);
     if manifest_path.exists() {
         return Err(format!(
             "Project manifest '{}' already exists.",
@@ -60,7 +60,7 @@ pub fn init_project_in_dir(
         ));
     }
 
-    let manifest = FastManifest::new(project_name.clone(), project_type);
+    let manifest = LamaManifest::new(project_name.clone(), project_type);
     manifest.save_to_file(&manifest_path)?;
 
     // Create src/ folder
@@ -70,10 +70,10 @@ pub fn init_project_in_dir(
     // Create entry point file
     match project_type {
         ProjectType::Bin => {
-            let main_path = src_dir.join("main.fast");
+            let main_path = src_dir.join("main.lc");
             if !main_path.exists() {
                 let main_code = format!(
-                    r#"// {} - FastLang Application
+                    r#"// {} - Lama Application
 import std::fmt::*;
 
 fn main() -> int32 {{
@@ -87,10 +87,10 @@ fn main() -> int32 {{
             }
         }
         ProjectType::Module => {
-            let lib_path = src_dir.join("lib.fast");
+            let lib_path = src_dir.join("lib.lc");
             if !lib_path.exists() {
                 let lib_code = format!(
-                    r#"// {} - FastLang Module/Library
+                    r#"// {} - Lama Module/Library
 import std::fmt::*;
 
 public fn info() -> str {{
@@ -113,7 +113,7 @@ public fn add(a: int32, b: int32) -> int32 {{
         let tests_dir = dir.join("tests");
         if !tests_dir.exists() {
             let _ = fs::create_dir_all(&tests_dir);
-            let sample_test = tests_dir.join("test_basic.fast");
+            let sample_test = tests_dir.join("test_basic.lc");
             if !sample_test.exists() {
                 let test_code = format!(
                     r#"// Test suite for {} library
@@ -140,7 +140,7 @@ fn main() -> int32 {{
     // Create .gitignore
     let gitignore_path = dir.join(".gitignore");
     if !gitignore_path.exists() {
-        let gitignore_content = r#"# FastLang Build Artifacts
+        let gitignore_content = r#"# Lama Build Artifacts
 build/
 *.exe
 *.o

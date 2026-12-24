@@ -1,0 +1,14 @@
+import std::fmt::*;
+// Expected failure: whole-pointee assignment through ref<T> is rejected.
+struct Point -> {
+    public -> {
+        int32 x = 0;
+    }
+}
+fn main() -> int32 {
+    Point pt = Point { x = 1 };
+    Point other = Point { x = 2 };
+    ref<Point> r = &pt;
+    *r = other; // EXPECT_ERROR: immutable reference
+    return 0;
+}

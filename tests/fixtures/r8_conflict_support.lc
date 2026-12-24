@@ -1,0 +1,4 @@
+// TEST_SUPPORT_ONLY
+public macro _imported_conflict_ &imported_conflict [value: int32] -> {
+    return in {}
+}

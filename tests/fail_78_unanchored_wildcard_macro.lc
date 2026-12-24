@@ -1,0 +1,11 @@
+// Pattern macro names wrapped in underscores must not use an unanchored *[...].
+macro _all_ *[inner : str] -> {
+    return in {
+        inner;
+    };
+}
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: unanchored wildcard macro head '*[...]' is not allowed

@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-// FastLang native string layout: size_t length prefix stored at (char*)[-1]
+// Lama native string layout: size_t length prefix stored at (char*)[-1]
 // Built without <string.h> using direct native byte operations
 static inline char* fast_sql_dup_str(const char* s) {
     if (!s) s = "";

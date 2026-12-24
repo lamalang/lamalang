@@ -4,6 +4,10 @@ use std::collections::HashMap;
 #[derive(Debug, Clone)]
 pub struct InterpreterEnv {
     variables: HashMap<String, Expr>,
+    /// Comptime type names tracked alongside values so constructs like
+    /// `throw e` can resolve `handle fn throw()` on the thrown type even
+    /// after the value itself has been folded to a simpler `Expr`.
+    types: HashMap<String, String>,
     parent: Option<Box<InterpreterEnv>>,
 }
 
@@ -17,6 +21,7 @@ impl InterpreterEnv {
     pub fn new() -> Self {
         Self {
             variables: HashMap::new(),
+            types: HashMap::new(),
             parent: None,
         }
     }
@@ -24,6 +29,7 @@ impl InterpreterEnv {
     pub fn with_parent(parent: InterpreterEnv) -> Self {
         Self {
             variables: HashMap::new(),
+            types: HashMap::new(),
             parent: Some(Box::new(parent)),
         }
     }
@@ -41,6 +47,18 @@ impl InterpreterEnv {
 
     pub fn define(&mut self, name: String, value: Expr) {
         self.variables.insert(name, value);
+    }
+
+    pub fn define_type(&mut self, name: &str, ty: String) {
+        self.types.insert(name.to_string(), ty);
+    }
+
+    pub fn get_type(&self, name: &str) -> Option<String> {
+        if let Some(ty) = self.types.get(name) {
+            Some(ty.clone())
+        } else {
+            self.parent.as_ref().and_then(|p| p.get_type(name))
+        }
     }
 
     pub fn assign(&mut self, name: &str, value: Expr) -> Result<(), String> {
@@ -78,6 +96,7 @@ impl InterpreterEnv {
 
     pub fn remove(&mut self, name: &str) {
         self.variables.remove(name);
+        self.types.remove(name);
         if let Some(ref mut parent) = self.parent {
             parent.remove(name);
         }

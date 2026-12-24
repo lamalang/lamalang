@@ -1,0 +1,10 @@
+import tests::fixtures::bare_anchor_global_support::*;
+
+macro t -> {
+    return in {}
+}
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: bare-anchor macro 't' conflicts with a global variable

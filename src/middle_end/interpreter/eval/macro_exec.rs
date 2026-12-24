@@ -24,6 +24,131 @@ enum LoopSignal {
     ReturnValue,
 }
 
+pub(crate) fn warn_unprefixed_template_locals(stmts: &[Stmt], params: &[Param]) {
+    let has_hygiene_prefix = |name: &str| name.starts_with('$') || name.contains("_$");
+    let parameter_names = params
+        .iter()
+        .map(|param| param.name.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    fn scan(
+        stmts: &[Stmt],
+        parameter_names: &std::collections::HashSet<&str>,
+        in_emitted_scope: bool,
+        has_hygiene_prefix: &dyn Fn(&str) -> bool,
+    ) {
+        for stmt in stmts {
+            let warn = |name: &str| {
+                if in_emitted_scope && !parameter_names.contains(name) && !has_hygiene_prefix(name)
+                {
+                    eprintln!(
+                        "Warning: macro template local '{}' inside `in {{ ... }}` or `return in {{ ... }}` should use a `$` prefix for hygiene",
+                        name
+                    );
+                }
+            };
+            match stmt {
+                Stmt::Declaration(Decl::VarDecl { name, .. })
+                | Stmt::Declaration(Decl::ArrayDecl { name, .. }) => warn(name),
+                Stmt::Declaration(Decl::DestructureDecl { assignments, .. }) => {
+                    for (name, _, _) in assignments {
+                        warn(name);
+                    }
+                }
+                Stmt::Declaration(Decl::ObjectDestructureDecl { fields, .. }) => {
+                    for (_, name) in fields {
+                        warn(name);
+                    }
+                }
+                Stmt::Splice(inner) => scan(inner, parameter_names, true, has_hygiene_prefix),
+                Stmt::ReturnStmt(Some(Expr::BlockExpr { statements, .. })) => {
+                    scan(statements, parameter_names, true, has_hygiene_prefix)
+                }
+                Stmt::Block(inner) | Stmt::ThisBlock(inner) => {
+                    scan(inner, parameter_names, in_emitted_scope, has_hygiene_prefix)
+                }
+                Stmt::IfStmt {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    scan(
+                        then_block,
+                        parameter_names,
+                        in_emitted_scope,
+                        has_hygiene_prefix,
+                    );
+                    if let Some(else_block) = else_block {
+                        scan(
+                            else_block,
+                            parameter_names,
+                            in_emitted_scope,
+                            has_hygiene_prefix,
+                        );
+                    }
+                }
+                Stmt::ForIn {
+                    item_decl, body, ..
+                } => {
+                    scan(
+                        std::slice::from_ref(item_decl),
+                        parameter_names,
+                        in_emitted_scope,
+                        has_hygiene_prefix,
+                    );
+                    scan(body, parameter_names, in_emitted_scope, has_hygiene_prefix);
+                }
+                Stmt::ForInStmt { item, body, .. } => {
+                    scan(
+                        std::slice::from_ref(item),
+                        parameter_names,
+                        in_emitted_scope,
+                        has_hygiene_prefix,
+                    );
+                    if let EitherBlock::Inline(body) = body {
+                        scan(body, parameter_names, in_emitted_scope, has_hygiene_prefix);
+                    }
+                }
+                Stmt::ForStmt { body, .. }
+                | Stmt::LoopStmt { body, .. }
+                | Stmt::WhileStmt { body, .. }
+                | Stmt::DoWhileStmt { body, .. } => {
+                    if let EitherBlock::Inline(body) = body {
+                        scan(body, parameter_names, in_emitted_scope, has_hygiene_prefix);
+                    }
+                }
+                Stmt::TryCatchStmt { try_block, catches } => {
+                    scan(
+                        try_block,
+                        parameter_names,
+                        in_emitted_scope,
+                        has_hygiene_prefix,
+                    );
+                    for catch in catches {
+                        scan(
+                            &catch.body,
+                            parameter_names,
+                            in_emitted_scope,
+                            has_hygiene_prefix,
+                        );
+                    }
+                }
+                Stmt::SwitchStmt { cases, .. } => {
+                    scan(cases, parameter_names, in_emitted_scope, has_hygiene_prefix)
+                }
+                Stmt::CaseStmt { body, .. } | Stmt::CompileValidation { body, .. } => {
+                    scan(body, parameter_names, in_emitted_scope, has_hygiene_prefix)
+                }
+                Stmt::ExpressionStmt(Expr::InPlaceBlock { body })
+                | Stmt::CallStmt(Expr::InPlaceBlock { body }) => {
+                    scan(body, parameter_names, in_emitted_scope, has_hygiene_prefix)
+                }
+                _ => {}
+            }
+        }
+    }
+    scan(stmts, &parameter_names, false, &has_hygiene_prefix);
+}
+
 impl Interpreter {
     /// Execute a substituted macro body at compile time and return the
     /// statements that were explicitly injected via `in { ... }` /
@@ -40,7 +165,11 @@ impl Interpreter {
     }
 
     fn macro_define(&mut self, name: &str, value: Expr, locals: &mut [HashMap<String, Expr>]) {
+        let ty = self.get_expr_type(&value);
         self.env.define(name.to_string(), value.clone());
+        if ty != "unknown" {
+            self.env.define_type(name, ty);
+        }
         if let Some(frame) = locals.last_mut() {
             frame.insert(name.to_string(), value);
         }
@@ -72,6 +201,90 @@ impl Interpreter {
         map
     }
 
+    fn expand_nested_inplace_stmts(
+        &mut self,
+        stmts: Vec<Stmt>,
+        locals: &mut Vec<HashMap<String, Expr>>,
+        depth: usize,
+    ) -> Result<Vec<Stmt>, String> {
+        let mut expanded = Vec::new();
+        for mut stmt in stmts {
+            match &mut stmt {
+                Stmt::ExpressionStmt(Expr::InPlaceBlock { body })
+                | Stmt::CallStmt(Expr::InPlaceBlock { body }) => {
+                    let mut emitted = Vec::new();
+                    match self.exec_macro_stmts(body, &mut emitted, locals, depth)? {
+                        MacroFlow::Normal | MacroFlow::ReturnIn => {}
+                        MacroFlow::ReturnValue => {
+                            return Err(
+                                "return is not valid inside an in-place macro block".to_string()
+                            );
+                        }
+                        MacroFlow::Break | MacroFlow::Continue => {
+                            return Err(
+                                "loop control is not valid outside a macro loop".to_string()
+                            );
+                        }
+                    }
+                    expanded.extend(self.expand_nested_inplace_stmts(emitted, locals, depth)?);
+                }
+                Stmt::Splice(inner) => {
+                    expanded.extend(self.expand_nested_inplace_stmts(
+                        std::mem::take(inner),
+                        locals,
+                        depth,
+                    )?);
+                }
+                Stmt::Block(inner) | Stmt::ThisBlock(inner) => {
+                    *inner =
+                        self.expand_nested_inplace_stmts(std::mem::take(inner), locals, depth)?;
+                    expanded.push(stmt);
+                }
+                Stmt::IfStmt {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    *then_block = self.expand_nested_inplace_stmts(
+                        std::mem::take(then_block),
+                        locals,
+                        depth,
+                    )?;
+                    if let Some(else_block) = else_block {
+                        *else_block = self.expand_nested_inplace_stmts(
+                            std::mem::take(else_block),
+                            locals,
+                            depth,
+                        )?;
+                    }
+                    expanded.push(stmt);
+                }
+                Stmt::ForIn { body, .. } => {
+                    *body =
+                        self.expand_nested_inplace_stmts(std::mem::take(body), locals, depth)?;
+                    expanded.push(stmt);
+                }
+                Stmt::ForInStmt { body, .. }
+                | Stmt::ForStmt { body, .. }
+                | Stmt::LoopStmt { body, .. }
+                | Stmt::WhileStmt { body, .. }
+                | Stmt::DoWhileStmt { body, .. } => {
+                    if let EitherBlock::Inline(body) = body {
+                        *body =
+                            self.expand_nested_inplace_stmts(std::mem::take(body), locals, depth)?;
+                    }
+                    expanded.push(stmt);
+                }
+                Stmt::ReturnStmt(Some(Expr::BlockExpr { statements, .. })) => {
+                    let statements = std::mem::take(statements);
+                    expanded.extend(self.expand_nested_inplace_stmts(statements, locals, depth)?);
+                }
+                _ => expanded.push(stmt),
+            }
+        }
+        Ok(expanded)
+    }
+
     /// Append statements to the emit buffer, substituting current compile-time
     /// local values and constant-folding what can be folded. Block-typed
     /// parameters that were substituted to `Expr::BlockExpr` are spliced
@@ -81,15 +294,19 @@ impl Interpreter {
         stmts: &[Stmt],
         emit: &mut Vec<Stmt>,
         locals: &mut Vec<HashMap<String, Expr>>,
+        depth: usize,
     ) -> Result<(), String> {
         let subst = Self::current_locals_map(locals);
         for s in stmts {
             let mut sub = substitute_stmt(s, &subst);
             self.flatten_emitted_block_exprs(&mut sub);
-            self.fold_emitted_stmt(&mut sub)?;
-            match sub {
-                Stmt::Splice(inner) => emit.extend(inner),
-                _ => emit.push(sub),
+            let expanded = self.expand_nested_inplace_stmts(vec![sub], locals, depth)?;
+            for mut sub in expanded {
+                self.fold_emitted_stmt(&mut sub)?;
+                match sub {
+                    Stmt::Splice(inner) => self.emit_macro_stmts(&inner, emit, locals, depth)?,
+                    _ => emit.push(sub),
+                }
             }
         }
         Ok(())
@@ -112,6 +329,52 @@ impl Interpreter {
             }
             Stmt::Block(inner) | Stmt::ThisBlock(inner) => {
                 for s in inner.iter_mut() {
+                    self.flatten_emitted_block_exprs(s);
+                }
+            }
+            Stmt::IfStmt {
+                then_block,
+                else_block,
+                ..
+            } => {
+                for s in then_block.iter_mut() {
+                    self.flatten_emitted_block_exprs(s);
+                }
+                if let Some(else_block) = else_block {
+                    for s in else_block.iter_mut() {
+                        self.flatten_emitted_block_exprs(s);
+                    }
+                }
+            }
+            Stmt::ForIn { body, .. } => {
+                for s in body.iter_mut() {
+                    self.flatten_emitted_block_exprs(s);
+                }
+            }
+            Stmt::ForInStmt { body, .. }
+            | Stmt::ForStmt { body, .. }
+            | Stmt::LoopStmt { body, .. }
+            | Stmt::WhileStmt { body, .. }
+            | Stmt::DoWhileStmt { body, .. } => {
+                if let EitherBlock::Inline(body) = body {
+                    for s in body.iter_mut() {
+                        self.flatten_emitted_block_exprs(s);
+                    }
+                }
+            }
+            Stmt::ExpressionStmt(Expr::InPlaceBlock { body })
+            | Stmt::CallStmt(Expr::InPlaceBlock { body }) => {
+                for s in body.iter_mut() {
+                    self.flatten_emitted_block_exprs(s);
+                }
+            }
+            Stmt::SwitchStmt { cases, .. } => {
+                for s in cases.iter_mut() {
+                    self.flatten_emitted_block_exprs(s);
+                }
+            }
+            Stmt::CaseStmt { body, .. } | Stmt::CompileValidation { body, .. } => {
+                for s in body.iter_mut() {
                     self.flatten_emitted_block_exprs(s);
                 }
             }
@@ -163,6 +426,47 @@ impl Interpreter {
     }
 
     fn fold_emitted_expr(&mut self, expr: &mut Expr) -> Result<(), String> {
+        // A statement-position call to a known macro must remain intact so
+        // `evaluate_ast` can expand it (including recursive self-calls).
+        if let Expr::Call { callee, .. } = expr {
+            let macro_name = match &**callee {
+                Expr::Identifier(id) => Some(id.clone()),
+                Expr::NamespaceAccess {
+                    namespace,
+                    property,
+                } => match &**property {
+                    Expr::Identifier(p) => Some(format!("{}::{}", namespace, p)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(name) = &macro_name {
+                let clean = name.trim_start_matches('$').to_string();
+                let short = name.split("::").last().unwrap_or(&name).to_string();
+                let resolved = self
+                    .macro_aliases
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| name.clone());
+                if self.macros.contains_key(&resolved)
+                    || self.macros.contains_key(&clean)
+                    || self.macros.contains_key(&short)
+                {
+                    return Ok(());
+                }
+            }
+            if matches!(
+                macro_name.as_deref(),
+                Some("print") | Some("println") | Some("@c::fast_print") | Some("@c::fast_println")
+            ) {
+                if let Expr::Call { args, .. } = expr {
+                    for arg in args {
+                        self.fold_emitted_expr(arg)?;
+                    }
+                }
+                return Ok(());
+            }
+        }
         // Try to evaluate the whole expression at compile time. If it folds to
         // something different (a literal/array), use the folded value.
         if let Ok(val) = self.eval_expr(&expr.clone()) {
@@ -192,9 +496,20 @@ impl Interpreter {
                     self.fold_emitted_expr(a)?;
                 }
             }
+            Expr::Instantiate { target, args } => {
+                self.fold_emitted_expr(target)?;
+                for a in args.iter_mut() {
+                    self.fold_emitted_expr(a)?;
+                }
+            }
             Expr::ArrayLiteral(elems) => {
                 for e in elems.iter_mut() {
                     self.fold_emitted_expr(e)?;
+                }
+            }
+            Expr::ObjectLiteral(stmts) => {
+                for s in stmts.iter_mut() {
+                    self.fold_emitted_stmt(s)?;
                 }
             }
             Expr::PropertyAccess { object, .. } => self.fold_emitted_expr(object)?,
@@ -230,14 +545,14 @@ impl Interpreter {
         match stmt {
             // `in { ... }` — inject statements, continue execution.
             Stmt::Splice(inner) => {
-                self.emit_macro_stmts(inner, emit, locals)?;
+                self.emit_macro_stmts(inner, emit, locals, depth)?;
                 Ok(MacroFlow::Normal)
             }
             // `return in { ... }` — inject statements. Inside a compile-time
             // loop this accumulates across iterations and execution of the
             // loop body continues; outside a loop it returns from the macro.
             Stmt::ReturnStmt(Some(Expr::BlockExpr { statements, .. })) => {
-                self.emit_macro_stmts(statements, emit, locals)?;
+                self.emit_macro_stmts(statements, emit, locals, depth)?;
                 if depth > 0 {
                     Ok(MacroFlow::Normal)
                 } else {
@@ -407,6 +722,9 @@ impl Interpreter {
                 Ok(MacroFlow::Normal)
             }
             Stmt::ExpressionStmt(e) | Stmt::CallStmt(e) => {
+                if let Expr::InPlaceBlock { body } = e {
+                    return self.exec_macro_stmts(body, emit, locals, depth);
+                }
                 if let Expr::PostfixUpdate { left, operator } = e {
                     if let Expr::Identifier(name) = &**left {
                         if let Ok(cur) = self.env.get(name) {
@@ -424,6 +742,26 @@ impl Interpreter {
                 }
                 // Compile-time side effects only; never emitted.
                 let _ = self.eval_expr(e)?;
+                Ok(MacroFlow::Normal)
+            }
+            Stmt::SwitchStmt {
+                condition, cases, ..
+            } => {
+                let cond_val = self.eval_expr(condition)?;
+                for case in cases {
+                    if let Stmt::CaseStmt { option, body, .. } = case {
+                        let is_default = matches!(option, Expr::Identifier(id) if id == "void");
+                        let arm_matches = if is_default {
+                            true
+                        } else {
+                            let option_val = self.eval_expr(option)?;
+                            option_val == cond_val
+                        };
+                        if arm_matches {
+                            return self.exec_macro_stmts(body, emit, locals, depth);
+                        }
+                    }
+                }
                 Ok(MacroFlow::Normal)
             }
             Stmt::BreakStmt => Ok(MacroFlow::Break),

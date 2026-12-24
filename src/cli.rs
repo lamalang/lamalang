@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
 
 use crate::project::{
-    DependencyRegistry, FastManifest, GlobalConfig, KnownDependency, ProjectType,
+    DependencyRegistry, GlobalConfig, KnownDependency, LamaManifest, ProjectType,
     resolve_and_fetch_dependency, scaffold,
 };
 
@@ -14,7 +14,7 @@ pub fn print_help() {
         r#"
                 []_[]
                 | ^^|__
-                (    __)     FastLang Compiler (fast / fast_lang) v{}
+                (    __)     Lama Compiler v{}
                 /   /
     ___________/   /
   ~(              /
@@ -23,12 +23,12 @@ pub fn print_help() {
     \ / /    \ / /
      " "      " "
 USAGE:
-    fast [SUBCOMMAND] [OPTIONS]
-    fast [OPTIONS] <SOURCE_FILE> [-- <ARGS>...]
+    lama [SUBCOMMAND] [OPTIONS]
+    lama [OPTIONS] <SOURCE_FILE> [-- <ARGS>...]
 
 SUBCOMMANDS:
-    new <NAME> [--type bin|lib] [-y]   Create a new FastLang project package
-    init [--type bin|lib] [-y]         Initialize a FastLang package in current directory
+    new <NAME> [--type bin|lib] [-y]   Create a new Lama project package
+    init [--type bin|lib] [-y]         Initialize a Lama package in current directory
     run [SCRIPT|FILE] [ARGS...]        Run project entry point, named script, or specific source file
     build [FILE] [OPTIONS]             Compile project or source file without executing
     test                               Discover and run all project tests in tests/
@@ -38,7 +38,7 @@ SUBCOMMANDS:
     pkg <add|install> [NAME]           Install or add dependencies to current project
 
 ARGUMENTS:
-    <SOURCE_FILE>                  Path to the main entry source file (.fast or .fs)
+    <SOURCE_FILE>                  Path to the main entry source file (.lc; legacy .fast/.fs accepted)
     -- <ARGS>...                   Pass arguments directly to the executed program
 
 OPTIONS:
@@ -61,33 +61,33 @@ OPTIONS:
     --target <TARGET>              Specify target architecture/platform
     --clean                        Remove temporary C++ and library files after successful build
 
-PROJECT MANIFEST (Fast.toml):
+PROJECT MANIFEST (Lama.toml):
     [package]
     name = "my_app"
     version = "0.1.0"
     type = "bin"                   # "bin" (executable) or "module" / "lib" (library)
-    main = "src/main.fast"         # Entry source file
+    main = "src/main.lc"           # Entry source file
     backend = "cpp"                # Preferred compiler backend ("cpp", "c99", or "cranelift")
 
     [scripts]
-    dev = "fast run"               # Custom task runner scripts
+    dev = "lama run"               # Custom task runner scripts
 
     [paths]
     packages = "packages"          # Local package dependencies folder
     libraries = []                 # Additional library search paths
 
 EXAMPLES:
-    fast new my_app
-    fast new my_lib --type lib -y
-    fast run
-    fast run my_script
-    fast run -- arg1 arg2
-    fast build
-    fast test
-    fast lib add C:/libs/my_shared_lib
-    fast lib list
-    fast main.fast -o build/main.exe
-    fast clean
+    lama new my_app
+    lama new my_lib --type lib -y
+    lama run
+    lama run my_script
+    lama run -- arg1 arg2
+    lama build
+    lama test
+    lama lib add C:/libs/my_shared_lib
+    lama lib list
+    lama main.lc -o build/main.exe
+    lama clean
 "#,
         env!("CARGO_PKG_VERSION")
     );
@@ -106,7 +106,7 @@ pub fn run_project_tests(project_root: &Path) -> Result<(), ()> {
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| {
                 if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
-                    (ext == "fast" || ext == "fs") && p.is_file()
+                    (ext == "lc" || ext == "fast" || ext == "fs") && p.is_file()
                 } else {
                     false
                 }
@@ -125,14 +125,14 @@ pub fn run_project_tests(project_root: &Path) -> Result<(), ()> {
 
     entries.sort();
 
-    println!("\n=== Running FastLang Project Tests ===");
+    println!("\n=== Running Lama Project Tests ===");
     println!(
         "Found {} test(s) in {}\n",
         entries.len(),
         tests_dir.display()
     );
 
-    let self_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fast_lang"));
+    let self_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lama"));
     let mut passed = 0;
     let mut failed = 0;
 
@@ -259,7 +259,7 @@ pub fn handle_subcommands(args: &[String]) -> bool {
             None => {
                 if non_interactive {
                     eprintln!(
-                        "Error: Project name is required. Usage: fast new <name> [--type bin|lib] [-y]"
+                        "Error: Project name is required. Usage: lama new <name> [--type bin|lib] [-y]"
                     );
                     exit(1);
                 }
@@ -279,16 +279,12 @@ pub fn handle_subcommands(args: &[String]) -> bool {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         match scaffold::create_new_project(&name, &cwd, p_type, non_interactive) {
             Ok(dir) => {
-                println!(
-                    "Created new FastLang project '{}' at {}",
-                    name,
-                    dir.display()
-                );
+                println!("Created new Lama project '{}' at {}", name, dir.display());
                 println!("Get started with:");
                 if name != "." {
                     println!("  cd {}", name);
                 }
-                println!("  fast run");
+                println!("  lama run");
             }
             Err(e) => {
                 eprintln!("Error creating project: {}", e);
@@ -326,8 +322,8 @@ pub fn handle_subcommands(args: &[String]) -> bool {
 
         match scaffold::init_project_in_dir(&cwd, proj_name, target_type) {
             Ok(_) => {
-                println!("Initialized FastLang project in '{}'", cwd.display());
-                println!("Run project with: fast run");
+                println!("Initialized Lama project in '{}'", cwd.display());
+                println!("Run project with: lama run");
             }
             Err(e) => {
                 eprintln!("Error initializing project: {}", e);
@@ -345,7 +341,7 @@ pub fn handle_subcommands(args: &[String]) -> bool {
                 let config = GlobalConfig::load();
                 if config.library_paths.is_empty() {
                     println!(
-                        "No global library paths registered. Add one using 'fast lib add <path>'."
+                        "No global library paths registered. Add one using 'lama lib add <path>'."
                     );
                 } else {
                     println!("Registered Global Library Paths:");
@@ -358,7 +354,7 @@ pub fn handle_subcommands(args: &[String]) -> bool {
                 let lib_path_arg = match args.get(3) {
                     Some(p) => p,
                     None => {
-                        eprintln!("Usage: fast lib add <path>");
+                        eprintln!("Usage: lama lib add <path>");
                         exit(1);
                     }
                 };
@@ -384,7 +380,7 @@ pub fn handle_subcommands(args: &[String]) -> bool {
                 let lib_path_arg = match args.get(3) {
                     Some(p) => p,
                     None => {
-                        eprintln!("Usage: fast lib remove <path>");
+                        eprintln!("Usage: lama lib remove <path>");
                         exit(1);
                     }
                 };
@@ -440,14 +436,14 @@ pub fn handle_subcommands(args: &[String]) -> bool {
                 let name = match args.get(3) {
                     Some(n) => n.clone(),
                     None => {
-                        eprintln!("Usage: fast registry add <name> <url> [version] [description]");
+                        eprintln!("Usage: lama registry add <name> <url> [version] [description]");
                         exit(1);
                     }
                 };
                 let url = match args.get(4) {
                     Some(u) => u.clone(),
                     None => {
-                        eprintln!("Usage: fast registry add <name> <url> [version] [description]");
+                        eprintln!("Usage: lama registry add <name> <url> [version] [description]");
                         exit(1);
                     }
                 };
@@ -476,7 +472,7 @@ pub fn handle_subcommands(args: &[String]) -> bool {
                 let file_path = match args.get(3) {
                     Some(f) => Path::new(f),
                     None => {
-                        eprintln!("Usage: fast registry import <path-to-dependencies.toml>");
+                        eprintln!("Usage: lama registry import <path-to-dependencies.toml>");
                         exit(1);
                     }
                 };
@@ -505,7 +501,7 @@ pub fn handle_subcommands(args: &[String]) -> bool {
         return true;
     }
 
-    // 4c. Subcommand: pkg <add <name> | install> (or fast add <name>)
+    // 4c. Subcommand: pkg <add <name> | install> (or lama add <name>)
     if (args.len() > 1 && args[1] == "pkg") || (args.len() > 1 && args[1] == "add") {
         let is_direct_add = args[1] == "add";
         let sub = if is_direct_add {
@@ -514,10 +510,10 @@ pub fn handle_subcommands(args: &[String]) -> bool {
             args.get(2).map(|s| s.as_str()).unwrap_or("install")
         };
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let (manifest_opt, project_root) = match FastManifest::find_in_dir_or_parents(&cwd) {
+        let (manifest_opt, project_root) = match LamaManifest::find_in_dir_or_parents(&cwd) {
             Some((m, root)) => (Some(m), root),
             None => {
-                eprintln!("Error: No Fast.toml manifest found in current directory or parents.");
+                eprintln!("Error: No Lama.toml manifest found in current directory or parents.");
                 exit(1);
             }
         };
@@ -530,7 +526,7 @@ pub fn handle_subcommands(args: &[String]) -> bool {
                 let pkg_name = match args.get(pkg_name_idx) {
                     Some(n) => n.clone(),
                     None => {
-                        eprintln!("Usage: fast pkg add <name> (or fast add <name>)");
+                        eprintln!("Usage: lama pkg add <name> (or lama add <name>)");
                         exit(1);
                     }
                 };
@@ -544,9 +540,10 @@ pub fn handle_subcommands(args: &[String]) -> bool {
                             pkg_name.clone(),
                             req_version.unwrap_or_else(|| "latest".to_string()),
                         );
-                        let _ = manifest.save_to_file(&project_root.join("Fast.toml"));
+                        let _ = manifest
+                            .save_to_file(&project_root.join(LamaManifest::MANIFEST_FILENAME));
                         println!(
-                            "Package '{}' added to Fast.toml and installed in packages/.",
+                            "Package '{}' added to Lama.toml and installed in packages/.",
                             pkg_name
                         );
                     }
@@ -559,7 +556,7 @@ pub fn handle_subcommands(args: &[String]) -> bool {
             "install" => {
                 if let Some(ref deps) = manifest.dependencies {
                     println!(
-                        "Installing dependencies from Fast.toml ({} packages)...",
+                        "Installing dependencies from Lama.toml ({} packages)...",
                         deps.len()
                     );
                     for (name, ver) in deps {
@@ -571,7 +568,7 @@ pub fn handle_subcommands(args: &[String]) -> bool {
                     }
                     println!("Dependencies installation complete.");
                 } else {
-                    println!("No dependencies found in Fast.toml.");
+                    println!("No dependencies found in Lama.toml.");
                 }
             }
             other => {
@@ -588,7 +585,7 @@ pub fn handle_subcommands(args: &[String]) -> bool {
     // 5. Subcommand: test
     if args.len() > 1 && args[1] == "test" {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let project_root = FastManifest::find_in_dir_or_parents(&cwd)
+        let project_root = LamaManifest::find_in_dir_or_parents(&cwd)
             .map(|(_, root)| root)
             .unwrap_or(cwd);
         if run_project_tests(&project_root).is_err() {
@@ -597,10 +594,10 @@ pub fn handle_subcommands(args: &[String]) -> bool {
         return true;
     }
 
-    // 6. Subcommand: run <script_name> (if defined in Fast.toml scripts)
+    // 6. Subcommand: run <script_name> (if defined in Lama.toml scripts)
     if args.len() > 1 && args[1] == "run" {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let manifest_info = FastManifest::find_in_dir_or_parents(&cwd);
+        let manifest_info = LamaManifest::find_in_dir_or_parents(&cwd);
         if let Some((ref manifest, ref project_root)) = manifest_info {
             if args.len() > 2 && !args[2].starts_with('-') && args[2] != "--" {
                 if let Some(ref scripts) = manifest.scripts {
@@ -649,8 +646,8 @@ pub fn handle_subcommands(args: &[String]) -> bool {
 #[derive(Debug, Clone)]
 pub struct CliOptions {
     pub path: String,
-    pub manifest_info: Option<(FastManifest, PathBuf)>,
-    pub manifest: Option<FastManifest>,
+    pub manifest_info: Option<(LamaManifest, PathBuf)>,
+    pub manifest: Option<LamaManifest>,
     pub project_root: Option<PathBuf>,
     pub target: Option<String>,
     pub custom_includes: Vec<String>,
@@ -660,6 +657,7 @@ pub struct CliOptions {
     pub ir_output_file: Option<String>,
     pub emit_cpp: bool,
     pub debug: bool,
+    pub verbose: bool,
     pub use_aot: bool,
     pub custom_output: Option<String>,
     pub ast_output_file: Option<String>,
@@ -698,6 +696,7 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
     let mut ir_output_file: Option<String> = None;
     let mut emit_cpp = false;
     let mut debug = false;
+    let mut verbose = false;
     let mut use_aot = false;
     let mut custom_output: Option<String> = None;
     let mut ast_output_file: Option<String> = None;
@@ -782,8 +781,12 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
             } else {
                 i += 1;
             }
-        } else if args[i] == "--debug" || args[i] == "-d" || args[i] == "--verbose" {
+        } else if args[i] == "--debug" || args[i] == "-d" {
             debug = true;
+            i += 1;
+        } else if args[i] == "--verbose" {
+            debug = true;
+            verbose = true;
             i += 1;
         } else if args[i] == "--debug-error" || args[i] == "--debug-errors" {
             debug_errors = true;
@@ -801,7 +804,8 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
             use_aot = true;
             i += 1;
         } else if !args[i].starts_with('-') && user_target_file.is_none() {
-            let is_file = args[i].ends_with(".fast")
+            let is_file = args[i].ends_with(".lc")
+                || args[i].ends_with(".fast")
                 || args[i].ends_with(".fs")
                 || Path::new(&args[i]).is_file();
             if is_file || !run_after_compile {
@@ -826,23 +830,35 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let (path, manifest_info) = if let Some(ref target_f) = user_target_file {
         let pb = PathBuf::from(target_f);
-        let m = FastManifest::find_in_dir_or_parents(&pb)
-            .or_else(|| FastManifest::find_in_dir_or_parents(&cwd));
+        let m = LamaManifest::find_in_dir_or_parents(&pb)
+            .or_else(|| LamaManifest::find_in_dir_or_parents(&cwd));
         (target_f.clone(), m)
     } else {
-        let m = FastManifest::find_in_dir_or_parents(&cwd);
+        let m = LamaManifest::find_in_dir_or_parents(&cwd);
         if let Some((ref manifest, ref project_root)) = m {
             let entry = manifest.get_entry_point(project_root);
             (entry.to_string_lossy().to_string(), m)
+        } else if Path::new("src/main.lc").exists() {
+            ("src/main.lc".to_string(), None)
+        } else if Path::new("main.lc").exists() {
+            ("main.lc".to_string(), None)
         } else if Path::new("src/main.fast").exists() {
+            eprintln!("Warning: legacy source extension '.fast' is deprecated; use '.lc'");
             ("src/main.fast".to_string(), None)
         } else if Path::new("main.fast").exists() {
+            eprintln!("Warning: legacy source extension '.fast' is deprecated; use '.lc'");
             ("main.fast".to_string(), None)
+        } else if Path::new("src/main.fs").exists() {
+            eprintln!("Warning: legacy source extension '.fs' is deprecated; use '.lc'");
+            ("src/main.fs".to_string(), None)
+        } else if Path::new("main.fs").exists() {
+            eprintln!("Warning: legacy source extension '.fs' is deprecated; use '.lc'");
+            ("main.fs".to_string(), None)
         } else if run_after_compile || is_build_cmd {
-            eprintln!("Error: No Fast.toml project manifest found and no source file specified.");
+            eprintln!("Error: No Lama.toml project manifest found and no source file specified.");
             exit(1);
         } else {
-            ("fast.fs".to_string(), None)
+            ("lama.lc".to_string(), None)
         }
     };
 
@@ -910,8 +926,8 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
             .unwrap_or(false);
 
     if is_module_project && run_after_compile {
-        eprintln!("Error: Cannot execute a module/library project with 'fast run'.");
-        eprintln!("Use 'fast build' to compile the library, or 'fast test' to run tests.");
+        eprintln!("Error: Cannot execute a module/library project with 'lama run'.");
+        eprintln!("Use 'lama build' to compile the library, or 'lama test' to run tests.");
         exit(1);
     }
 
@@ -928,6 +944,7 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
         ir_output_file,
         emit_cpp,
         debug,
+        verbose,
         use_aot,
         custom_output,
         ast_output_file,

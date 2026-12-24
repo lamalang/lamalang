@@ -1,0 +1,6 @@
+fn main() -> int32 {
+    int32 value = 1;
+    int32& reference = &value;
+    del reference;
+    return 0;
+}

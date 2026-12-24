@@ -1,10 +1,10 @@
 # Operators and handles
 
-FastLang has built-in arithmetic, comparison, boolean, indexing, member, address, and assignment operators. Types can customize supported behavior through handles.
+Lama has built-in arithmetic, comparison, boolean, indexing, member, address, and assignment operators. Types can customize supported behavior through handles.
 
 ## Handle access
 
-The handle-access operator is written with -.: 
+The handle-access operator is written with `-.`:
 
     value-.display();
     object-.drop();

@@ -1,4 +1,4 @@
-name: Release FastLang installers
+name: Release Lama installers
 
 on:
   push:
@@ -27,7 +27,7 @@ jobs:
         run: |
           $version = $env:GITHUB_REF_NAME -replace '^v', ''
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          & $iscc "/DAppVersion=$version" 'installer\windows\fastlang.iss'
+          & $iscc "/DAppVersion=$version" 'installer\windows\lama.iss'
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
       - name: Sign Windows setup when signing secrets are configured
         shell: pwsh
@@ -41,11 +41,11 @@ jobs:
             exit 0
           }
 
-          $setup = Get-ChildItem 'installer\dist\FastLang-Setup-*-win64.exe' |
+          $setup = Get-ChildItem 'installer\dist\Lama-Setup-*-win64.exe' |
             Select-Object -First 1
           if (-not $setup) { throw "Windows setup executable was not produced." }
 
-          $certificate = Join-Path $env:RUNNER_TEMP 'fastlang-signing.pfx'
+          $certificate = Join-Path $env:RUNNER_TEMP 'lama-signing.pfx'
           [IO.File]::WriteAllBytes($certificate, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
           try {
             $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
@@ -63,7 +63,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: installer/dist/FastLang-Setup-*-win64.exe
+          path: installer/dist/Lama-Setup-*-win64.exe
           if-no-files-found: error
 
   linux-cli-packages:
@@ -83,8 +83,8 @@ jobs:
         run: bash installer/scripts/package_linux.sh "${GITHUB_REF_NAME#v}"
       - name: Verify CLI packages are headless and install the Debian package
         run: |
-          deb="$(find installer/dist -maxdepth 1 -name 'FastLang-Setup-*-linux-x64.deb' -print -quit)"
-          rpm="$(find installer/dist -maxdepth 1 -name 'FastLang-Setup-*-linux-x64.rpm' -print -quit)"
+          deb="$(find installer/dist -maxdepth 1 -name 'Lama-Setup-*-linux-x64.deb' -print -quit)"
+          rpm="$(find installer/dist -maxdepth 1 -name 'Lama-Setup-*-linux-x64.rpm' -print -quit)"
           deb_dependencies="$(dpkg-deb --field "$deb" Depends)"
           rpm_dependencies="$(rpm -qp --requires "$rpm")"
           if grep -Eiq 'libx11|libxkbcommon|libwayland|libxcb|libxcursor|libxi|libxrandr|libxinerama' <<< "$deb_dependencies $rpm_dependencies"; then
@@ -92,13 +92,13 @@ jobs:
             exit 1
           fi
           sudo apt-get install --yes "./$deb"
-          fast --help
+          lama --help
       - uses: actions/upload-artifact@v4
         with:
           name: linux-cli-packages
           path: |
-            installer/dist/FastLang-Setup-*-linux-x64.deb
-            installer/dist/FastLang-Setup-*-linux-x64.rpm
+            installer/dist/Lama-Setup-*-linux-x64.deb
+            installer/dist/Lama-Setup-*-linux-x64.rpm
           if-no-files-found: error
 
   linux-portable:
@@ -117,16 +117,16 @@ jobs:
         run: cargo build --release
       - name: Check and test Linux GUI installer
         run: |
-          cargo check --manifest-path installer/gui/Cargo.toml --bin fastlang-setup-linux-x64
+          cargo check --manifest-path installer/gui/Cargo.toml --bin lama-setup-linux-x64
           cargo test --manifest-path installer/gui/Cargo.toml
       - name: Build Linux GUI installer
-        run: cargo build --release --manifest-path installer/gui/Cargo.toml --bin fastlang-setup-linux-x64
+        run: cargo build --release --manifest-path installer/gui/Cargo.toml --bin lama-setup-linux-x64
       - name: Package portable Linux bundle
         run: bash installer/scripts/package_portable_linux.sh "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-portable
-          path: installer/dist/FastLang-Setup-*-portable-linux-x64.tar.gz
+          path: installer/dist/Lama-Setup-*-portable-linux-x64.tar.gz
           if-no-files-found: error
 
   publish:
@@ -146,7 +146,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            installer/dist/FastLang-Setup-*
+            installer/dist/Lama-Setup-*
             installer/dist/SHA256SUMS.txt
           body_path: .github/release-notes.md
           append_body: true

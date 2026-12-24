@@ -3,7 +3,7 @@
 ## Quality Bar
 
 Production-quality code, not hacks to make tests pass. Where C99 cannot express
-a FastLang construct directly, we either (a) implement a faithful lowering with
+a Lama construct directly, we either (a) implement a faithful lowering with
 explicit runtime support, or (b) emit a clean diagnostic:
 `not supported by the C99 backend yet: <feature>`.
 
@@ -99,10 +99,10 @@ definition), the C compiler will error — which is correct behavior.
 
 **Current:** `BinaryOp` with `+` on string types returns `"0"` for std modules.
 
-**Problem:** String concatenation is a real FastLang feature. C++ lowers it to
+**Problem:** String concatenation is a real Lama feature. C++ lowers it to
 `fastlang_string_concat` or `operator+` on `fastlang_string`.
 
-**C99 feasibility:** C99 has no string type. FastLang `str` is `const char*`.
+**C99 feasibility:** C99 has no string type. Lama `str` is `const char*`.
 Concatenation requires allocation (`malloc`/`strcpy`/`strcat`) or a runtime
 helper.
 
@@ -142,7 +142,7 @@ runtime work. C99 has no generics.
 
 **Current:** `for x in iterable { ... }` is silently skipped for std modules.
 
-**Problem:** For-in loops are real FastLang syntax. C++ lowers them to
+**Problem:** For-in loops are real Lama syntax. C++ lowers them to
 iterator-based loops (`fastlang_get_iter`, `is_done_iter`, etc.).
 
 **C99 feasibility:** C99 can express for-in loops if the iterable type has a
@@ -187,11 +187,11 @@ use `share` and `type` fields which C99 cannot express.
 
 **Current:** `BaseType::Enum` maps to `void*`.
 
-**Problem:** Enums are real FastLang types with variants, payloads, and
+**Problem:** Enums are real Lama types with variants, payloads, and
 discriminants. C++ lowers them to `enum class` or struct-based enums.
 
 **C99 feasibility:** C99 has `enum` but it only supports integer constants, not
-payloads or methods. FastLang enums with payloads need struct-based lowering.
+payloads or methods. Lama enums with payloads need struct-based lowering.
 
 **Proposal:**
 - **Simple enums (no payload):** Lower to C `enum` or `int` constants.
@@ -329,7 +329,7 @@ control (public/private/protected), constructors, destructors.
 **Current:** Implemented. `handle` methods are lowered to `Type__method`
 functions. Binary operators are lowered to function calls.
 
-**C++ semantics:** C++ uses `operator+`, `operator==`, etc. FastLang uses
+**C++ semantics:** C++ uses `operator+`, `operator==`, etc. Lama uses
 `handle` blocks with named methods (`add`, `partial_equal`, etc.).
 
 **C99 feasibility:** **Feasible.** The current implementation is correct.
@@ -418,7 +418,7 @@ handles strings, integers, floats, bools.
 
 ## Phase 0 Conclusion
 
-The C99 backend can support a **subset** of FastLang:
+The C99 backend can support a **subset** of Lama:
 - Primitives, pointers, arrays
 - Structs and simple classes (no inheritance/virtual)
 - Functions and namespaces

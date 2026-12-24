@@ -1,0 +1,10 @@
+struct Point -> {
+    int32 x;
+}
+
+fn main() -> int32 {
+    Point point = Point { x = 1 };
+    Point& reference = &point;
+    reference.x = 2;
+    return 0;
+}

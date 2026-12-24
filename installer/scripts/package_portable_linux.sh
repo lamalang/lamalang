@@ -9,8 +9,8 @@ fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 dist="$repo_root/installer/dist"
-compiler="$repo_root/target/release/fast_lang"
-setup="$repo_root/installer/gui/target/release/fastlang-setup-linux-x64"
+compiler="$repo_root/target/release/lama"
+setup="$repo_root/installer/gui/target/release/lama-setup-linux-x64"
 stdlib="$repo_root/src/std"
 
 for required in "$compiler" "$setup" "$stdlib/clib"; do
@@ -23,11 +23,11 @@ done
 mkdir -p "$dist"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-portable="$work/fastlang"
+portable="$work/lama"
 mkdir -p "$portable/bin" "$portable/lib"
-install -m 0755 "$compiler" "$portable/fast"
-install -m 0755 "$setup" "$portable/bin/fastlang-setup"
+install -m 0755 "$compiler" "$portable/bin/lama"
+install -m 0755 "$setup" "$portable/bin/lama-setup"
 cp -a "$stdlib" "$portable/std"
 cp -a "$stdlib/clib" "$portable/clib"
 tar -C "$portable" -czf \
-  "$dist/FastLang-Setup-${version}-portable-linux-x64.tar.gz" .
+  "$dist/Lama-Setup-${version}-portable-linux-x64.tar.gz" .

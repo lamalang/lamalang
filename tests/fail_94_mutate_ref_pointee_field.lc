@@ -1,0 +1,13 @@
+import std::fmt::*;
+// Expected failure: mutating a field through ref<T> is rejected.
+struct Point -> {
+    public -> {
+        int32 x = 0;
+    }
+}
+fn main() -> int32 {
+    Point pt = Point { x = 1 };
+    ref<Point> r = &pt;
+    (*r).x = 5; // EXPECT_ERROR: immutable reference
+    return 0;
+}

@@ -1,0 +1,13 @@
+import std::document::*;
+
+// A competing @label macro with the same signature cannot hijack @dependency.
+macro @dependency @[scope_kind : str]#{inner : TokenStream} -> {
+    return in {
+        inner;
+    };
+}
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: sealed macro '_ffi_scope_'

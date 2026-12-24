@@ -545,19 +545,14 @@ impl Parser {
     pub(crate) fn parse_exported_stmt(&mut self) -> Result<Decl, String> {
         self.advance(); // consume 'export' or 'public'
 
-        // After export/public, expect an exportable declaration.
-        let sealed_macro = if self.peek().kind == TokenKind::Hash
+        // After export/public, parse any leading attributes and attach them to
+        // the declaration (including macro `#[sealed]` / `#[override]`).
+        let prefix_attributes = if self.peek().kind == TokenKind::Hash
             && self.peek_ahead(1).map(|t| &t.kind) == Some(&TokenKind::LBracket)
-            && self.peek_ahead(2).map(|t| &t.kind)
-                == Some(&TokenKind::Identifier("sealed".to_string()))
         {
-            self.advance();
-            self.advance();
-            self.advance();
-            self.consume(TokenKind::RBracket, "Expected ']' after #[sealed]")?;
-            true
+            self.parse_attributes()?
         } else {
-            false
+            Vec::new()
         };
         let mut stmt = match &self.peek().kind {
             TokenKind::Import => {
@@ -570,7 +565,9 @@ impl Parser {
             TokenKind::Fn => self.parse_fn_decl()?,
             TokenKind::TypeStruct => self.parse_struct_decl()?,
             TokenKind::TypeEnum => self.parse_enum_decl()?,
-            TokenKind::TypeMacro => self.parse_macro_decl_inner(sealed_macro, true)?,
+            TokenKind::TypeMacro => {
+                self.parse_macro_decl_inner(false, true, prefix_attributes.clone())?
+            }
             TokenKind::TypeBluePrint => self.parse_blueprint_decl()?,
             TokenKind::TypeBlock => self.parse_block_scope_decl()?,
             TokenKind::Define => self.parse_define_stmt(true)?,
@@ -594,6 +591,10 @@ impl Parser {
                 ));
             }
         };
+
+        if !prefix_attributes.is_empty() && !matches!(stmt, Decl::MacroDecl { .. }) {
+            stmt = self.attach_attributes(stmt, prefix_attributes)?;
+        }
 
         // Set visibility to Public
         match &mut stmt {

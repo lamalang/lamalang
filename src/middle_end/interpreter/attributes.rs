@@ -78,7 +78,7 @@ const SPECS: &[Spec] = &[
     Spec {
         kind: AttributeKind::Override,
         name: "override",
-        targets: METHOD,
+        targets: &[AttributeTarget::ImplFn, AttributeTarget::Macro],
         min_args: 0,
         max_args: 0,
     },
@@ -1331,7 +1331,7 @@ fn warn_expr_calls(expr: &Expr, deprecated: &std::collections::HashMap<String, O
                 warn_expr_calls(index, deprecated);
             }
         }
-        Expr::MacroCall { callee, args } => {
+        Expr::MacroCall { callee, args, .. } => {
             warn_expr_calls(callee, deprecated);
             for arg in args {
                 warn_expr_calls(arg, deprecated);

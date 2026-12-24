@@ -1,0 +1,105 @@
+// Lama Standard Library: Layered File System I/O
+import std::types::*;
+import std::error::*;
+import std::document::*;
+import @c "clib/io.h";
+
+using document;
+
+public io:: {
+extern @c "clib/io.h" :: {
+    fn fast_open(path: str, flags: int32, mode: int32) -> int32;
+    fn fast_close(fd: int32) -> int32;
+    fn fast_read(fd: int32, buf: auto, count: usize) -> usize;
+    fn fast_write(fd: int32, buf: auto, count: usize) -> usize;
+    fn fast_read_all(path: str) -> str;
+    fn fast_read_all_u(path: str) -> uchar[];
+    fn fast_uchar_to_utf8(u: auto) -> str;
+}
+
+// Layer 1: Low-level syscalls
+public fn sys_open(path: str, flags: int32 := 0, mode: int32 := 0) -> int32 {
+    return @c::fast_open(path, flags, mode);
+}
+
+public fn c_open(path: str, flags: int32 := 0, mode: int32 := 0) -> int32 {
+    return sys_open(path, flags, mode);
+}
+
+public fn sys_close(fd: int32) -> int32 {
+    return @c::fast_close(fd);
+}
+
+public fn close(fd: int32) -> int32 {
+    return sys_close(fd);
+}
+
+public fn sys_read(fd: int32, buf: auto, count: usize) -> usize {
+    return @c::fast_read(fd, buf, count);
+}
+
+public fn read(fd: int32, buf: auto, count: usize) -> usize {
+    return sys_read(fd, buf, count);
+}
+
+public fn sys_write(fd: int32, buf: auto, count: usize) -> usize {
+    return @c::fast_write(fd, buf, count);
+}
+
+public fn write(fd: int32, buf: auto, count: usize) -> usize {
+    return sys_write(fd, buf, count);
+}
+
+public fn sys_read_all(path: str) -> str {
+    return @c::fast_read_all(path);
+}
+
+public fn read_all(path: str) -> str {
+    return sys_read_all(path);
+}
+
+public fn read_all_u(path: str) -> uchar[] {
+    return @c::fast_read_all_u(path);
+}
+
+public fn to_utf8(u: uchar[]) -> str {
+    return @c::fast_uchar_to_utf8(u);
+}
+
+// Layer 2: High-level Document open with extension extraction & timestamps
+public fn open(path: str) -> Document {
+    str content = read_all(path);
+    DocumentPayload payload;
+    payload.name = path;
+    payload.content = content;
+    payload.created = Time::now();
+    payload.updated = Time::now();
+
+    int32 dot_idx = -1;
+    for (int32 i = 0; i < path.len; i = i + 1) {
+        if (path[i] == '.') {
+            dot_idx = i;
+        }
+    }
+
+    if (dot_idx != -1 && dot_idx + 1 < path.len) {
+        int32 ext_len = path.len - (dot_idx + 1);
+        char ext[] = new char[](ext_len);
+        for (int32 k = 0; k < ext_len; k = k + 1) {
+            ext[k] = path[dot_idx + 1 + k];
+        }
+        return Document[ext](payload);
+    }
+
+    return Document::Raw(payload);
+}
+
+public fn open(path: str, flags: int32, mode: int32 := 0) -> int32 {
+    return sys_open(path, flags, mode);
+}
+
+public fn open_document(path: str) -> Document {
+    return open(path);
+}
+}
+

@@ -1,0 +1,4022 @@
+public micro todo = (msg := "unimplemented") ->{ // we will add it as a way to set a default value
+// also we will use it as a easier way to make variables like in line 6
+    throw new Error("todo: "msg"/n"); // like in c for ex will you have a two string connected it will treated as one
+    // we will do that but also i will work with char variables at least for now
+}
+test := 1; // test will have the type int32 (the default type for it and if bigger we will use a bigger type automatically)
+// we can use test as usual like other normal initialized vars
+test = 2; // will update test as planed
+// ( note ) : ':=' is only to assign a new var we will reassign normally
+// also we will use it as a way to set a default value for all calls (call handle , fn , micro , method)
+// also we will have a const version as well
+const best := "best"; // that will create a constant array<char> variable named best
+
+// also we need to separated and gather vars in params
+// also a cool feature we need is to allow the fn to have it own generic it will be calculated in compiler time for each arg if the type is ..
+// also we need to add ..T for all generics
+fn print<..T>(..args:..T){
+    for arg in args {
+    if(typeof(arg).printable){  // that is only to explaining the .. part
+    // we will handle the printable part in the compiler
+    // also actually we will allow the user to code some thing like (typeof(arg).printable)
+    // witch will update in compiler time if the user add the display handle in the code for the arg
+    fast_print(arg);
+    }else{
+     throw new Error("there is non printable type in the args : ("arg")");
+     continue;
+    }
+}
+}
+try{  // also only for print only we will not need try and catch because it will be a compile type error
+// also i think we can to the same with all other ops happen in compiler time
+// so when user have a compile type error will happen when he forget about it
+// but to do it i thick we may add a new flag for all the ops happen in compile type (compilable for ex)
+// we can make a new error inherit from the main one but have the flag compilable enabled
+// we will make the compiler calculate if there is a compilable throwable error will happen
+// add that type of error will not have it own handle
+// because it will be shown as a normal compile time error happen
+// we also plan to inject the line and the column to the Error when being created
+
+print("hallo:",IAmNotPrintable,"."); // hallo:. // as you can see we only  provide the args not the types of generics
+}catch(e)->{
+    print(e.message);
+}
+// to separate an array we will do that
+print(..."hallo") // as you know we treat "" string liter as a array<char>
+print(...[1,2,3,4,5]) // that will work normally
+int arr[3] = [1, 2, 3];
+print(...arr) // that will work normally because the type of arr is array<int32>
+// also we will add a handle for it so for ex: list will have a handle for separating (we will choose the now in future)
+// the compile will check if the type is array or have that handle in it
+list<int32> li -> [1,2,3,4,5,6];
+print(...li) //will work if the type list has the need it handle
+// then what if we have a (separateable type)/list/array of non printable element what we check first
+// so it will be logical of course to check if it separateable first
+// then we will see if the first element is printable or not (if not we will throw a compile type error for sure)
+// we don't need to check for every element because we only for now support one typed array
+// but that only for array
+// so for other it is deferent it depend on if we support ..T or not so if we supported ..T for all data type
+// we may have a situation with a deferent type for every type we call the separation handle
+// that will be very bad then i think it will be better to allow it only with fn and micro and method
+
+
+// also for .. i think anther feature it can do it will be like in rust when we trying to fill an array or a fn call
+int arr8[11] = [0..10];// [0,1,2,3,4,5,6,7,8,9,10]
+int arr9[101] = [0..100] // [0,1,..,99,100]
+int arr10[10] = [10..100] // [10,20,30,40,50,60,70,80,90,100]
+// i think we can do it with chars also
+char arr11[4] = ['a'..'d'] //['a','b','c','d']
+// anther cool idea we can add is
+// to allow to add a () in the end of (block , fn , method , micro) with indeed the needed params for (fn , method , micro)
+// ex:
+method hello = () -> {
+    print("hello from method");
+}(); // that will call the method hello
+// also we will allow to ... the return and the return type
+fn i_used_in_arrays() -> ...int[] {
+    int arr[3] = [1, 2, 3];
+    return ...arr;
+};
+// then we can use it in array
+int arr2[3] = [i_used_in_arrays()]; // we only can call fn with ... return type in a [] we can make a BaseType for it
+// also for any scope that can be called and return an array we can ... it call also we can comma and add other element
+fn i_return_array() -> int[] {
+    int arr[3] = [1, 2, 3];
+    return arr;
+};
+int arr3[7] = [...i_return_array(),...i_return_array(),10];
+// when the last two or three feature combine we can do this or that
+// but also we can add anther cool feature is to be able to create ghost fn that will be deleted if it don't have a ref to it
+// but in this case we call it before we deleted it
+int arr4[3] = [
+    fn() -> ...int[] {
+    int arr[3] = [1, 2, 3];
+    return ...arr;
+    }()
+];
+int arr5[3] = [
+    ...fn() -> int[] {
+    int arr[3] = [1, 2, 3];
+    return arr;
+    }()
+];
+// of course it will support adding anther element after the fn
+// that is why we removed ; in the end because you will use , instead
+int arr6[4] = [
+    ...fn() -> int[] {
+    int arr[3] = [1, 2, 3];
+    return arr;
+    }(),
+    10
+];
+
+// also we need to update the stack initialization way for vars to support ...
+// so what we support for now is all of what in 'tests\25_complex_destructuring.lc'
+// so we need to make sure the stacks when assigned to one vars translated into an array or an array<array>
+// so for the var test2 in line 56 in 'tests\25_complex_destructuring.lc'  when we try to print it elements
+// print(test2[0][0]); //that will give an error
+// we have an compile time error in the analyzer
+// (Semantic Error: Type 'int32' does not support index access (make a index_access handle for it).)
+// that error mean the analyzer think that test2[0] has the type int32 which is not right
+// so we need to solve this bug also there is a bug
+// happen when we try to done this
+int matrix[3][2] = [(1,2),(3,4),(4,6)];
+// error: Syntax Error: Expected ')' to close grouped expression (
+// that point at the first , after 1 that means the compiler think it is a additional () are around 1 the element
+// so we need to make sure the array and the grouped vars work right that mean we need to tight everything up
+// to make sure () and [] are work in a similar way to each other so we also will add some future to the () based initialization
+// so we will can ... an array in a ()
+// also a thing it every frustrating is the nissaty of [] or [][] after the name of an array
+// if we already knew the len way we need that we are not c or cpp
+// but of course when we don't initialized with a value we need [] to set the len
+// the way we set the type in the side that when we see [] we make it an array so
+// i think it will be better if we allow to assign (and only assign) a array<type> val to a type var
+// and update the type of var
+// also i have the deut that  matrix[3][2] have the type of array<int32> not array<array<int32>>
+// and if that true that is a bug need a fix
+// also we need to make sure it will work with other matrix also i mean with more nested arrays
+// matrix[][][] i think we can do like what we did with the () stacks
+// so we will show a warning if the user nested more than 3 arrays
+
+
+// we have default() to assign the default value to var and to use it use must do that
+int x = default(); //that will be the default int val = 0
+// what i think will we good if we not have to right default at all so we will right only ()
+// it similar to {} in c and cpp we can use {} if we with to stick with similarity
+
+// as you can see we trying to simple the stuff out so anther thing we can do is
+// to remove export and use public instead
+// it will work the same
+// also we will remove use we now use import any way
+
+// also we need to make sure we can leave the return type after the ->  empty
+// and we will get it from the return Stmt
+// but when we have  two (and the max is two) routes we will have a Option wrapper
+// or if we have a Some() or None return type
+// and when one of them is Ok and the other is Err is will Result (we still don't implement it but we will)
+// if we have more than two cases return we will throw an error
+// also we need to fix some stuff
+// i tried to remove ErrorData and only depend on Error
+// but it was not able to being generated right so
+// it throw an error
+// tests\build\output.cpp:544:5: error: invalid constructor; you probably meant 'fast_std::Error (const fast_std::Error&)'
+// so we need to fix it
+// also a cool thing we need to allow with other types
+// like we done with blueprint as you see in 'tests\26_blueprint_destructure.lc'
+// in the line 6
+// see we allow to make a new blueprint in that way
+// but also i think it will be cool to make sure it work with all types
+// also in line 26 in the same file we allow to construct a new blueprint with that future
+// so we need to at least to add this to struct
+// i think we can do it also with class but it will need new before it
+// also i think we may allow to leave some field empty
+// but to do that we need add a new type or a value to be clear so what i mean is undefine
+// so we have default but some time the user need to leave some field empty or vars
+// and if he try to print or done and op with an undefine var we will throw an error
+// the error will say : trying to do 'op' with a empty var
+// we will add a flag for that
+// and we will not need a  handle for that because if an empty is the user fault only
+// so now we will be able to done this :
+Point p = Point { x = 50 }; // p.x = 50 , p.y = undefine
+// also a cool thing to add up the default value for type will be void
+type x = default(); // or of course type x = (); or {} not important
+type x = (); // that is way now
+// typeof(x) == type<void>
+// i think we need to add a new base node for type
+// also a cool feature we have is we can initialize a new field in any thing has this in it allowed
+// like 'tests\29_custom_scope_v2.lc' line '27'
+// we create this feature for machine in the first place but it is suppose to work with other also
+// so what i think will be cool also
+// first we add the this {} to add away to create a new field in the state machine but now
+// we will support that also
+// this.field := 10; to create a new field also we will allow that
+// int this.field;
+// we need to set the rules for using this. assigning
+// it will only be allowed in side of the scope and the call handle for now
+// also we will allow to update the field of this through the same way this {}
+// for ex:
+// first to assign a new field we have four ways now or six to be exact
+int this.x = 0;
+this.y := 0;
+this {
+   int z = 0;
+}
+this {
+  v := 0;
+}
+int a = 0; // that will only work in a OOP block (static,private,public) or in a (fn,method,block)
+b :=  0; // like 'a' only will work in a OOP block , fn , method and block
+// to update a field you have only  or done a op (+= , -= , *= , ..) we only have three ways
+this.x = 1;
+this {
+  y += 1;
+}
+z = 1; // we can only done this if there is no param with the same name
+
+// cool changing we will make for block :
+// to assign a new one you had to do this
+block x {};
+// but now we will remove block we will only need to write the name and one a block {} like this
+x {};
+// also we will treat a export (now public) block as a module
+// also as you know all of the block contains are public
+//  but now we will make it private for default
+// and to make it public you will need to add public before it
+// also we will allow the block scope to have a public block in it
+// also we allowed the handle call back then for the block handle now we will remove it
+// so we was planing to add it as a way for blocks to have params
+// but after thinking it is better to leave it as it is
+// also we will also a nameless block and of course you can use it with modify to save it like the ghost fns
+// so the most simple way to write a "hello, world !" block scope will be like that
+{print("hello, world !")}();
+
+// also a cool thing i think we need to have especially for machine scopes
+// is to allow to set how many time a certain label can run
+// ex: that machine will apply some of the need it updates
+machine<int32> counter {
+    @init[1] {
+        set runOnce = true;
+        local := 10;
+        this {
+            count := 0;
+        }
+        goto -> @step;
+    }
+
+    @step[max_limit + 1] {
+        count = count + 1;
+        if (count >= max_limit) {
+            print(@init::local);
+            goto -> @finish;
+        }
+        @init::local += 10;
+        goto -> @step;
+    }
+
+    @finish {
+        leave;
+    }
+
+    handle -> {
+        fn call(max_limit: int32) -> int32 {
+            this.max_limit := max_limit;
+            goto -> @init;
+        }
+        fn leave() -> int32 {
+            return this.count;
+        }
+    }
+}
+// so as you see by adding the usage in the []
+// so for init if we try to run it again that will give an error also we can set a default value
+// for ex any label with the name init or finish will have a one usage only
+// for the step it will decrease the value of the usage i put [max_limit + 1]
+// but i think there is a better way to done it
+// i think it will help some  but after thinking
+// i think we can leave it as it is and leave it for the dev but for init or finish
+// we will apply the usage rule
+
+// we need to improve the handles but first we need to categorize them
+// the best way to do so first we need to categorize the scopes (types) also
+// we will categorize them as blocks and blueprints (objects def)
+// block is the most basic excitable block but it have some unique treats
+// block it one of the ter 1 scope
+// so block can define other ter 1 scopes (class , struct , blueprint , block) in it but other blocks cannot
+// so (fn , method , micro  , machine) are ter 2 ; it cannot have ter one define it only block but they well consider a ter 2
+// so every ter 1 defined inside any thing else consider ter 2
+// blueprint is the basic object def so you can have it in ter 2 scope
+// first the micro don't have a handle also we will apply that for method
+// so for micro to handle it you
+// only need to call it in a scope that have a handle for the ops done in the micro
+// as you know we inject the micro in where it been called
+// for method what happen in side it only will be handled by the parent scope
+// so we need to set some behaver for the ops like (leave , yield , return ,..) in what it will do if the parent scope is the global scope
+// also i think it will be cool if we have some default handle we can override
+// but first we need to decide what work with what
+// (fn , machine , (Objects def but for the method and fn it have)) they will have ones for the ops like (leave , yield , return ,..)
+// (machine , Objects def)  will have a call handle
+// the call handle work when we use () after the name and it works after we define a new object
+// i mean if we call the name of the type of the object (the blueprint itself (class, struct)) (the object def)
+//so if we have :
+/*
+class X {};
+X(); // that call the contractor not the call handle
+X x = new X();
+x(); // that call the call handle
+*/
+// but for machine we done have a contractor so we only have call
+// objects def have drop handle and blocks can have is_done handle
+// in the default is_done handle we will drop every thing in the block (fn ,..) so the is_done happen after the return
+// i think to allow to only make some changes in the is_done handle we need to have a built-in drop() micro
+// that we can call it to make the is_done work as default so it will delete every thing in the fn memo in this call
+// is_done return void f course
+// drop() will generate a del for every var in the fn needed to be deleted
+// i think it better to make drop() used default at the end in every scope i mean the is_done don't need to drop() every thing
+// but also it need to restore some thing to the initialized values so i think we only will make drop() happen under the hood in every in of a scope
+// after return but before is_done
+// after thinking we don't need is_done handle that much , we only need the flag is_done
+// so actually we need to set the drop rules to manage the data dropped
+// so the drop() micro is like a default drop() to automatically del the ptrs or call the drop handle from the Objects in the scope
+
+// now we need to improve the yield handle or we will make a default one for it like what we will do with other handles
+// so what the yield handle will do is handle when the user use yield
+// if he write only yield; that will freeze the whole scope
+// but if he write yield var; that will only freeze that var and the yield handle will take name type with the default value this
+// i mean the yield will take a ref from were it used with the ref for the whole scope or only for the var
+// if we call the block that have yield in it add it yielded it will return the value that return from the yield handle if there one
+// and freeze some var values as it is
+// and then it will go to the first of the block again, but it will not reset the freezed vars
+// but i think to make freezing vars are easy we will make a built-in freeze() micro
+// that will take the name ref for the var and freezed and we will make it work under the hood
+// ex:
+machine counter2 {
+    @init {
+        this {
+            count := 0;
+        }
+        goto -> @step;
+    }
+
+    @step {
+        count = count + 1;
+        if (count >= max_limit) {
+            goto -> @finish;
+        }
+        yield count;
+        goto -> @step;
+    }
+
+    @finish {
+        leave;
+    }
+
+    handle -> {
+        fn call(max_limit: int32) -> int32 {
+            this.max_limit := max_limit;
+            goto -> @init;
+        }
+        fn yield(v : name) -> name{
+            freeze(v);
+            return v;
+        }
+        fn leave() -> int32 {
+            return this.count;
+        }
+    }
+}
+//we need that to work
+counter2(10);
+while(!counter2.is_done) {
+    print(counter2());
+}
+//________________________________________________________________________
+// an important thing we need to have is impl type
+// i mean by that we can code the behaver of each type inside the std.lc
+// so we can set the handles and the method for each type
+// ex : i only write the name for some needed method and some hardcode handles we can code it
+impl array<T> {
+    fn map() -> T[]{};
+    fn filter() -> T[]{};
+    fn find() -> bool{};
+    fn foreach() -> T[]{}; // to use it : char[] cat = "cat".foreach(|c| c.toUpperCase()); // see line 383 to 386
+    handle {
+      fn iterator() -> void {}
+      fn next() -> Option<T> {}
+      fn display() -> char[] {}
+    }
+}
+// also for (filter and find) we need to add a new small lambda or same something
+// so it is the smallest way to write a lambda fn so the BaseType or the Type will be like that
+// lambda<(<params type>),<return type>>; like the other blocks that takes params
+if ("cat".find(|s| s == 'c')) print("it have c in it");
+
+// also we need to add a way to pass a full Expr for a micro
+// so actually now we have a way
+// first as you no micro inject its code were it been called
+// so we can done this
+micro try_in_me = (bl :name<block>) -> {
+    try {
+        bl();
+    }catch (e) -> {
+        print("catch e : " ,e.massage);
+    }
+}
+try_in_me({
+// we here in a nameless block will be passed in the try_in_me micro to wrapped with try & catch
+throw new Error("hi from in side out")
+});
+// this is very cool to be fair
+
+// but we need to update some thing in method and micro
+// and also the way we set types for names ref
+// for block it only can take a return type so we can do this name<block<int32>>
+// for micro it only take the params types but in will be in () so name<micro(int32,int32)>
+// for method it will stay as it is like fn name<method<(par),ret>>
+// now we need to update the syntax
+// so first there is something off happened in the std.lc
+// we have a stop micro it was written like that
+public micro stop{
+    break;
+}
+// witch is totally wrong and it is in cpp "#define stop break"
+// witch is totally wrong so the micro is like a compile time replacement or wrapper or something
+// ( compile time replacement is of course not the best way to do it)
+// so for stop it was made to been return and injected and be run in side the for in to stop it
+// i don't know what is the best way to generate it in cpp but of course it not "#define"
+// so what is wrong in the syntax is we suppose to do it like that
+public micro stop = ()-> {
+    break;
+}
+// because micro can have params
+// like in 'tests\36_micro_and_block_handles.lc' for the double_it micro and Ilooped micro
+// they in cpp are
+/*
+inline void Ilooped(fastlang_modify<int32_t> i) {
+    i -= 1;
+}
+inline int32_t double_it(int32_t val) {
+    return (val * 2);
+}
+*/
+// so i think stop is hardcode it
+// also to explain how the stop suppose to work
+impl array {
+    fn iterator() -> void {
+        this.count := 0;
+    }
+      fn next() -> modify<T,micro> {
+        if(this.count >= this.length) return stop; // i think the con is wrong but you get it
+         this.count += 1;
+          return array[this.count - 1];
+      }
+}
+int arr7 = [1,2,3,4];
+// under the hood for in will extract the T or the micro
+// and if the type is micro it will run it in side the for in loop
+for ele in arr7 {
+    print(ele)
+}
+// what is look like under the hood
+for ele in arr7 {
+    if (typeof(ele) == micro) ele();
+    print(ele);
+}
+// but after thinking we have to change the way we show the type of the micro
+// i said earlier that we will store it like that micro(<params>)
+// but to do this we need to remove the return
+// so micro it like a replacement fn
+// so this is eq to 'x:=10*2;' so i think it will be better to remove the return
+ micro double_it = (val: int32) -> {
+     val * 2;
+};
+x := double_it(10);
+// but also i think that will be wrong because we might need to replace a return so like that
+ micro print_return<T> = (val: T) -> { //we also will add the ability to have generics <T>  like fn for all blocks with params
+     print(val);
+     return val;
+};
+fn add_print_ret( val: int32 , val2: int32) -> int32 {
+    res := val + val2;
+    print_return(res); //that will be replaced with : " print(res);\n return res;"
+}
+// so i think it better to change the way we store the types in general so first
+// blocks
+// block and machine will only take a return type and if it don't have one will be take all (block or machine) scopes
+// so name<block> // will take any block regard of the return type same with machine
+// to set a return type name<block<<return type>>> ex : name<block<int32>>
+// micro and method and lambda and fn
+// will be name<<block type><(<params types>),<return type>>> ex :  name<fn<(int32,int32),int32>>
+// but when it be name<<block type>>
+// with no set <(<params types>),<return type>> it will take a block typed scope regard of other types (par ty,ret ty)
+// and for name<<block type>><(<params types>)> it will take a block typed (with the set params) scope regard of other types (ret ty)
+// and for name<<block type>><<return type>> it will take a block typed (with the set return) scope regard of other types (par ty)
+// that is all it
+// Object
+// so we need to add a new way to so
+// so i think we will allow two write the name of the Object  def after a ::
+// ex name<class::X> x = new X();
+// that will allow us to override Object Def
+// and i think that will be enough setting for Objects and their Defs
+// also i think the ability to set a certain def need it in Blocks
+// first what we have the ability to override is fns and methods and micro and lambda
+// no other think are allowed for now at least
+// so we allow the ability to override them because they can take a deferent <(<params types>),<return type>>
+// also i think we can allow the ability to override the type so fn version and method version but they must be have deferent <(<params types>),<return type>>
+// i think we can even allow the ability to compactly override the type so even with the same <(<params types>),<return type>>
+// and to call it you will select the type first that of course will happen if there if a two func with the same  <(<params types>),<return type>> and name
+// so in this specific case if you write this <name>(); and there is two func with the same name but deferent type
+// that will throw an error that say "there is more than one of <name> with deferent type so to \n use it you need first to set the type : <type>::<name>();"
+// so to use a overridden func has more one implementation in deferent types
+// you will do this : <type>::<name>();
+// that give us the ability to know what we need to i think also maybe
+// if we can set a selected fn or what ever
+// so if we have some thing like that
+// name<fn::double> double_ref; // that will be a ref for all the fn double version
+// so: double_ref(10);// will work
+// and : double_ref(10.0);// will work also
+// we also will allow to set the <(<params types>),<return type>> by add them after the name
+// like this name<fn::double<(float32)>>
+// why we need name<<type>::<name><(<params types>),<return type>>>
+// first i made that to fix modify<T,micro>
+// so  modify<T,micro> is one of two expected for for in next handle
+// but what will happen if T == micro
+// that will destroy every think so now it will be like that
+// modify<T,micro::stop<(()),()>> or modify<T,micro::stop<(void),void>> or modify<T,micro::stop<(),>>
+// so we will make when we add () or leave the params empty () mean void
+// to make it easy to explain
+// adding <(),> after the type or the name will take only the  func(method, micro, fn , lambda) that don't have  params and a return
+// why we need that because when we only say the type or the name that will make it take all version of that name or any func fom that type
+// also <(()),()> witch mean <(void),void> will work the same way
+impl array {
+    fn iterator() -> void {
+        this.count := 0;
+    }
+      fn next() -> modify<T,micro::stop<(),>> { //now it will only take the expected micro stop
+        if(this.count >= this.length) return stop; // i think the con is wrong but you get it
+         this.count += 1;
+          return array[this.count - 1];
+      }
+}
+name arr12 = [1,2,3,4];
+// what is look like under the hood now
+for ele in arr7 {
+    if (typeof(ele) == micro::stop<(),>) ele(); // now it more safe
+    print(ele);
+}
+// to allow this and make it work
+// so first after examining BaseType enum
+// i don't found Micro that mean we don't store it safely
+// i think also that mean we need to update the fn_meta to be block_meta or something
+// so we will store other blocks as will
+// so what i will add :
+// a name field in Fn and Method and all other BaseType that will need that
+// i will add Micro and Lambda and they will be the same as Fn and Method
+// also i think it better to remove all of the int and UInt and Float
+// and make it only one version that store size in it  as a enum
+// that will be much better
+// so i made some changes but they are bad but now we store the fn name
+
+// in the end that a ex for a nameless fn will executed and then removed write away
+fn(msg:char[])->void{
+print(msg);
+}("fun is ended here for some time;");
+// so i actually i was trying to make a recursive fns  , i made it in 'tests\62_recursive_fn.lc'
+// i take some time for it to work but now it working
+// the problem is return Stmt always expected a return val after it but in case of void return
+// you will write 'return;' it not a problem but recursion but i fixed it any way
+// now it fully working
+// some recap additions
+// so i think we need to set something up
+// first :=
+// we will allow it with with class and struct and blueprint (objects)
+// so that will be like that
+// class X {
+//     int x;
+//     int y;
+// constructor {
+//     init(x:int,y:int) -> {
+// this { x = x ; y = y; }
+//}
+// }
+// }
+//  x := new X(10,20);
+// blueprint Z = { int x; int y; };
+// z := Z{}; || z := Z{x=10,y=20};
+// struct Y { int x; int y; };
+// y := Y{}; || y := Y{x=10,y=20};
+// so also it will work this stacks
+// (x,y) := (10,20);
+
+// also we need to set the setting of th drop micro and freeze micro
+// first : drop micro
+// it will drop all the vars in the scope like rust drop
+// so we will delete the ptrs and the names (smart ptrs) and we will call the drop handle for the objects
+// so in a block like this
+//  xb {
+//     int* x = new int(10);
+//     int y = 20;
+// modify xz = new X(10,20);
+// return x + y;
+// }
+// when we call the block it will drop the ptrs and the names after the return
+// int res =  xb(); // that will drop the ptrs and the names
+// so first also we need to set how the names are dropped
+// the name is ref that not increase the ref count
+// but modify is ref that increase the ref count
+// and copy create a new modify ref that increase the ref count (1 ref)
+// so when we try to drop a modify ref it will decrease the ref count
+// and when we try to drop a copy ref it will decrease the ref count
+// and when we try to drop a name ref it will be not allowed
+// so actually we will built name and modify and copy impl in std.lc as the other types
+// and they will have drop handle
+// but the way we store their data will need to be set how we will know the Rc and that stuff
+// that all for the drop micro
+// for the freeze micro
+// it will take a name ref and freeze it
+// and it will work under the hood or we will actually make it in the std.lc
+// also i think we need to enhance the iterator handle and the next handle
+// so first iterator is very long name so it be iter not iterator like python
+// also i what to make a iter handle return a name ref to a Object that have ({ data , next() , is_done })
+// for that Obj we may make it using blueprints and their impl
+// so we can do this
+ micro iter<T> = (arr: name<T>) -> name<T> {
+    return arr.iterator();
+ };
+ // and to use it we will do this
+itr := iter(arr7);
+ while(!itr.is_done) {
+    print(itr.next());
+ }
+
+// or that will work also
+ for ele in iter(arr7) {
+    print(ele)
+ }
+// also there is some things we need to make sure it clear
+// so machine is not a state machine for now at least
+// in the future we may make it a state machine i am not sure
+// also i may allow label in blocks and fn in future updates but they will be a state machine
+
+// we will add a compile time block to be able to do this
+@compile {
+    // also we will allow to create a macro like throw
+    // that will be like that
+    // every thing we we by set or new
+    // so to create a macro we will do this
+    new $throw[e:Error] -> {
+        throw e;
+    }
+    // []  means what comes after the macro name
+    // like this
+    // @compile::throw new Error("hi from compile time");
+    // but to use a @compile block we to make sure every thing is compile time
+    set $throw[e:Error] -> {
+        throw e;
+    }
+    // we may use $ or # or ~ or `name` we need to decide
+    set typeof<T>(T) -> type;
+    set sizeof<T>(T) -> uint32;
+}
+// typeof wrapper
+method typeof<T>(value:T) -> type {
+    return @compile::typeof(value);
+}
+// sizeof wrapper
+method sizeof<T>(value:T) -> uint32 {
+    return @compile::sizeof(value);
+}
+// so this an example of compile time error
+@compile::throw new Error("hi from compile time");
+// and this an example of compile time check type in print
+fn print<T>(...args:...T){
+    for arg in args {
+    if(typeof(arg).printable){  // that is only to explaining the .. part
+
+    fast_print(arg);
+    }else{
+     @compile::throw new Error("there is non printable type in the args : ("arg")");
+    }
+}
+}
+print("hallo:",IAmNotPrintable,".");
+// compile time error will not be caught by the error handle or the try catch blocks
+// we may add a @compile::try and @compile::catch to be able to catch compile time error
+// but anyway we will stop the compiling after the first error
+// so when we add a @compile Macro or func that make the scope that @compile run in a compilable scope
+// and we will add a flag for that
+
+// =========================================================================
+// DEFERRED FUTURE ROADMAP (Saved from discussion):
+// =========================================================================
+// 1. Dedicated String Type (fastlang_str):
+//    - Separate 'str' from 'fastlang_slice<char>' into its own dedicated struct 'fastlang_str'.
+//    - Allow 'impl str' to have string-specific methods (split, trim, to_upper, contains, etc.)
+//      without polluting generic array slices.
+//
+// 2. Micro Architecture Split:
+//    - Normal runtime micros: keep as high-performance C++ inline functions.
+//    - Compile-time syntactic micros: AST subtree injection for code wrappers (e.g. try_in_me).
+//
+// 3. Yield inside Functions (fn):
+//    - Normal 'fn' returns normally.
+//    - Future support for 'yield' inside 'fn' when an explicit 'yield' handle is provided.
+//
+// 4. Lambda First-Class Parser & Representation:
+//    - Explicit syntax and parsing for 'lambda<Ret(Args...)>'.
+// =========================================================================
+
+//lambda ex:
+lambda inl = |x:int,y:int| x+y;
+lambda<(int,int ,int),int> incl = |x:int,y:int,z:int| x+y+z;
+
+blueprint S =  {
+ x := "hi there , i am default";
+ str y ;
+}
+S s = S {
+    y : "hi there , i am from obj";
+}
+println(s.x,"\n",s.y);
+S s2 = S {};
+println(s2.x,"\n",s2.y); // y will throw error cause it not defined
+// func<(<params>) -> <return_type>>
+
+fn inspect_value<T>(val: T) -> void {
+    // 1. فحص هل هو مؤشر
+    if (typeof(val).is_pointer) -> {
+        println("Value is a pointer address");
+    }
+
+    // 2. فحص هل هو مصفوفة
+    if (typeof(val).is_array) -> {
+        println("Value is an array of length: ", val.len);
+    }
+
+    // 3. مقارنة نوع صريحة
+    if (typeof(val) == type<str>) -> {
+        println("Value is a string");
+    }
+}
+inspect_value(10);
+fn safe_print<T>(val: T) -> void {
+    // إذا كان النوع لا يدعم الطباعة، نرفض ترجمة البرنامج فوراً!
+    if (!typeof(val).printable) -> {
+        @compile::throw new Error("safe_print error: Type does not implement display handle!");
+    }
+
+    println(val);
+}
+safe_print(10);
+@compile -> {
+    // دالة تحقق هندسية بحتة وقت الترجمة
+    fn assert_word_size(t : type) -> void {
+        if (sizeof(t) > 8) -> {
+            @compile::throw new Error("Type size exceeds 64-bit register word!");
+        }
+    }
+
+    // ماكرو أو دالة لفحص السلامة
+    fn verify_buffer_capacity(int32 capacity) -> void {
+        if (capacity <= 0 || capacity > 4096) -> {
+            @compile::throw new Error("Invalid static buffer capacity!");
+        }
+    }
+}
+
+// استخدامها داخل كود عادي:
+fn create_fast_packet<T>(T data) -> void {
+    @compile::assert_word_size(typeof(data));
+    // بقية كود الدالة الطبيعي...
+}
+create_fast_packet(10);
+fn serialize_item<T>(T item) -> void {
+   // if (typeof(item).has_handle("serialize")) -> {
+     //   item.serialize();
+    //} else
+     if (typeof(item).printable) -> {
+        println(item);
+    } else -> {
+        @compile::throw new Error("Type must either implement 'serialize' or 'display'");
+    }
+}
+
+// to use it
+blueprint Node<T> {
+ T x;
+ T y;
+}
+impl Node {
+    handle {
+        fn copy() -> Node {
+            Node temp = Node {
+                x = this.x;
+                y = this.y;
+            };
+            return temp;
+        }
+    }
+}
+Node<int> node = Node<int> {
+   x = 1;
+   y = 2;
+};
+Node<int> x = deepCopy(node); // this is a copy of node it
+// or
+modify<Node> y = deepCopy(node);
+
+// time for casting
+// we will use as <Type> to cast
+// ex :
+int x = 10 + 5.545 as int; // that only to show the syntax
+// we support int x = 10 + 5.545; and x will = 15 as expected
+// but  for x := 10 + 5.545; it will be 15.545 and with the type float
+// we also may make a handle for casting will take a type T : type
+// for example dum int
+impl Node<T> {
+    handle {
+        cast(t: type) ->  Node<t> {
+            Node temp = Node<t> {
+                x = this.x as t;
+                y = this.y as t;
+            };
+            return temp;
+        }
+    }
+}
+// to use it
+Node<float32> n = node as float32;
+
+// for fixing cast we need to allow this cast<T>(<val>);
+// ex :
+@compile {
+method cast<T1,T2> (val : T1) -> T2 {
+    return val as T2;
+}
+}
+//to use it
+int i = @compile::cast<int>(10.2); // T1 = float32  , T2 = int32
+// int i = 10;
+println(i);
+// what will we do for @compile to make it easer for the compiler
+// so i think for type we will may change some stuff to make a runtime version of it
+// the same for typeof and sizeof but they all will be biulded in std or implemented it
+// for using a @compile  we may allow to use a @compile block
+// ex
+fn safe_print_2<T>(s : T) -> void {
+    // this is the only way to create a compile validation block
+    @compile {
+        if(!typeof(s).printable()) -> {
+            throw Error("you must implement the handle display to allow printing");
+        }
+    }(s);
+    fn(s : T)->void{
+           //this is a ghost fn
+            println(s);
+    }(s);
+    {
+        println("i am inside a ghost block");
+    }();
+}
+safe_print_2(10);
+// a default example of using @compile validation block and campilable block
+
+
+
+
+// some cases that i think we need to see
+
+
+//first a fully compile time block
+fn i_throw_in_compile_time() -> void {
+    @compile {
+        throw new Error("i am in compile time");
+    }();
+}
+// or
+fn i_also_throw_in_compile_time() -> void {
+    @compile::throw new Error("i am in compile time");
+}
+// or
+method i_throw_in_compile_time< T> = (val: T) -> void {
+    if(!typeof(val).printable){
+        @compile::throw new Error("can not print this type");
+    }else{
+        @compile::throw new Error("i will not print this type");
+    }
+}
+// errors
+// 1
+method i_cannot_throw_in_compile_time< T> = (val: T) -> void {
+    if(!typeof(val).printable){
+        @compile::throw new Error("can not print this type");
+    }else{
+        println("i am in compile time"); // that will cause an error
+        // you can not use a runtime code in a compile time block
+        @compile::throw new Error("i will not print this type");
+    }
+}
+//2
+fn i_cannot_throw_in_compile_time< T>(val: T) -> void {
+    println(val); // that will cause an error
+    // you can not use a runtime code in a compile time block
+    @compile::throw new Error("i will not print this type");
+}
+// 3 runtime condition have compile time block
+method i_cannot_throw_in_compile_time< T> = (val: T) -> void {
+    if(val != input()){
+        @compile::throw new Error("can not print this type");
+    }else{
+        println("i am in compile time"); // that will cause an error
+    }
+}
+
+// that is all of what i can think of might happen
+// for the the compile time block that will be replaced in the runtime code by a generated code
+// ex:
+// 1
+method i_print< T> = (val: T) -> void {
+    if(!typeof(val).printable){
+        @compile::throw new Error("can not print this type");
+    }else{
+       println(val); // that will create the method in the 913 line
+    }
+}
+method generated_method<T> = (val: T) -> void {
+    println(val);
+}
+// 2
+fn i_print_also< T>(val: T) -> void {
+    @compile {
+        //compile time validation block
+        if(!typeof(val).printable){
+            @compile::throw new Error("can not print this type");
+        }
+    }(val);
+    println(val);
+}
+//that will generate the method in the 913 line also
+// 3
+method i_print_even_not_printable< T> = (val: T) -> void {
+    if(!typeof(val).printable){
+       println("can not print this type");
+    }else{
+        println(val);
+    }
+} // that will generate the method in the 913 line also and another one for the another branch
+method generated_method_for_the_another_branch<T> = (val: T) -> void {
+    println("can not print this type");
+}
+// if !typeof(val).printable is true that will call the generated_method_for_the_another_branch<T> and if it is false that will call the generated_method<T>
+// 4 : i have a another condition but i don't know how to do it
+method i_add_casted_then_print< T , U , V> = (val: T , val2: U) -> void {
+    res := (cast<V>(val) + cast<V>(val2));
+    println(res);
+}
+// i don't know what to do with that but i think we can throw an error like *you can not use a runtime code in a compile time block * one
+// so we will not allow it also
+// in the end
+// runtime code we don't need examples for it
+
+// we need to support or in match
+match (x) {
+    1 | 2 | 3 => {
+        println("x is 1, 2, or 3");
+    }
+    // we decide we will not use or and || in match
+    4 or 5 || 6 => {
+        println("x is 4, 5, or 6");
+    }
+    _ => {
+        println("x is something else");
+    }
+}
+
+// weakness and  bugs to fix
+modify<int> s = new int(10)
+if(typeof(s) == modify<int>){  // error: Syntax Error: Unexpected token 'Less'
+/*
+  it seems that the compiler think that s is a modify<int> a name of a var
+  i mean in the expr parser don't work will with types and generics
+  so i think we need to add that
+*/
+    print("yes");
+}
+
+// the compile time block don't work as planned
+
+// we need to remove all of the hard coding for the fastlang_slice and fastlang_str
+// add replace that with a blueprints in std.lc
+// the same for name<T> and modify<T> and copy<T>
+// we will also remove all of them from the tokenize
+// also we will change the names for them
+// first name : name is move like a immutable ref so it will be ref
+// and for modify : it will be mutRef
+// and for copy : it will stay as copy
+// for the slice there no thing will be with the name only array we have
+// also we will change the way we translate blueprints to cpp
+// update we will stay with standard POD
+// also we need to make sure the micro drop injected in the scope will be deleted well
+
+
+// that is the def of the ref and mutRef
+// ref
+/*
+  ptr : *T
+  inner : type
+  expect : array<type>
+*/
+// that is the fields of the ref
+// ptr : *T is the ptr to the data
+// inner_type : type is the type of the data to carry
+// expect_types : array<type> is the types of expected the data to carry
+// as you know you can define a ref like this
+ ref<int32,char> ref_in;
+ int32 val = 10;
+ ref_in =  val;
+ println(ref_in.inner); // EXPECT: int32
+ println(ref_in.expect); // EXPECT: [ int32, char ]
+ char ch = 'a';
+ ref_in = ch; // error : ref_in (type ref<int32,char>) only can be assigned to a ref<int32> or a ref<char>
+ // that mean that the ref_in can only be assigned to a single type from the expect_types
+// and after that it will only carry that type
+
+// mutRef
+/*
+  ptr : *T
+  owners : int32
+  inner : type
+  expect : array<type>
+  share{ owners }if(this.ptr == other.ptr);
+*/
+// to delete a mutRef inner val you need to call the drop handle and to be the last owner
+// so we need to create a way to make a easy RC method (share) also i thick we can add more
+// who to define it in the lang
+blueprint mutRef<...T> = {
+  T* ptr = undefined;
+  type inner = T;
+  type expect[] = [...T];
+  share{
+    int32 owners = 0;
+  }if(this.ptr == other.ptr);
+}
+// also we will add handle called share it will the a mut ref for the fields in the share block
+impl mutRef<...T> {
+    handle {
+        // we may add a handle for equal_assign
+        fn arrow_assign(other: ref) -> {
+            @compile {
+                 if(!this.expect.contains(other.inner)){
+                    throw new Error("can not assign a different type of ref");
+                 }
+            }(this, other);
+            this.ptr = other.ptr;
+        }
+        fn arrow_assign(other: mutRef<...T>) -> {
+            @compile {
+                 if(!this.expect.contains(other.inner)){
+                    throw new Error("can not assign a different type of ref");
+                 }
+            }(this, other);
+            this.ptr = other.ptr;
+        }
+        fn share() -> void {
+            share.owners += 1;
+        }
+        fn PartialEqual(mutRef<...T> other) -> bool {
+            return this.ptr == other.ptr;
+        }
+        fn drop() -> void {
+            this.owners -= 1;
+            if (this.owners == 0) {
+                del this.ptr;
+            }
+        }
+    }
+}
+//  how we will use it
+ref<int32> x -> new int(10);
+mutRef<int32> y -> new int(10);
+mutRef z -> x;
+// how we will define copy i don't know yet
+
+// how we will make the share
+blueprint shared ->{
+    int count = 0;
+}
+impl shared{
+    fn share(con : bool) -> {
+    }
+}
+blueprint i_share_with_you ->{
+    int arr[] = [];
+    share shared if (arr.len == shared.count);
+}
+// the new way now
+blueprint shared ->{
+    T ptr = undefined;
+    int owners = 0;
+}
+impl shared{
+    fn share(other : mutRef) -> {
+        if (this.ptr == other.ptr) {
+            this.owners += 1;
+        }
+    }
+    fn share(other : pointer) -> {
+        if (this.ptr == other.ptr) {
+            this.owners += 1;
+        }
+    }
+}
+blueprint mutRef<...T> ->{
+    T* ptr = undefined;
+    type inner = T;
+    type expect[] = [...T];
+    share shared;
+}
+blueprint pointer<T> ->{
+    T* ptr = undefined;
+    share shared;
+}
+// better way to translate for in
+//for mutRef<T, micro::stop<(),>>
+list<int> li -> [10,20,30] // add a default for T so i we can do that list li;
+for ele in li {
+    print(ele);
+}
+
+li.iter();
+while(true) {
+    ele := li.next(); // mutRef
+    if(ele.inner == micro::stop<(),>) {
+        ele();
+    }
+    if (ele.inner == Option && ele.is_None()){
+        break;
+    }
+    print(ele);
+}
+
+// we need a legal way to access handles
+// so we will add a new operator for that -.
+li-.iter();
+while(true) {
+    ele := li-.next(); // mutRef
+    if(ele.inner == micro::stop<(),>) {
+        ele();
+    }
+    if (ele.inner == Option && ele.is_None()){
+        break;
+    }
+    print(ele);
+}
+
+
+
+// the property_access handle
+blueprint i_pass_to_inner<T> -> {
+    raw_ptr<T> ptr = undefined;
+}
+impl i_pass_to_inner<T> -> {
+    handle -> {
+        fn arrow_assign(other: raw_ptr<T>) -> {
+            this.ptr = other;
+        }
+        fn copy() -> T {
+            return *this.ptr;
+        }
+        fn call<...U>(...args: U) -> unknown {
+            return (*this.ptr)(...args);
+        }
+        fn property_access(prop_type: type) -> unknown {
+            return @compile::property_access( this.ptr , prop_type);
+        }
+        fn deref() -> T {
+            return *this.ptr;
+        }
+    }
+}
+// to use it
+i_pass_to_inner<int32> i  -> new int(10);
+i.as_str(); // "10"  // the type of as_str will be function::as_str<unknown>
+i-.property_access(fn::as_str<()-> str>); // "10"
+(*i).as_str(); // "10"
+(i-.deref()).as_str(); // "10"
+i_pass_to_inner<lambda<(int32) -> int32>> i2 -> |x: int32| x + 10;
+i2-.call(10); // 20
+i2(10); // 20
+(*i2)(10); // 20
+(i2-.deref())(10); // 20
+
+// =========================================================================
+// Specification & Standard Conventions: as_str vs display
+// =========================================================================
+// 1. as_str() Handle:
+//    - Purpose: Programmatic string serialization and lossless conversion.
+//    - Usage: Used for data interchange, serialization, code generation,
+//      and machine-readable representations (e.g. JSON, exact numeric strings).
+//    - Priority: Called when .as_str() is requested or for programmatic
+//      string coercion.
+//
+// 2. display() Handle:
+//    - Purpose: Human-facing formatted presentation and pretty printing.
+//    - Usage: Used by print, println, logger output, debugging inspectors,
+//      and user-facing UIs. Can include visual wrappers, brackets, colors, etc.
+//    - Default Fallback: If a type defines display(), print prioritizes it.
+//      If display() is not defined, it falls back to as_str().
+// =========================================================================
+
+//  compile blocks
+// 1
+fn i_have_many_branches_depend_on_runtime<T>(n : T) -> void {
+    if(typeof(n).is_pointer()){
+        println("Pointer");
+    }else if(typeof(n).is_array()){
+        println("Array");
+    }else if(typeof(n).is_primitive()){
+        println("Primitive");
+    }else if(typeof(n).is_constant()){
+        println("Constant");
+    }else {
+        println("Unknown");
+    }
+}
+// what it will look like after running the interpreter
+fn i_have_many_branches_depend_on_runtime_br1<T>(n : T) -> void {
+    println("Pointer");
+}
+fn i_have_many_branches_depend_on_runtime_br2<T>(n : T) -> void {
+    println("Array");
+}
+fn i_have_many_branches_depend_on_runtime_br3<T>(n : T) -> void {
+    println("Primitive");
+}
+fn i_have_many_branches_depend_on_runtime_br4<T>(n : T) -> void {
+    println("Constant");
+}
+fn i_have_many_branches_depend_on_runtime_br5<T>(n : T) -> void {
+    println("Unknown");
+}
+// if i call the fn it will check and run the original and see what is the needed branch
+i_have_many_branches_depend_on_runtime(10);
+// it is branch 3
+i_have_many_branches_depend_on_runtime_br3(10);
+// anther example
+fn i_print_if_has_as_str<T>(val: T) -> void {
+    if (typeof(val).has_as_str()) {
+        println(val.as_str());
+    }else{
+        println("not printable");
+    }
+}
+fn i_print_if_has_as_str_br1<T>(val: T) -> void {
+    println(val.as_str());
+}
+fn i_print_if_has_as_str_br2<T>(val: T) -> void {
+    println("not printable");
+}
+i_print_if_has_as_str(10);
+// will be
+i_print_if_has_as_str_br1(10);
+// [DONE v0.1.5] also we can have a mixed branch "runtime" and "compile time"
+fn i_print_if_has_as_str_only<T>(val: T) -> void {
+    if (typeof(val).has_method("as_str")) {
+        println(val.as_str());
+    }else{
+        @compile::throw new Error("not printable :"+ typeof(val).as_str());
+    }
+}
+// in this case we will generate normally the all branches even if we have a compile time branch
+// and if we call the fn that will be checked at compile time if we counter the compile time branch we will call the compile time branch for it
+// and if we counter the runtime branch we will run it at runtime
+// but we will still have the same order of the branches
+fn i_print_if_has_as_str_only_br1<T>(val: T) -> void {
+    println(val.as_str());
+}
+fn i_print_if_has_as_str_only_br2<T>(val: T) -> void {
+    @compile::throw new Error("not printable :"+ typeof(val).as_str());
+}
+blueprint non_printable =  {
+    void x = ();
+}
+i_print_if_has_as_str_only(non_printable);
+// in this case it will change the code to
+i_print_if_has_as_str_only_br2(non_printable);
+// and this a call for compile time fn so it will run it in compile time but will not generated in runtime
+
+// [DONE v0.1.5] 2
+// compile validation
+fn i_print_if_has_as_str_and_have_one_branch<T>(val: T) -> void {
+    @compile {
+        if (!typeof(val).has_as_str()) {
+            @compile::throw new Error("not printable :"+ typeof(val).as_str());
+        }
+    }(val);
+    println(val.as_str());
+}
+// that will generate a only one branch to be exact it will delete the @compile validation block
+fn i_print_if_has_as_str_and_have_one_branch<T>(val: T) -> void {
+    println(val.as_str());
+}
+//and very time we call the fn we will run the compile time validation block
+i_print_if_has_as_str_and_have_one_branch(non_printable);
+// when we check it we will run the compile time validation block so we will throw an error and stop the compilation
+// [DONE v0.1.5] 3
+// compile member
+@compile {
+    fn i_print_on_compile_time_only<T>(val: T) -> void {
+        if (!typeof(val).has_as_str()) {
+            throw new Error("not printable :"+ typeof(val).as_str());
+        }else{
+            @compile::print(val.as_str());
+        }
+    }
+}
+@compile::i_print_on_compile_time_only(10); // that will run in compile time and will not generate in runtime
+
+
+
+
+
+// todo : we will defer the blocks from the namespaces
+// so for the blocks we will return it as a separate type and make the namespace aka module type for namespaces\
+// i think it's better to make blocks a sub type of methods (we will)
+// so methods don't have access to the parent scope (class, struct, blueprint , namespace , enum , etc)
+// so if you have a method in a class it will not access the class through the this keyword
+// block it will access only what you gave it we have only the compile validation block as example
+
+// so the syntax will be like this
+x :: {
+    int x = 10;
+    fn i_print() -> void {
+        println(x);
+    }
+} // that a namespace
+x::i_print(); // that will print 10
+// compile  block will be
+@compile :: {
+    int x = 10;
+    fn i_print() -> void {
+        @compile::print(x);
+    }
+}
+@compile::i_print(); // that will print 10 in compile time
+// for blocks we will have a new syntax
+int x = 10;
+{
+    print(x);
+}(x); //  that a ghost block and we will only have ghost blocks and for named blocks you can use methods instead
+// ex :
+int x = 10;
+method m_x = (x: int) -> void {
+    print(x);
+}; // that will do the same thing
+m_x(x); // that will print 10
+// also you can have in place blocks so you can do this name a block and call it in the same scope
+// but as you can see there will be a problem with passed variables so we use () to call it in place
+// and pass the variables in the () but that is not convenient if i only want to call it later
+// and not in the first time it been created
+fn i_use_blocks() -> void {
+int x = 10;
+ghost {
+    print(x);
+}(x); // that will print 10
+ghost(); // that will print 10 again
+}
+// to fix that we will have a new syntax for blocks
+fn i_use_blocks() -> void {
+int x = 10;
+ghost [x]{
+    print(x);
+}; // that will not call it for call it add () after }
+ghost(); // that will print 10 again
+}
+// for @compile validation block
+fn i_use_validation_blocks() -> void {
+    int x = 10;
+    @compile [x]{
+        @compile::print(x);
+    }();
+}
+
+
+// ==============================================================================
+// Access Handles Architecture (property_access, namespace_access, handle_access, arrow ->, fat_arrow =>)
+// ==============================================================================
+// For a handle to be recognized as an access handle, it must:
+// 1. Take a single argument of type `MemberType`.
+// 2. Return a `raw_ptr<unknown>`.
+//
+// Types & Semantics:
+// - `MemberType`: Contains the member name as `char[]` and expected type as `type`.
+// - `unknown`: A compile-time placeholder type that the compiler MUST deduce and narrow.
+//   It is replaced at compile time with the concrete type of the accessed field.
+// - Read vs Write: Returning `raw_ptr<unknown>` handles both read and write seamlessly:
+//   * Read (`val = obj.field`): Implicit dereference of the returned pointer.
+//   * Write (`obj.field = val`): Implicit write to the memory address of the returned pointer.
+//
+// Resolution Priorities:
+// 1. Direct Parent Elements: Blueprint fields and methods have top priority (direct offset, zero overhead).
+// 2. Overload Fallbacks: If an element is not directly present on the parent, the compiler checks:
+//    `property_access`, `namespace_access`, `handle_access`.
+// 3. Arrow Operators (`->`, `=>`): Any handle taking `MemberType` and returning `raw_ptr<unknown>`
+//    is registered as an explicit access handle.
+//
+// Compiler Intrinsic (@compile::access):
+// - In `std.lc` compile declaration block:
+//   `set access<T>(T, MemberType) -> raw_ptr<unknown>;`
+// - Evaluated strictly at compile time.
+// - Throws a compile-time error immediately if the member does not exist on the target object.
+
+blueprint MemberType = {
+    char name[];
+    type ty;
+}
+
+blueprint x = {
+    int32 y;
+}
+
+impl x {
+    handle -> {
+        fn property_access(prop: MemberType) -> raw_ptr<unknown> {
+            return @compile::access(this.y, prop);
+        }
+    }
+}
+// ------------------------------------------------------------------------------
+// Planned Features & Compiler Todos
+// ------------------------------------------------------------------------------
+
+// 1. Compiler flag (--debug-er) to report all collected errors instead of stopping at first
+// lama app.lc --debug-er
+
+// 2. Keyword Escaping via `$` prefix
+blueprint Schema = {
+    char name[];
+    type $type;
+    int32 $default;
+    bool $class;
+}
+
+// 3. Static Type Reflection on callable types and generics
+type Ret = T.return_type;
+type P[] = T.params;
+str type_name = typeof(T).as_str();
+fn take_fntype_ret_rettype<T>(fnt: T) -> T.return_type {
+    return fnt.return_type;
+}
+fn take_fntype_ret_params<T>(fnt: T) -> T.params {
+    return fnt.params;
+}
+type Num = int32 | int64 | float32 | float64;
+// 4. Comptime Type Expressions
+// type Numeric = @compile if (is_64bit) int64 else int32;
+
+// 5. Generic operator handles expansion
+impl MyCollection<T> {
+     handle -> {
+         fn add<R>(other: R) -> auto;
+        fn index_access<K>(key: K) -> auto;
+     }
+ }
+
+// for the super types they will be like this
+function::fn hi() -> void { println("hi"); }
+function::method hi = () -> void { println("hi"); }
+function::lambda<void -> void> hi = ||println("hi");
+// if you try to do this
+function hi() -> void { println("hi"); } // that will be a function::fn
+function hi = () -> void { println("hi"); } // that will be a function::method
+function hi = ||println("hi"); // that will be a function::lambda
+object::struct hi {
+    public {
+        fn hi() -> void { println("hi"); }
+    }
+}
+object::class hi {
+    public {
+        fn hi() -> void { println("hi"); }
+    }
+}
+object::blueprint hi = {};
+impl hi {
+        fn hi() -> void { println("hi"); }
+}
+object::enum hi {
+    public {
+        fn hi() -> void { println("hi"); }
+    }
+}
+object::namespace hi {
+      fn hi() -> void { println("hi"); }
+}
+object hi {
+    fn hi() -> void {  println("hi");}
+} // or
+object hi :: {
+    fn hi() -> void { println("hi"); }
+} // that will be a object::namespace
+object hi {
+    public {
+        fn hi() -> void { println("hi"); }
+    }
+} // that will not be a object::struct (default)
+object hi = {} // that will be a object::blueprint
+// or
+object hi = {
+    int x = 10;
+} // that will be a object::blueprint
+object hi {
+    X,
+    Y,
+    Z
+}; // that will be a object::enum
+
+number::int8 hi = 10;
+number::int32 hi = 10;
+number::int64 hi = 10;
+number::float32 hi = 10.0;
+number::float64 hi = 10.0;
+number hi = 10; // that will be a number::int32 (default)
+number hi = 10.0; // that will be a number::float64 (default)
+impl number {
+    handle -> {
+        fn add(other: number) -> number {
+            println("add"); // override the default add for all number
+            return this + other;
+        }
+    }
+}
+fn i_take_func<...Args>(fnc: function , ...args: ...Args) -> void {
+     fnc(...args);
+}
+fn i_take_obj(obj: object) -> void {
+   if(typeof(obj).has_method("hi")){
+      obj.hi();
+   }else{
+    println("cannot say hi");
+   }
+}
+// union types for now are not supported and may not in future
+
+int x = if (true) 10 else 20;
+int y = (true) ? 10 : 20;
+// late if
+{
+    println(x);
+}if(true);
+
+enum Result<T> {
+    Ok(T),
+    Err {
+        char[] msg;
+        int32 code;
+    },
+}
+impl handle for Result::Err {
+    fn call(code: int32) -> Result::Err {
+        return Result::Err {
+            msg = "error",
+            code = code,
+        };
+    }
+    fn call(msg: char[]) -> Result::Err {
+        return Result::Err {
+            msg = msg,
+            code = 0,
+        };
+    }
+    fn call(msg: char[], code: int32) -> Result::Err {
+        return Result::Err {
+            msg = msg,
+            code = code,
+        };
+    }
+    fn call(fnc: function<()-> char[]>) -> Result::Err {
+        return Result::Err {
+            msg = fnc(),
+            code = 0,
+        };
+    }
+}
+impl Result {
+    fn is_Ok() -> bool {
+        match this {
+            Ok(_) => return true,
+            Err{_,_} => return false,
+        }
+        return false;
+    }
+    fn is_Err() -> bool {
+        match this {
+            Ok(_) => return false,
+            Err{_,_} => return true,
+        }
+        return true;
+    }
+    fn get() -> T {
+        match this {
+            Ok(val) => {
+                return val;
+            }
+            Err{msg,code} => {
+                throw new Error(msg , code);
+            }
+        }
+    }
+}
+// how to use it
+fn i_do_something(state : int32) -> Result<int32> {
+ match state {
+     10 => {
+        return Ok(10);
+     }
+     20 => {
+        return Err("error");
+     }
+     30 => {
+        return Err("error" , 100);
+     }
+     40 => {
+        return Err(|| "error");
+     }
+     50 => {
+        return Err(100);
+     }
+     _ => {
+        method make_error() -> char[] {
+            return "error";
+        }
+        return Err(make_error);
+     }
+ }
+}
+
+// @compile inline if
+int x = if @compile (true) 100 else 200 ;
+// @sys
+@sys :: {
+    set alloc(usize) -> auto;
+    set free(auto) -> void;
+    set write(auto, usize) -> void;
+    set read(auto, usize) -> void;
+    set print(auto) -> void;
+    set println(auto) -> void;
+}
+// new @compile method to now the backend
+enum Backend {
+    Cpp,
+    Cranelift,
+}
+enum System {
+    Linux,
+    Windows,
+    MacOS,
+}
+@compile :: {
+    set backend() -> Backend;
+    // we may add a way to new the system
+    set system() -> System;
+}
+// remove old syntax @compile -> {}
+extern @c :: {
+    fn fast_alloc(usize) -> auto;
+    fn fast_free(auto) -> void;
+    fn fast_write(auto, usize) -> void;
+    fn fast_read(auto, usize) -> void;
+    fn fast_print(auto) -> void;
+    fn fast_println(auto) -> void;
+}
+method alloc(s : usize) -> auto {
+    if(@compile::backend() == Backend::Cpp) {
+        return @c::fast_alloc(s);
+    }else if(@compile::backend() == Backend::Cranelift) {
+        return @sys::alloc(s);
+    }
+}
+
+// we will make a new sys for web
+// we
+fn i_make_html() -> {
+    return @html {
+        <html>
+            <head>
+                <title>Hello, world!</title>
+            </head>
+            <body>
+                <h1>Hello, world!</h1>
+            </body>
+        </html>
+    };
+}
+// we also can do json
+fn i_make_json() -> {
+    return @json {
+        {
+            "name": "John",
+            "age": 30,
+            "city": "New York"
+        }
+    };
+}
+// we will add way to pass a data to the @html and @json blocks
+// we will pass the data in the () at the end of the block like the compile validation block
+fn i_make_html(msg := "hello") -> {
+    return @html {
+        <html>
+            <head>
+                <title>@f{msg}</title>
+            </head>
+            <body>
+                <h1>@f{msg}</h1>
+            </body>
+        </html>
+    }(msg);
+}
+// we need to have our file system using (.yaml , .json or .toml) we will choose one of them
+// we will use .toml it will be the only one we will support for now at least
+@toml {
+    [package]
+    name = "lama_lang"
+    version = "0.1.5"
+    description = "Lama is a programming language that compiles to C++ and WebAssembly."
+    authors = ["Trezone"]
+    license = "MIT"
+    repository = "https://github.com/lamalang/lamalang"
+    ...
+    main = "src/main.lc"
+    ...
+ [scripts]
+   build = "lama src/main.lc"
+ [dependencies]
+    lama_lang = "0.1.5"
+   colored = "2.0.0"
+}
+
+
+// default params need to change
+// we set a default regard the size so we need to allow as (casting)
+// ex :
+fn add_with_d(a : int64 , b := 10 as int64)
+// that also will allow that
+fn char_int(a:char , b := 0x65 as char)
+// we will also add a way to cast char[] into int32 and int64
+int x = "1234" as int32; // or
+int y = input("input a number") as int32;
+
+
+
+
+
+//numberfy
+method numberfy(s : char[]) -> num {
+    int32 result = 0;
+    for (int32 i = 0; i < s.len; i = i + 1) {
+        result = result * 10 + (s[i] - '0');
+    }
+    return result;
+}
+// !!!!!
+// a bug
+// the compile block (@compile validation block) work three times (the cause is we call it in the analyzer also not only in the interpreter) so we need to fix that
+// !!!!!
+// we need to support or and in if condition //!!!!!
+// we need to support fmt::
+
+
+//TODO:
+// the file
+//  first we need to allow this
+HtmlDocument page = @html {
+    <div class="container">
+        <h1>Hello, @f{name}!</h1>
+        <p>Count is @f{count}</p>
+    </div>
+};
+// or
+page := @html {
+    <div class="container">
+        <h1>Hello, @f{name}!</h1>
+        <p>Count is @f{count}</p>
+    </div>
+};
+// with i mean we added a new handle called extinction and the object will used allowed to use the selected language foreign scope
+// 2 :
+// the fn that will open a file will return a document object with the right version or the right extension
+// so we can do this
+doc := io::open("tests/test_json_doc.json"); // doc type is a JsonDocument
+unsupported := io::open("tests/test_json_doc.yaml"); // unsupported type is a Document and we will rewrite the extension to .yaml
+// we can do this by having a hashmap for the supported extensions and a fn to extract the extension we
+set .::{};
+set io::{};
+
+
+blueprint document {
+    char content[];
+    char ext[] = "txt";
+}
+impl document {
+    fn as_str() -> str {
+        return this.content;
+    }
+    fn set_content(c: str) -> void {
+        this.content = c;
+    }
+}
+enum DocumentType -> {
+    Html(document),
+    Json(document),
+    Raw(document),
+}
+
+Document x = Document::Html({
+    content = "<> Hello, world! </>";
+    ext = "html";
+});
+x.as_str();
+impl Document {};
+impl Document::Html {};
+
+
+// the way we a new way to set the type of the params
+// in this ex :
+fn i_hard_coded(a : int32 , b : int32 , c : float64) -> void {
+    println(a); // the type of a is int32
+    println(b); // the type of b is int32
+    println(c); // the type of c is float64
+}
+// why we cannot do that ? (like what we did in the var destructuring)
+fn i_easy_coded((a, b): int32 , c : float64) -> void {
+    println(a); // the type of a is int32
+    println(b); // the type of b is int32
+    println(c); // the type of c is float64
+}
+fn i_easy_default_coded((a, b) := 0 as int8 , c : float64) -> void {
+    println(a); // the type of a is int8
+    println(b); // the type of b is int8
+    println(c); // the type of c is float64
+}
+
+// we need to fix that
+// so when you passing a fn you need to set the type of the params but why we cannot skip the unused params
+app.get("/" , fn(_, res: HttpResponse) -> void {
+    res.send_html(@html {
+        <html>
+            <head>
+                <title>Hello, world!</title>
+            </head>
+            <body>
+                <h1>Hello, world!</h1>
+            </body>
+        </html>
+    });
+});
+// also we need to use function in the params to also accept methods and lambdas
+app.get("/",(_,res:HttpResponse) -> void { //method
+    res.send_html(@html {
+        <html>
+            <head>
+                <title>Hello, world!</title>
+            </head>
+            <body>
+                <h1>Hello, world!</h1>
+            </body>
+        </html>
+    });
+});
+app.get("/",|_,res:HttpResponse|res.send_html(@html { //lambda
+    <html>
+        <head>
+            <title>Hello, world!</title>
+        </head>
+        <body>
+            <h1>Hello, world!</h1>
+        </body>
+    </html>
+}));
+set fast = @toml{
+    [dependencies]
+    sqlite3 = "3.36.0"
+}
+set deps = @toml{
+    [dependencies]
+    sqlite3 = "3.36.0"
+}
+@include {
+    [dependency]
+    sqlite3 = "3.36.0"
+}
+@add fast || deps {
+    [dependency]
+    sqlite3 = "3.36.0"
+}
+
+// i think we can make unique type by the share feature
+blueprint Id {
+    int32 counter = 0;
+}
+impl handle for id {
+    fn share() -> void {
+        this.counter = this.counter + 1;
+    }
+}
+blueprint unique<T> -> {
+    raw_ptr<T> ptr = undefined;
+    raw_ptr<Id> id_counter = undefined;
+    int32 id = 0;
+    type inner = T;
+    share id_counter if (this.ptr != other.ptr && this.inner == other.inner){
+        this.id = id_counter.counter;
+    };
+}
+micro()();
+micro x = () -> {
+    {
+        //i am an inserted ghost block and i will be called after being inserted by the second ()
+        println("called");
+    };
+};
+x()(); // the 1st () will call the micro x and the 2nd () will call the ghost block
+// it will be like this
+{
+        //i am an inserted ghost block and i will be called after being inserted by the second ()
+        println("called");
+}();
+
+// we will add a way to call blueprints and classes and structs in <> way like in react
+// we may allow any object have render method (we will make it a handle for it) an return the needed typed doc (html, json, etc)
+// and for each doc we may have a unique way for it
+// ex :
+blueprint counter {
+    int32 count = 0;
+}
+impl counter {
+    fn render() -> {
+        return @html {
+            <div>
+                <h1>Hello, @f{count}</h1>
+            </div>
+        };
+    }
+    fn increment() -> void {
+        this.count = this.count + 1;
+    }
+}
+fn main() -> void {
+    ..
+    counter C = counter {
+        count = 0;
+    };
+    // we also may allow to call classes and structs (because we can use static) difines directly -> 2
+
+    app.get("/", (_ , res: HttpResponse) -> void {
+        res.send_html(@html {
+            <html>
+                <head>
+                    <title>Hello, world!</title>
+                </head>
+                <body>
+                    <C />
+                </body>
+            </html>
+        });
+        C.increment();
+
+    });
+}
+// 2 :
+class counter {
+    static {
+        int32 count = 0;
+    fn render() -> {
+        return @html {
+            <div>
+                <h1>Hello, @f{count}</h1>
+            </div>
+        };
+    }
+    fn increment() -> void {
+        this.count = this.count + 1;
+    }
+    }
+}
+fn main() -> void {
+    ..
+    app.get("/", (_ , res: HttpResponse) -> void {
+        res.send_html(@html {
+            <html>
+                <head>
+                    <title>Hello, world!</title>
+                </head>
+                <body>
+                    <counter />
+                </body>
+            </html>
+        });
+        counter.increment();
+
+    });
+}
+// we allow to write the <head> in <body> by gathering them at the end
+// so we have here a object that have head and body and we will insert the head part
+// if we call it in the head in the place we called it there and the body part will be insert at the end of the body
+// and if body we will insert the body part in place where we called it and the head part will be insert at the end of the head
+// ex :
+blueprint Header {
+    char[] style_path;
+}
+impl Header {
+    fn render() -> {
+        return @html {
+            <>
+            <head>
+                <title>Hello, world!</title>
+                <link rel="stylesheet" href="@f{style_path}" />
+            </head>
+            <body>
+                <h1>Hello, world!</h1>
+            </body>
+            </>
+        };
+    }
+}
+app.get("/", (_ , res: HttpResponse) -> void {
+    res.send_html(@html {
+        <html>
+        <head>
+            <link rel="stylesheet" href="other_style.css" />
+        </head>
+            <body>
+               <h1>before Header</h1>
+              <Header style_path="style.css" />
+              <h1>after Header</h1>
+            </body>
+        </html>
+    });
+});
+ // the output will be
+ @html {
+    <html>
+        <head>
+            <link rel="stylesheet" href="other_style.css" />
+            <title>Hello, world!</title>
+            <link rel="stylesheet" href="style.css" />
+        </head>
+        <body>
+            <h1>before Header</h1>
+            <h1>Hello, world!</h1>
+            <h1>after Header</h1>
+        </body>
+    </html>
+}
+// the way we will represent the type in runtime
+enum type {
+    Int8,
+    ...
+    class,
+}
+@sys {
+set r_typeof<T>(T) -> type;
+}
+extern @c {
+    fn fast_typeof<T>(T) -> type;
+}
+// the same with sizeof
+// for the sql lib we will add a way to create a an easy syntax for making schema
+// like prisma
+@fdb {
+datasource db {
+  provider = "sql"
+  url      = env("DATABASE_URL")
+  path  = env("DATABASE_PATH")
+}
+model User {
+    //it will like prisma
+}
+}
+// we need to add more syscall (time , window , ..)
+// we will support lua , js , css , sql , cpp , c , asm
+// we will create a way to support tailwind css or we maay make something like it
+// todo : rgb , colors
+
+
+// new machine support
+machine<int32> counter {
+    set start {
+        //set runOnce = true;
+        local := 10;
+        this {
+            count := 0;
+        }
+        goto step;
+    }[1];
+    set step  {
+        count = count + 1;
+        if (count >= max_limit) {
+            goto finish;
+        }
+        this {
+            count = count + 1;
+        }
+        goto step;
+    }[max_limit + 1];
+    set finish {
+        leave;
+    }[];
+    handle -> {
+        fn call() -> int32 {
+            goto start;
+        }
+        fn leave() -> int32 {
+            return this.count;
+        }
+    }
+}
+{}[];
+{
+}[1]();
+fn i_run_3_times() -> int32 {
+  print("i_run_3_times");
+}[3](); // that will run it 1 times and there 2 times you can it still use  for it
+{
+    print("i_run_3_times");
+}[3](); // error : name the block to set the run count
+@init {
+
+}[1];
+@c {
+
+}[];
+// we will add labelLimitError class
+class labelLimitError extends Error {
+   public {
+    set labelname := @default; // that will be a built-in typed field acual type = str
+    // but it will be used to make so many things to be easier
+    usize limit;
+    usize count;
+    }
+    constructor {
+        init (labelname : str ,msg := "label limit exceeded", limit : usize, count : usize , code : int32) -> {
+            super(msg , code);
+            this.labelname = labelname;
+            this.limit = limit;
+            this.count = count;
+        }
+    }
+    handle -> {
+        fn $throw() -> labelLimitError {
+            return this;
+        }
+        }
+}
+machine CounterMachine -> {
+    @init -> {
+        this {
+         count := 0;
+         max_limit := 5;
+        }
+        goto  @step1;
+    } [1];
+    @step1  {
+        count = count + 1;
+        if (count >= max_limit) {
+            goto @finish;
+        }
+        goto @step1;
+    } [10];
+    @step2 {
+        count = count + 1;
+        if (count >= max_limit) {
+            goto @finish;
+        }
+        goto @step2;
+    }
+    @finish {
+        leave;
+    } [1];
+    handle -> {
+        fn call() -> int32 {
+            goto @init;
+        }
+        fn leave() -> int32 {
+            return this.count;
+        }
+        fn error(e: labelLimitError) -> int32 {
+        if (e.labelname == @step1) {
+            goto @step2;
+        }else{
+            goto @finish;
+        }
+        }
+    }
+}
+enum X use uint8 { // or enum X : uint8 {
+    [0] = A, // like in lua  array
+    [31] = B{
+        int32 x;
+        int32 y;
+    },
+    [99] = C(int32),
+}
+
+ print(X[0]); // that will print A
+
+// to make something like that we need to difine rules for making an custom (foriegn lang)
+// mabye it will something like a handle or what ever
+// also for macro
+// we will allow more custminzation for it
+macro makeup_if(
+    in {
+      bool con;
+    };
+){
+    set inner {scope} if(con){
+        println("if");
+    };
+    set return as ret = auto;
+    set super as sp = function; //it will run inner like a fn
+}{
+    set inner {scope} if(!con){
+        println("else");
+    };
+    set return = ret;
+    set super = sp;
+};
+int x = 10;
+makeup_if(x == 10){
+    println("x = 10");
+}{
+    println("unr");
+} // that will print "if\n" then "x = 10\n"
+makeup_if(x > 15){
+    println("unr");
+}{
+    println("x > 15");
+} // that will print "else\n" then "x > 15\n"
+
+// there will be more custaminzation but we will leave that for that time
+// we will add shifts >> << in 0.1.6-alpha also
+// more ex for macro update  ,
+macro &_(
+ in {
+    int32 counter;
+ };
+)&if[
+   set this as keyword::if;
+   set override = true; // to set the override the if scope
+    ][
+  set  this.type = condition;
+  set this as con;
+]{
+ set inner {scope} if(con);
+ set handle += {
+    fn error(e) -> void { //todo: same as catch
+       println(e +" this happened in if ")
+    }
+ }
+}&else if(&if){
+    &_gh(&_gh[counter] + 1);
+}else{
+ set inner {scope} if(!con);
+ set handle += {
+    fn error(e) -> void { //todo: same as catch
+       println(e +" this happened in if ")
+    }
+ }
+}
+// to call this we will do this
+if(x == 10){  // so that will override the if scope and make it handle errors for example
+    throw new Error("x = 10");
+}else if(x > 15){
+    throw new Error("x > 15");
+}
+macro &_[
+//   set this.type = params;
+   in {
+      number x;
+   }
+]&[..][
+ //  set this.type = params;
+   in {
+      number y;
+   }
+] -> {
+    range(x, y);
+};
+// for int x in 1..10 { }
+// [[]]
+
+// the macro new support
+// first it will be two parts a one for the syntax and the other for the code it self it will run
+// macro name <synax block>  -> {inner code block}
+// for supporting generics it will be <T> then () a params block
+// also the {} block can be micro block (inserted)
+// [] mean a no () or {} or []
+// to get [] you need to write [[]]
+// &_ means ghost
+// & before new to use it in the syntax
+macro &_ &new<T>[
+    in {
+        T x;
+    }
+] ->  // we can here add a return type
+{
+    set override = true; // to allow us override the existing syntax for the used keywords (new)
+    set in as {micro}; // we can set any time through as , this line mean this scope will be run like a micro mean by that it will be inserted in compile time
+    public in {   // we can have a public block that will run very time we call the macro
+        new x;
+    };
+    private in {
+        @compile::print(x);
+    };
+}
+int* x = new int(10); // will print 10 in compile time
+macro &_
+&&{
+//&& for block that will declare some needed vars before the syntax block
+     set bl as {[(fn , fn)]};
+     enum Sc {
+         If,
+         Else,
+     }
+     set count := 0;
+}&&while(true){
+     &&bl{[count]=(
+    &if[
+    set in as {condition};
+    in {
+        bool con;
+    };
+] {
+    set in as {fn};
+    &&{
+        set sc as {Sc::If};
+    }
+}
+),
+(&else &&{
+    if(&if){
+        &&count += 1;
+        continue;
+    }
+}
+{
+    set in as {fn};
+    &&{
+        set sc as {Sc::Else};
+        break;
+    }
+}
+)}
+} -> auto {
+   for f in bl {
+       if (f[0].sc == Sc::If && f[0].con) {
+           f[0]();
+       }else if(f[0].sc == Sc::Else){
+           f[0]();
+           break;
+       }else if(f[1].sc == Sc::Else){
+           f[0]();
+       }else{
+           continue;
+       }
+   }
+}
+
+//
+// &_  , _ref_cll_  , __
+// %if{}
+// &if
+// @[ffi]   // @[]
+
+macro _lang_@[ffi as {str}]{
+    set this.type as FFI;
+    set in as {str};
+} -> {
+    return Ducment{
+        extension = "."+ffi;
+        content = in;
+    }
+}
+
+// so we  will not use &_ because is not good way we only needed it to declare a micro without a name
+// but why we can't name it and make only the name it not needed by putting _ before it and after it
+// that will allow us to easily call it by it name  (_name_) and also withut the name
+// also  && is not clear for the user so we will use % instead
+// the use for && (% now) is to allow to add some logic and stmts in the declaration part of the macro
+// we ofcourse will limit what we can do with it
+// we will add @  as a seperate token for
+// to make the making a ffi block easy for us without it hardcoded
+// & it will allow the user to use a keyword in the syntax of a macro
+// in {}  : in is what will be inside the block
+// we can set type with "as"
+// "in" can have a type
+// we mabye to make it easier allow to write params in easy way
+// <> : generics when come before params block , it will be like the fn generics
+// so it will take the type of the generics from the params block and the unused generics will be required
+// but if it came in where else it can be a normal block
+// to use any op in the syntax block you will need to put it in &[]
+//-> : is what seperate the syntax block (decl) from the code block (impl)
+// it can have a return type after it
+// after the -> can {} for the code block that will run the actual thing
+macro _new_&new<T>[X:T] -> {
+    set override = true;
+    set this as {micro};
+    println(X);
+    return in {
+        new X;
+    };
+};
+macro _inline_if_ [
+    set this as {condition} => cond;
+]&[?][
+    set this as {fn} => ifside;
+]&[:][
+    set this as {fn} => elseside;
+]-> {
+    return in {
+        if (cond) ifside() else elseside();
+    }
+};
+macro _ffi_scope_ &[@][
+    set this as {str} => name;
+]&[->] %or &[] {
+    set this as {if(name != "f") extern else fn} => inner;
+} -> {
+
+};
+macro _fcomponant_ <
+    set this as {str} => name;
+>[
+
+]&[<]&[/][
+    set this as {str} => name;
+]&[>]->{
+
+}
+macro emit [tag: str, code: int32] -> {
+    // will be compiletime
+   return in {
+    println("[", tag, "] Code: ", code);
+   }
+}
+emit "STATUS" 200;
+//emit str int32;
+macro emit [tag: str, code: int32] -> {
+    while runtime;
+    println("[", tag, "] Code: ", code);
+}
+//to make a params block it by this
+//{x :int32} , [x : int32] , [[x :int32]] , <x : int32> or (x : int32)
+// {10} , 10 , [10] , <10> , (10)
+// to use it with generics
+//<T>{x :T} , <T>[x : T] , <T>[[x :T]] , <T><x : T> or <T>(x : T)
+// so we add some rules also and some changes
+// will add a new token '`' for opening and closing a extern block other programming langs
+// we may write the new syntax like that
+@html `
+<html>
+    <head></head>
+    <body>
+        <h1>Hello, world!</h1>
+    </body>
+</html>
+`
+// so to open an extern block you will open it with ` and close it also with it
+// to define a macro take a extern block
+macro _lang_@[ffi : str]`[inner : extern]` -> {
+    return Document{
+        extension = "."+ffi,
+        content = inner,
+    }
+}
+// we may change it to !{} or !{{}}
+// it will be similar to the rust (view! and cpp!) but we removed (view,cpp) and kept !
+&[!]{}
+#{}
+ // ^ this needed to be added as a new token
+#{}
+[{}]
+[#{}]
+&[#] // not supported yet
+&[#][]
+&[#]<>
+&[#]()
+&[#][[]]
+{{}}
+@html #{}
+&[#]{}
+macro _lang_&[@][ffi :str]#{inner}->{
+  return in {
+     Document{
+        extension = "."+ffi,
+        content = inner,
+     }
+  }
+}
+&[..] , &[...] &[||] , &[,] , &[<<] , &[>>] , &[+] , &[-] ,&[_] , &[*]
+[{}] -> {}
+[[{}]] -> [{}]
+// || it will supported as scope like this
+macro _better_lam_ <...T>|...args: ...T||inner : fn| -> {
+    return in {
+        fn<...T>(...args: ...T)-> unknown {inner};
+    }
+}
+betterlm := |x:int,y:int||x + y|;
+// it will be
+betterlm := fn(x:int,y:int) -> unknown {
+    return x + y;
+}; // phase 1
+// then
+betterlm := fn(x:int,y:int) -> int {
+    return x + y;
+}; // phase 2
+macro useoverrode &new<T>[x :T] -> {
+    return in {
+        new x;
+    };
+}
+int* x = useoverrode new int(10);
+ // %or ||
+ // ...
+ set _scope_[inner] = [{ %or [ %or ( %or [[] [inner] [} %or ] %or ) ]]]
+ macro _l_ _scope_[]
+ macro _ifline_[[{(|con : bool|)}]]&[?][[{(|ife : expr|)}]]&[:][[{(|elsee : expr|)}]] ->{
+      return in {
+          if (con) ife else elsee;
+      }
+};
+
+// we will add a new lib for time
+struct Time {
+    int32 year;
+    int32 month;
+    enum Day : int32 {
+       [0] = Sunday,
+        Monday,
+        Tuesday,
+        Wednesday,
+        Thursday,
+        Friday,
+        Saturday,
+    },
+    int32 hour;
+    int32 minute;
+    int32 second;
+    int32 millisecond;
+}
+// we will add a new feature or impl for enum
+// now you can extract the value of the enum
+enum X {
+    [0] = A,
+    B,
+    C,
+}
+int x = X::A as int32; // that will be 0
+// also for some settings that need a support
+enum X {
+    [10] = A, // that will be 10
+    B,        // that will be 11
+    C,        // that will be 12
+}
+enum X : int32 {
+    set i = 10; // we need to add a way to set the value of increment
+    [10] = A, // that will be 10
+    B,        // that will be 20
+    C,        // that will be 30
+}
+// we will add a | for the types but it will work only at runtime
+// add it must be a two branchs to make sure it will work
+fn i_take(x : int32 | int64) -> int32 {
+    return x as int32; // that will work for int32 and int64
+}
+fn i_take(x : int32 | int64) -> int32 {
+   if(typeof(x) == int32) {
+      return x;
+   }else{
+      return x as int32;
+   }
+}
+// we will add "static" for the blueprints (feilds & methods)
+// we will add a new block {{}} that can be in any place and will work separately
+// ex :
+int x = 10 {{
+    int y = 20;
+    println(x + y); // that will print 30   [and y is a local var]
+}}; //1
+int x = {{
+    int y = 20;
+    println(x + y); // that will print error (x is not defined yet)
+}} 10; //2
+int {{
+    int y = 20;
+    println(x + y); // that will print error (x is not defined yet)
+}} x = 10; //3
+int x {{
+    int y = 20;
+    println(x + y); // that will print error (x is not defined yet)
+}} = 10; //4
+// if a inplace block is before a op it will be inserted before the op
+// for 1
+int x = 10;
+{
+    int y = 20;
+    println(x + y);
+}();
+// for 2
+int x;
+{
+    int y = 20;
+    println(x + y);
+}();
+x = 10;
+// for 3
+// it will be like this
+{
+    int y = 20;
+    println(x + y);
+}();
+int x = 10;
+// for 4
+{
+    int y = 20;
+    println(x + y);
+}();
+int x = 10;
+// we will allow macro to have  str ("" , ``) block ex :
+macro _lang_@[ffi : str]`[inner : extern]` -> {};
+macro _lang_&[@][ffi :str]#{inner : extern}->{};
+macro _lang_&[@][ffi :str]"[inner: extern]"->{};
+// the allowed types for str block will be
+// `` -> extern , str , fn (expr)
+// #{}  -> extern , str , fn (expr)
+// "" -> extern , str , fn (expr)
+
+// new timer
+struct Timer {
+    private {
+    Time start;
+    Time update;
+    Time taken;
+    }
+    static {
+        fn now() -> Time {
+            return Time::now();
+        }
+        fn new() -> Timer {
+            return Timer {
+                start = Time::now(),
+                update = Time::now(),
+                taken = Time {
+                    days = 0,
+                    hours = 0,
+                    minutes = 0,
+                    seconds = 0,
+                    milliseconds = 0,
+                },
+            };
+        }
+    }
+    public {
+        fn reset() -> void {
+            this.start = Time::now();
+            this.update = Time::now();
+        }
+        fn update() -> void {
+            this.update = Time::now();
+        }
+        fn taken() -> Time {
+            this.taken = Time::now() - this.start;
+            return this.taken;
+        }
+
+    }
+}
+timer := Timer::new();
+timer.reset();
+timer.update();
+println(timer.taken());
+
+
+@dependency {
+[dependency]
+sqlite3 = "3.36.0"
+}
+
+macro _dep_@dependency #{ffi : extern} -> /*@compile*/ {
+  fs := @compile::open("Lama.toml"); //DocumentType
+  add := toml(ffi).select("dependency"); //str[]
+  ac := toml(fs.get_content()).insert("dependencies", add); //DocumentType
+  @compile::write("Lama.toml", ac); //void
+}
+@compile::get_toml("Lama.toml");
+fn insert(s : str, t : str) -> str {
+    return s + t;
+}
+fn add using insert;
+add("hello", "world"); // insert("hello", "world");
+// compile eval and extract takes str or expr
+// we will add a compile eval method
+// add extract method
+macro _i_`[inner : str]`-> {
+    return in {
+        @compile::extract(inner); // also if the type is expr you can return it without any problem
+    }
+}
+// for making a str block you must do this
+`[]` || [``] /*or*/ #{}
+// we will not use ""
+// to use it do this
+[inner : str]
+// how the set i work in enum
+enum X :int32 {
+    set i = 10;
+    A,
+    B,
+    C,
+}
+// that will run in compile time
+// and make it like this
+enum X :int32 {
+    [0] = A,
+    [10] = B,
+    [20] = C,
+}
+// if you have any preset values it will leave it as it is , but it will start again from it after it
+enum X :int32 {
+    set i = 10;
+    [10] = A,
+     B,
+     C,
+    [55] = D,
+    E,
+    F,
+}
+// ->
+enum X :int32 {
+    [0] = A,
+    [10] = B,
+    [20] = C,
+    [55] = D,
+    [65] = E,
+    [75] = F,
+}
+// to make sure it continue from where it stopped
+enum X :int32 {
+    set i = 10;
+    [10] = A,
+     B,
+     C,
+    [55] = D,
+    continue;
+    E,
+    F,
+}
+// ->
+enum X :int32 {
+    [0] = A,
+    [10] = B,
+    [20] = C,
+    [55] = D,
+    [30] = E,
+    [40] = F,
+}
+// also we will allow to set a increment after a stop "[]"
+enum X :int32 {
+    set i = 10;
+    A,
+    B,
+    C,
+    [55] = D, // stop
+    set i = 5;
+    E,
+    F,
+}
+// ->
+enum X :int32 {
+    [0] = A,
+    [10] = B,
+    [20] = C,
+    [55] = D,
+    [60] = E,
+    [65] = F,
+}
+// also may allow the unneeded "[]"
+enum X :int32 {
+    set i = 10;
+    A,
+    B,
+    C,
+    D,
+    set i = 5;
+    () = E, // () means the default value
+    F,
+}
+// ->
+enum X :int32 {
+    [0] = A,
+    [10] = B,
+    [20] = C,
+    [30] = D,
+    [35] = E,
+    [40] = F,
+}
+impl static for X {
+    ...
+}
+impl X {
+    static {
+  ...
+    }
+    static fn ...
+}
+@compile :: macro
+X :: {};
+X :: fn x()->{};
+X::x();
+@compile :: macro _deb_@dependency #{ffi : str} -> {
+    @compile::print("Macro dependency invoked: ", ffi);
+}
+id := ident {
+    name = "id_test";
+    type = int32;
+    value = 10;
+    constant = true;
+};
+id2 := ident::new(id);
+id3 := @compile::ident(id);
+blueprint DocumentPayload = {
+    char content[];
+    //char ext[] = "txt";
+    Time created;
+    Time updated;
+}
+enum Document : str {
+    ["html"] = Html(DocumentPayload),
+    ["json"] = Json(DocumentPayload),
+    ("raw") = Raw(DocumentPayload), *// for make the default value
+}
+
+impl Document::Html {
+    fn render() -> HtmlElement {
+        return html(this.content);
+    }
+}
+macro _ffi_scope_ &[@][name : str]#{inner : extern}->{
+    println("macro ffi_scope name : ",name);
+    return in {
+    Document[name](DocumentPayload {
+        name = "." + name,
+        content = inner,
+        created = Time::now(),
+        updated = Time::now(),
+    }); };
+}
+@compile :: macro _ffi_scope_ &[@][name : str]#{inner : extern}->{
+    @compile::print("macro ffi_scope name : ",name);
+    in {
+        println("macro ffi_scope name : ",name);
+    };
+    return in {
+    Document[name](DocumentPayload {
+        name = "." + name,
+        content = inner,
+        created = Time::now(),
+        updated = Time::now(),
+    }); };
+}
+@compile :: macro _ffi_scope_ &[@][name : str]#{inner : extern}->{
+    match name {
+        "dependency" => {
+            @compile::insert_dependency(inner);
+        }
+        _ => {
+            @compile::print("macro ffi_scope name : ",name);
+            in {
+                println("macro ffi_scope name : ",name);
+            };
+            return in {
+            Document[name](DocumentPayload {
+                name = "." + name,
+                content = inner,
+                created = Time::now(),
+                updated = Time::now(),
+            }); };
+        }
+    }
+}
+// we must add two type of string dec
+// i mean @ , $ , #
+// we will allow the string start with @ , $ , # to have a easy way to use it
+// $ : it will not be involved because the only purpose of it it to use a keyword as a name  for a method from an object
+// so after we allow using keywords in the declaration of a macro using & we don't need $ anymore
+// or do we ?
+macro $throw[e:Error] -> {
+    throw e;
+}
+// we will allow $ to be used only in the name of a macro
+// # : we have #{} string block (mean by that you can use spaces in it)
+// but also we will add #<string> to be able to used as a one string param
+// the same with @
+// now
+macro _lang_@[ffi : str]`[inner : extern]` -> {}; //@[] (that is better from &[@][ffi : str] and add more sense)
+// so &[@][ffi :str] mean that there is a expection for @ operator then a param ffi with a type str
+// that mean you can call it like this
+@html  /*or*/ @ html // with is bad syntax but it will work
+//so the new @[] will be only like this
+@html // and it will mean that there is a expection for a label name
+// for  {} , [] , <> , () , none , any
+// {} :  str , object , block
+// [] :  str , object , block
+// <> :  str , object , block
+// () :  str , object , block
+// none : str ,
+// any : str
+// any : str , object , block
+// ,
+[^[]^] // for any {([])} only (^)
+*[]* // for any type
+// for selecting a set of block
+macro _s_[{^[inner : str]^}] -> { // that will accept (inner) , [inner] ,<inner> and will not accept inner and {inner}
+    return in {
+        inner;
+    }
+}
+// we may to make it easier by  allowing to set the not allowed block first
+macro _s_[[{} , []] ^ [inner : str]] -> { // this is the same as above
+    return in {
+        inner;
+    }
+}
+// we will choose one of them
+// for selecting all
+macro _s_*[inner : str] -> { // that mean that we will accept all of them
+    return in {
+        inner;
+    }
+}
+// as you know [] means none so when we saying [[{},[]] ^ [inner : str]] we mean
+// so the outer [] is nessesary for the syntax
+// the second [] is an array of the Delimiters that we will not allow
+// the ^ means that we will not allow the this set of Delimiters
+// and  [inner : str] that for the definition of the inner params
+
+
+// overriding a macro
+// macro can be overrided and can override an existing fn or macro
+// ex :
+fn i_print() -> void {};
+macro i_print (v : int) ->  {};
+// in this specific case the we will override the fn i_print
+macro i_print (v : int)(v2 : int) ->  {}; // that will not override the fn i_print
+i_print(10)(20); // that how we will call this macro
+// so there no need to use override any thing
+macro i_print (v : int , v2 : int) ->  {}; // that will override the fn i_print
+i_print(10 ,20); // that how we will call this macro
+macro i_print (v : int )( v2 : float64) ->  {}; // that will override the macro i_print
+i_print(10)(20.0); // that how we will call this macro
+// we may marge the blueprint into the normal struct
+// so the difference between them now is very weak
+// the only thing the struct cannot have is share
+// we may add share to struct and the other blueprint's features
+// we may add also union as we will use c99 as the mean backend for now at least
+// add union are very useful in some cases
+// yes you can use enum as union in rust and Lama
+struct expected {
+    int32 code;
+    char[] msg;
+}
+enum uni : str {
+   ["code"] = Code(int32),
+   ["msg"] = Msg(char[]),
+   ["error"] = Error(expected),
+}
+union uni {
+    int32 code;
+    char[] msg;
+    expected error;
+}
+// i feel we will not need union in the future
+
+bool _i_have_fun_ = true;
+
+// pattern print
+fn pattern(ptt : str , ti : int32) -> void {
+    for x in range(0, ti) {
+        print(ptt);
+    }
+}
+pattern("hello", 5); // hellohellohellohellohello
+
+// we have a problem when we have a extern struct decl it may cuase some problems
+// when we have a struct with the same name
+// to explan further :
+/*
+// fast_window test using raylib 5.0 (C ABI)
+import @c "raylib.h";
+import std::fmt;
+struct Rectangle {
+         int x;
+         int y;
+         int width;
+         int height;
+}
+extern @c  "raylib.h" ::  {
+    struct Color {
+         int r;
+         int g;
+         int b;
+         int a;
+    }
+    fn DrawRectangleRec(rec: Rectangle, color: Color);
+}
+*/
+/*
+PS C:\Users\DELL\projects\fast_window> C:\Users\DELL\projects\fast_lang\target\debug\lama.exe run
+Compiling C:\Users\DELL\projects\fast_window\src/main.lc...
+Including external library <raylib.h> (ABI: @C)...
+C:\Users\DELL\projects\fast_window\build\fast_window.cpp:16:8: error: redefinition of 'struct Rectangle'
+   16 | struct Rectangle {
+      |        ^~~~~~~~~
+In file included from C:\Users\DELL\projects\fast_window\build\fast_window.cpp:4:
+C:\Users\DELL\projects\fast_window\packages\raylib/raylib.h:244:16: note: previous definition of 'struct Rectangle'
+  244 | typedef struct Rectangle {
+      |                ^~~~~~~~~
+C++ compilation failed! Check C:\Users\DELL\projects\fast_window\build\fast_window.cpp for errors.
+*/
+// so this is the problem
+// when we try to use an existing struct as a param for an extern fn we will get an error
+// because the compiler will make a new struct with the same name
+// so we need to make the compiler to use the existing struct in the extern lib
+// and also we will allow impl on extern struct or struct used in extern fn
+// we also will add a way to make a similar structs
+// i mean if we have a two or more struct with the same fields
+// we will add a way to make a similar struct (with the same type)
+// maybe that will be in the declaration of the struct
+// ex :
+struct Rectangle {
+         int x;
+         int y;
+         int width;
+         int height;
+} as @c"raylib.h"::Rectangle; // in this way we will make the compiler to use the raylib.h::Rectangle
+//! also this problem it more about how we translate modules
+// @c"raylib.h" , is not existing syntax but we will add it
+// we may remove the need of :
+import @c "raylib.h";
+// so now you can declare whare the extern from
+extern @c "raylib.h" ::  {}
+// so there is no need to import it
+// but if you import it
+// you will can use @c"raylib.h"::
+// but we may allow to use @c"raylib.h"::
+// without the need to import it or declare it in the extern block
+// but you will need to use the new syntax struct Rectangle {...} as @c"raylib.h"::Rectangle;
+// for fn we will allow to use the new syntax , but maybe hard
+
+
+
+macro _x_ @[ffi:str]&[::][[
+    scope : expr
+]] -> {
+    println("macro ffi_scope name : ",ffi);
+    return in {
+        scope;
+    }
+    println("macro ffi_scope name : ",ffi);
+}
+x := @html [10];
+// ->
+{
+    println("macro ffi_scope name : ","html");
+}();
+x := 10;
+{
+    println("macro ffi_scope name : ","html");
+}();
+macro _x_ @[ffi:str]&[::][[
+    scope : expr
+]] -> {
+
+    in {
+    println("macro ffi_scope name : ",ffi);
+    }
+    return in {
+        scope;
+    }
+    in {
+    println("macro ffi_scope name : ",ffi);
+    }
+}
+x := @html [10];
+// ->
+
+println("macro ffi_scope name : ","html");
+x := 10;
+println("macro ffi_scope name : ","html");
+// any opretion happen outside the in inject block must be at compile time
+macro _x_ @[ffi:str]&[::][[
+    scope : expr
+]] -> {
+    ffi = "." + ffi;
+    in {
+    println("macro ffi_scope name : ",ffi);
+    }
+    return in {
+        scope;
+    }
+    in {
+    println("macro ffi_scope name : ",ffi);
+    }
+}
+x := @html [10];
+// ->
+
+println("macro ffi_scope name : ",".html");
+x := 10;
+println("macro ffi_scope name : ",".html");
+macro _x_ @[ffi:str]&[::][[
+    scope : int32
+]] -> {
+    ffi = "." + ffi;
+    println("macro ffi_scope name : ",ffi);
+    return scope;
+}
+x := @html [10];
+// ->
+fn x_macro(ffi : str , scope : int32) -> {
+    ffi = "." + ffi;
+    println("macro ffi_scope name : ",ffi);
+    return scope;
+}
+x := x_macro("html",10);
+
+@compile :: macro _x_ @[ffi:str]&[::][[
+    scope : int32
+]] -> {
+    ffi = "." + ffi;
+    @compile::print("macro ffi_scope name : ",ffi);
+    return scope;
+}
+x := @html [10];
+// ->
+x := 10; // "macro ffi_scope name : .html" at compile time
+
+@compile :: macro _x_ @[ffi:str]&[::][[
+    scope : expr
+]] -> {
+    ffi = "." + ffi;
+    @compile::print("macro ffi_scope name : ",ffi);
+    return in {
+        scope;
+    };
+}
+x := @html [10];
+// ->
+x := 10; // "macro ffi_scope name : .html" at compile time
+
+@compile :: macro _x_ @[ffi:str]&[::][[
+    scope : expr
+]] -> {
+    ffi = "." + ffi;
+    in {
+    @compile::print("macro ffi_scope name : ",ffi);
+    }
+    return in {
+        scope;
+    };
+}
+
+arr[] := [...(1..10)];
+arr[] := [...1..10];
+arr[] := [...(1..10,2)];
+arr[] := [...1..10,2];
+arr[] := 0..10;
+arr[] := 0..10,2;
+// we will add a new compile access overload
+// that will take ident as a param
+@compile :: {
+set access<T>(T, ident) -> unknown*;
+}
+Blueprint X {
+    int32 x;
+    int32 y;
+}
+w := X {
+    x = 10;
+    y = 20;
+};
+c := @compile::access(w, x);
+
+// we will add a way to define a ffi objects and fn through Document
+// so we will allow to use it like this
+c := @c #{
+    typedef struct {
+        int x;
+        int y;
+    } X;
+    int add(X a, X b) {
+        return a.x + b.x;
+    }
+};
+extern @c(c) :: {
+    struct X {
+        int x;
+        int y;
+    };
+    fn add(X, X) -> int32;
+};
+
+// for making alias objects
+set str == char[];
+struct Dog {
+    str name;
+    int32 age;
+};
+struct Cat {
+    str name;
+    int32 age;
+};
+set Dog == Cat;
+// Cat and Dog have the same fields then they are equal in (fields) and (fields only)
+// that will allow us to impl for a one type of them and will be added to the other
+// that will allow us to impl the Cat and Dog in the same block
+impl Cat, Dog {
+    fn print() -> void {
+        println(this.name, " is ", this.age, " years old");
+    }
+};
+Cat c = Cat {
+    name = "cat";
+    age = 10;
+};
+Dog d = Dog {
+    name = "dog";
+    age = 10;
+};
+c.print(); // cat is 10 years old
+d.print(); // dog is 10 years old
+// that will fix some problems and make it easier and faster
+// also we may add a way to check if they are really similar
+// actually set a type to be equal to another  type will may result in error
+// we may add
+//todo: fix at compile methods and fns
+//! detect_execution_mode() : donnot work as expected
+//! it is not working at all
+
+// ==========================================
+// ROADMAP & COMPILER ARCHITECTURE TODOs
+// ==========================================
+// 1. Compiler Warning & Dead Code Cleanup:
+//    - Clean up temporary `#[allow(dead_code)]` attributes and unused underscore suppressions across compiler passes.
+//    - Eliminate all compiler warning noise so builds are 100% clean.
+//
+// 2. detect_execution_mode Overhaul:
+//    - Architectural refactoring of detect_execution_mode to cleanly distinguish between:
+//      * FullyCompilable (pure compile-time only)
+//      * DualMode (pure Lama functions callable both at comptime and emitted for runtime)
+//      * Mixed (contains static comptime branches/validations alongside runtime logic)
+//      * RuntimeOnly (calls FFI/external C functions/system calls)
+//
+// 3. Web Compiler & Full DOM Stack:
+//    - Advance src/std/html.lc to become a complete, robust HTML compiler supporting complex templates, large bodies, and full validation.
+//    - Implement dedicated mini-parsers for CSS (src/std/css.lc) and JS (src/std/js.lc) following the html.lc slot & AST pattern.
+//
+// 4. FastReact Framework Automation:
+//    - Build an interrupter / micro-parser for FastReact to automatically handle slot injection and reactive DOM updates without manual boilerplate.
+//    - Core Philosophy: Fastest execution, least development effort, and minimum lines of code.
+//
+// 5. In-Place Blocks ({{ ... }}) & Template / Document String Injection:
+//    - Semantics: In-place expressions and in-place blocks share the exact same underlying execution model.
+//    - Control Flow: In-place blocks support full control flow (e.g. `for` loops inside `{{ for item in items { ... } }}`).
+//    - Stringification & Injection via `display` Handle:
+//      * When injecting components/structures (e.g., `header`) into a template (e.g., `page`):
+//        Any injected object MUST be stringified via its `display` handle (`.display()`). (RULE: Strictly no `as_str`).
+//      * The returned string is injected into the dynamic foreign template string.
+//      * The foreign block parses this dynamic string into a `Document`, natively injecting it into the target document structure.
+//    - HTML Parser Alternative Syntax:
+//      * Support alternative block syntax in HTML templates to establish slots while keeping the slots switcher in the HTML parser fully intact.
+//
+// 6. Structural Equivalence (set Dog == Cat;):
+//    - Equivalence Criteria: Subtyping/aliasing is determined STRICTLY by field types and memory layout order, NOT by field names.
+//    - Memory Model: Matches C struct memory offsets (offset 0 type T1, offset 4 type T2, etc.).
+//    - Interoperability: Allows passing `Dog` directly where `Cat` is expected with zero cast overhead, and enables shared `impl Cat, Dog` blocks.
+//
+// 7. Struct Capabilities Expansion & Native `share` Feature:
+//    - Bring the `share` feature from `blueprint` into `struct` (`share <field> if (<cond>) [ { ... } ]`).
+//    - Goal: Reduce reliance on `blueprint` by unifying all blueprint capabilities into `struct`.
+//    - Native Lama semantics: `share` is not C++ `shared_ptr`; it is Lama's native copy/reference lifecycle rule as defined in `src/std/types/types.lc`.
+//
+// 8. Official Native C Backend:
+//    - Top priority for this week: Finalize the official Native C backend to deliver a pure, zero-dependency, ultra-fast native backend.
+
+
+// we may add a feature for making a fn a method of a type (UFCS)
+// if the first arg (param) has the type of the object
+// that will not work with generics
+// ex :
+fn add(a : int32 , b : int32) -> int32 {
+    return a + b;
+}
+a := 10;
+b := 20;
+c := a.add(b); // that how it will work
+
+// we will see if the lang really need classes
+
+// we will do genarics , const can be at compile time
+// we need to make sure leave is working as plan
+// we will add exit
+// leave is for leaving the parent scope , exit for exiting the hole program
+enum Do {
+    Leave,
+    Exit,
+}
+fn i_have_leave(d : Do) -> void {
+    if(d == Do::Leave){
+        leave;
+    }else if (d == Do::Exit) {
+        exit 69; // maybe exit(69)
+    }
+}
+
+// __FILE__
+set this as File; //typeof File = Document
+typeof(global) == Document::Fast  // true
+
+// we maybe can make a new thing for c "__FILE__"
+// we will use C99 as the stander backend
+// so we may do like in D and Zig
+// we allow using c as ffi
+// but we can for all of our stable backends (c++ , C in future)
+// use C dircitily actually we can do that with many lang through the system we made (FFI Scopes Macros)
+// if we used and insert the inner in a file and compile it and linked
+// static to replace @compile
+// unified handle for ops
+// rename the whole prgct
+// override for iter (to allow to make a version that support mutRef)
+// ex :
+for mutRef<int> el in arr {
+
+}
+for int el in arr {
+
+}
+// if you do this
+for el in arr {
+
+} // we will make a way to make a version to be the defualt
+// we will make all the handles to be a compile type Macros
+// when we impl an enum varinant with no val
+enum X : str {
+    ["Y"] = Y,
+    ["Z"] = Z,
+}
+impl X::Y {
+    fn print() {
+         print(this); // Y from the value of the index
+    }
+}
+
+// todo: through (<name>=<value>) , we can interrapt the call , ex :
+fn i_take_many_nd_def(x : int , y : int , z : int , a := 10 , b := 20 , c := 30) -> void {
+    println(x , y , z , a , b , c);
+}
+i_take_many_nd_def(1 , 2 , 3 , 4 , 5 , 6); // 1 2 3 4 5 6
+i_take_many_nd_def(1 , 2 , 3 , c = 6); // 1 2 3 10 20 6
+// that will work with any parm
+set exit *[int32] -> void; // exit(69) , exit{69} , exit[69] , exit<69> or exit 69 , not sure exit|69|
+// add window  in the html api
+// we choose to use undefined ; the plan was to delete them in the runtime
+// and we will implement that in this version
+// we use Gamma then Beta then Alpha then Stable (release)
+// it is reversed from the normal way of naming the versions
+// also we will name the versions like this in future
+// v0.1.16g1 , (0 for the major updates ).(1 for the minor updates ).(16 for the patch updates )(g for the gamma version )(1 for the git commit number)
+// gamma updates : fixes for the last release
+// beta updates : small needed features from last release and some fixes for gamma updates
+// alpha updates : new features and some fixes for beta updates
+// stable updates (release) : some fixes , stablization , enhancements for last updates (g , b, a) and needed sacandary things for compiler and the lang (ex : installer , website (docs) , etc..)
+// for identfing the stablity of the updates if it unstable , we will add (ns) if it not stable or (nf) if it not finished or (nsnf) if it not stable and not finished
+// so for the coming update (this) will be v0.1.6a3nf
+// undefined :
+// as we said any var with undefined value is not defined
+// so if you have a code like this what will happen ?
+ int x = 10;
+ b := true;
+ if(b){
+    x = undefined;
+ }else{
+    x = 20;
+ }
+ println(x);
+// we said before undefined var will be removed from the runtime
+// how we will handle this ?
+// we may make a runtime representation for undefined var or throw a compile error for that
+// if we make a representation for it :
+// we that sound like a bad idea
+// but we may make it runtime (or mix) and if the var is undefined in any moment in runtime
+// it will have some unique behavior
+// so in the first ex
+// we can do this in the if-block
+if(b){
+    x = undefined;
+    char y = undefined;
+    if(y == x){
+        println("unique behavior only for undefined vars");
+        // so any type will maybe have a undefined flag and get/set methods for it
+        // and in the pre-gen == handle
+        // will check first (this.undefined == true && this.undefined == true )?  true : false ;
+    }
+ }else{
+    x = 20;
+}
+// that will be also bad and will take alot of memory and time (at runtime)
+// for sure we have a comtime for it (undefined())
+// i really don't know what to do with it
+// also may (x == y is true) is a unexpected behavior for some jerks
+// if we make it a compile time error :
+// it -yes- is easier and understandable but i think we can make some thing better for it
+// so we *undefined may a comtime val*
+// we will make a three varaints for undefined :
+// the optimizer we will make it must make Dead Code Elimination any way so no need to link undefined to it
+// so to be clear we will not add a varaint for undefined
+// we will add null (again) *null will be good for making a low level code and for some cases and you have the Option<T>*
+// maybe unsafe (we need unsafe)
+// null for (raw_ptr and address only)
+
+// more meta-programming features (we are going to make most of the lang depend on meta-programming) to make it faster and more flexible and more powerful
+// all of the handles will be replaced with a certain macro
+// if we having :
+int i = 10;
+println(++i);
+// that will change while the compile time to be like this :
+int i = 10;
+i = i + 1;
+println(i);
+// so the handle for ++ will a macro will inject an line before or after for doning the needed operation
+// but what if we return the value of the ++i or i++ ?
+fn x() -> int {
+    int i = 10;
+    return i++; // that will return 10 normaly
+}
+// what if we have a ref or a ptr for i , then we need to make sure the value of i is updated after the return
+// i need to check how the c/c++ handle it and how the rust handle it and how the zig handle it
+// the best way i think we will do : we will make a temp var for the old val of i ,
+// like this :
+fn x(n : mutRef<int>) -> int {
+    return n++;
+}
+// after the macro injection it will be like this :
+fn x(n : mutRef<int>) -> int {
+    int temp = n;
+    n = n + 1;
+    return temp;
+}
+// for loops and ifs :
+mutRef<int> i = 10;
+while(i++ < 20) {
+    println(i);
+}
+// that will be like this :
+mutRef<int> i = 10;
+while(i < 20) {
+    i = i + 1;
+    println(i);
+} // so any change in the condition for the loops will be injected
+// at the end of the loop or after the condition check that depends on if it ++i or i++
+if(i++ < 20) {
+    println(i);
+}
+// that will be like this :
+if(i < 20) {
+    println(i);
+}
+i = i + 1;
+// and for ++i :
+if(++i < 20) {
+    println(i);
+}
+// will be like this :
+i = i + 1;
+if(i < 20) {
+    println(i);
+}
+// we must make sue normal macros can do this through (return in {} and in {}) not the pre-ones (built-ins)
+// clean up all the mess (micros)
+
+fn add using insert; // we need to make the syntax easer or make do something else
+macro _map_<K,V> &[map : ident]&{
+  ...[[key : K]&[:][val:V]]
+} -> {
+    //key[] //val[]
+    return in {
+      kay.map((k , i)-> {
+        map.insert(k , val[i]);
+      })
+    }
+}
+
+macro _map_<K,V> [map : ident]{
+    ...[
+        [key  : K]&[:][val: V]
+    ]
+} -> {
+    return in {
+        key.map((k,i)=> {
+            map.insert(k , val[i]);
+        })
+    }
+}
+/*
+        HashMap<char*, int32_t> scores = HashMap<char*, int32_t>();
+        fastlang_array_map_indexed(fastlang_array_create<std::decay_t<decltype(fastlang_string_create_from_ptr("alice"))>>({fastlang_string_create_from_ptr("alice"), fastlang_string_create_from_ptr("bob"), fastlang_string_create_from_ptr("carol")}), ([&](auto k, auto i) {
+            return scores.insert(k, fastlang_array_create<std::decay_t<decltype(90)>>({90, 85, 95})[i]);
+        }));
+*/
+// we will allow to "return in" in a loop
+// so to make the loop run at compile time and make the code cleaner and faster
+#[sealed] macro _map_<K,V> [map : ident]{
+    ...[
+        [key  : K]&[:][val: V]
+    ]
+} -> {
+     int i = 0;
+     for k in key {
+        return in {
+            map.insert(k , val[i]);
+        }
+        i++;
+     }
+}
+//! there is a bug or we need to enhance something
+// in the implementation of the array.map() we was not able to override :
+//map(lambda<k->void>) is treated as map(lambda<k,i->void>) and we need to fix that
+// we need to make sure avery fn with a different arguments will be treated as a different fn and not as the same type "general"
+//! the all of the files in clib is inserted anyway even if we don't use them in the code
+//! and the sqlite3 is always be built and it gave multiples errors stoping the build process
+//! and the build process only works if there is a sqlite3.o which is dum
+//! fixed
+// we need to make sure `fast run` does not build if there is no changes in the code or the dependencies
+// new TokenStream in #{}
+...[] // for repeating at least once
+...[]? // for repeating zero or more times
+ | // maybe for or
+ or // maybe for or
+// we will add attributes for the macros to make it easier to use and more flexible
+// attributes will be also for all the other things in the lang (fn , struct , blueprint , enum , etc..)
+// it will be like this :
+// #[sealed]
+// to make an attribute or to define an existing attribute we will do like this :
+// for existing attributes :
+set sealed -> bool;
+set override(ident) -> bool;
+set impl(...ident) -> bool;
+//! we will remove set
+//! we will finilize the oop system for the lang
+//! we will fix some import (libs) issues
+//! we will make new type or system for making attribute
+//! 1. attributes :
+attribute hello for item : [struct,class] -> {
+    return in {
+        impl item {
+            fn hello() -> void {
+                fmt::println("hello");
+            }
+        }
+    }
+};
+attribute route( mthd : ident , rt : str) for ser : [fn , method] -> {
+// do what even you will do here
+}
+// we may also allow customization on the call of the attributes
+// so to gave a certain fn an attr you will do that like this :
+#[route(GET,"/"),sealed]
+fn index() -> void {};
+// we may allow you to set a macro to be an attr
+// but that will of course set some rules for that
+#[attribute(item : [fn , method])]
+macro inline -> {};
+//! 2. 3. oop , set
+//! set :
+// first : set was made to be a way to reassign a certain var
+// also it was made for to set flags if (true/false)
+// and after some time we deceded we will use it as a way to declare a built-in methods and fns
+// but that was dum , so now we will make it be like this
+public @compile :: {
+    fn typeof<T>(var : T) -> type  //set typeof<T>(T) -> type;
+}
+// as you can see this model is better (and of course what we need to do to make a real lang)
+// first now you can make any type not only fn
+// and also we will requere an var name (that is better to understand what a fn will do)
+// also the early declaration :
+// if you declare a fn at any part of the file and yu forget to actualy implemented that will give an error :
+fn x ( y: int ) -> void;
+// if there if know body for x then that will give an error
+// also it will count as a overload for the fn so if we have something like that
+fn a<T>(b:T) -> void;
+fn a(b:int) -> void;
+// even if a<T> is impl or not that will give an error
+//! 1. 3. oop , attributes
+// attributes can help us alot in oop
+// we used cpp-like oop because the first backend we used is cpp
+// but some oop concepts is done differently in fast or i want it to be so
+// i think we can make it better
+// attributes can be used like this :
+struct Animal {
+    public {
+        int age;
+        str ty;
+    }
+    int id;
+}
+impl Animal {
+    #[abstract] fn speak() -> str { 
+        return (ty + " sound");
+    }
+}
+#[extend(Animal)] struct Cat {
+    // that will inject the methods and the feilds from Animal
+     fn new() -> Cat {
+      return Cat {
+           age = 0;
+           ty = "cat";
+      }
+          } //Cat::new()
+    #[]fn bark() -> str {
+        return this.ty //.
+    }
+}
+// we will remove methods 
+// attributes make every part easrier for us but what abaut the final user :
+// for that we need to improve the type refections 
+// ex :
+// that is working is : 
+
+define UserID = int32;
+define MAX_COUNT = 100;
+// but we need to make sure user can do this :
+define X = #[sealed] macro;
+//or this 
+type X {
+    #[sealed] macro;
+};
+// or we can even use macro 
+macro abstract {body : module} -> {
+    // we will need a way to 
+}
+// enum improvement after we will delete "set"
+// old :
+enum ChangeStepSeq : int32 {
+    set i = 10;
+    A,
+    B,
+    C,
+    [55] = D,
+    set i = 5;
+    E,
+    F,
+}
+// new :
+enum ChangeStepSeq : int32 {
+    [+10];
+    A,
+    B,
+    C,
+    [55] = D,
+    [+5];
+    E,
+    F,
+} // that may be a temp solution
+// also we may add a new feature for enum :
+// if we have an enum like this 
+enum Vocab : str {
+    ["verb"] = Verb(str),
+    ["pronoun"] = Pronouns(str),
+    //...
+    ("noun") = Noun(str),
+}
+// or this
+#[/*whatever the attr that will allow you to set the name of a variant as a index*/] 
+#[/*whatever the attr that will allow you to set the default type to de the same as the default variant*/]
+enum Vocab : str {
+    Verb,
+    //...
+    () = Noun(str),
+}
+//also `set io;` :
+// ^.feild , ^.method() , ^.{}
+#[super(item : struct)]
+macro _self_replace_ &[^][&[.][feild : ident]<...T>(args : ...T)? | &[.]?{bd : block}] -> {
+  if(feild.get_or() != ident()) {
+    if(args){
+        return in {
+            item.feild(...args);
+        }
+    }else{
+        return in {
+            item.feild;
+        }
+    }
+  }else {
+    return in {
+        item {
+            bd
+        };
+    }
+  }
+} 
+
+/*
+    pub const DUMMY: Self = Self {
+        file: FileId(0),
+        lo: 0,
+        hi: 0,
+        ctxt: SyntaxContext::ROOT,
+    };
+*/
+
+fn divide(x : int , y:int) -> (res : int , ok : bool) {
+    if(y == 0) return (0,false);
+    return (x/y , true)
+}   
+Cat kafka = Cat{...cat};
+(r , ok) := divide(0,1);
+(int r , bool ok) = divide(0,1);
+// one-typed 
+int32 j, (k, l) = 10, (20, 30);
+// multy-typed
+int32 j, (float k , bool l) = 10,(3.12 , false);
+// one-typed 
+int ((ele1, ele2), (ele3, ele4), (ele5, ele6)) = (1, 2), (3, 4), 5;
+// multy-typed
+((char[] ele1, Cat ele2), (char ele3, bool ele4), int (ele5, ele6)) = ("cat", Cat { age = 10 , name = "kafka" }), ('c', true), 5;
+// default generic :
+enum Result<T,E = char[]> {
+    Ok(T),
+    Err(E),
+}
+#[generic(void*)]
+fn add<T>(a : T , b : T) -> T {return a +b;}
+#[generic(T : void*)]
+fn add<V>(a : V , b : T) -> T {return a +b;}
+(v , _) := divide(0,1);
+int i = 0;
+for _ in range(0,10) {
+    i++;
+}
+for ele,_ in range(0,10) {
+    i++;
+}
+for ele in range(0,10) {
+    i++;
+}
+macro _for_in_ &for *[ele : ident , ind : ident?] &in *[ arr : ident] &[->]? {body : block} -> {
+    in {
+         $iter := arr-.iter();
+         ele := $iter-.next();
+         usize ind = 0; 
+    }
+    return in {
+        while(!($iter.is_done_iter())){
+            body;
+            ele = $iter-.next();
+            i++;
+        }
+    }
+}
+
+macro _for_in_ &for *[ele : ident , ind : ident?] &in *[ arr : ident] &[->]? {body : block} -> {
+    in {
+         $iter := arr-.iter();
+         ele := $iter-.next();
+        {{
+            if(ind.is_Some()){
+                in {
+                    usize ind = 0;
+                    }
+            }
+        }}
+    }
+    return in {
+        while(!($iter.is_done_iter())){
+            body;
+            ele = $iter-.next();
+            {{
+                if(ind.is_Some()){
+                    in {
+                        i++;
+                    }
+                }
+            }}
+        }
+    }
+}
+
+fn counterMachine() -> {
+    int32 count = 0;
+    int32 max_limit = 5;
+    @step1 -> {
+        count = count + 1;
+        if (count >= max_limit) {
+            goto -> @finish;
+        }
+        goto -> @step1;
+    } [2]; // limit set to 2 so it breaches and triggers error handler
+    @step2 -> {
+        count = count + 1;
+        if (count >= max_limit) {
+            goto -> @finish;
+        }
+        goto -> @step2;
+    } [];
+    @finish -> {
+        leave;
+    } [1];
+    handle -> {
+        fn leave() -> int32 {
+            return count;
+        }
+        fn error(e: labelLimitError) -> int32 {
+            println("Handled limit error on label: ", e.labelname);
+            if (e.labelname == @step1) {
+                goto -> @step2;
+            } else {
+                goto -> @finish;
+            }
+        }
+    }
+}
+fn counterMachine() -> int {
+    try {
+    int32 count = 0;
+    int32 max_limit = 5;
+    @step1 -> {
+        count = count + 1;
+        if (count >= max_limit) {
+            goto -> @finish;
+        }
+        goto -> @step1;
+    } [2]; // limit set to 2 so it breaches and triggers error handler
+    @step2 -> {
+        count = count + 1;
+        if (count >= max_limit) {
+            goto -> @finish;
+        }
+        goto -> @step2;
+    } [];
+    @finish -> {
+        return count;
+    } [1];
+    } catch (e : labelLimitError) {
+            println("Handled limit error on label: ", e.labelname);
+            if (e.labelname == @step1) {
+                goto -> @step2;
+            } else {
+                goto -> @finish;
+            }
+    }
+}
+// old :
+fn f(a: int32, b := 10) // b will be defaulted to 10 and the type will be int32
+fn f(a: int32, b := 10 as int64) // b will be defaulted to 10 and the type will be int64
+// new :
+fn f(a: int32, b : int32 = 10) 
+// old :
+int x = 10;
+x := 20; // x will be 20 and the type will be int32
+// new :
+x : int32 = 20;
+x : int32;
+// old :
+int32 (xy1, xy2), z2 = 10, 20;
+// new :
+(xy1, xy2), z2 : int32 = 10,20;
+// old :
+int32 (x, y, z) = 10, 20, 30;
+// new :
+(x, y, z) : int32 = 10, 20, 30;
+// old :
+int32 j, (float k, bool l) = 10, (3.12, false);
+// new :
+j : int32 ,(k : float, l : bool) = 10, (3.12, false);
+// we must allow the users add whatever flags thay like to the c/c++ compiler
+// T index
+fn index_access(ele : T) -> (usize,bool) {
+    for(usize i = 0 ;i < this.len;i++) {
+        if(ele == this[i]) return (i , true);
+    }
+    return (0 , false);
+}
+[attribute(_:fn)]
+macro static_data (
+    ...[
+        [name : ident]&[:][type : type]
+    ]
+) -> {
+    usize i = 0;
+    for n in name {
+         in {
+             static {
+                 type[i] n;
+            }
+         }
+        i++;
+    }
+}
+attribute no_args for item : [fn] -> {}
+attribute with_arg(arg : ident) for item : [fn] -> {}
+attribute with_args(...args : ident) for item : [fn] -> {}
+attribute with_args_and_types(...[[args : ident]&[:][ty : type]]) for item : [fn] -> {}
+#[attribute(item : fn)] macro must_have (...[[args : ident]&[:][ty : type]]) -> {}
+#[attribute(item : fn)] fn with_n_args(arg : ident) -> unknown {}
+macro &&π -> { 
+    return in {
+        3.14;
+    }
+}
+//&& for unknown tokens
+// &&[] for unknown tokens
+// &#[]
+@compile::{
+    is_active(CompilerFlag) -> bool;
+}
+enum CompilerFlag {
+  Verbose,
+}
+macro _for_in_ &for *[ele : ident , ind : ident?] &in *[ arr : ident] &[->]? {body : block} -> {
+    in {
+         $iter := arr-.iter();
+        {{
+            if(ind.is_Some()){
+                in {
+                    usize ind = 0;
+                    }
+            }
+        }}
+    }
+    return in {
+        while(!($iter.is_done_iter())){
+            ele = $iter-.next();
+            body;
+            {{
+                if(ind.is_Some()){
+                    in {
+                        i++;
+                    }
+                }
+            }}
+        }
+    }
+}
+macro _for_each_local_ &iterate_each [ele: ident] &[,]? [ind: ident]? in [iter: ident] [body: block] -> {
+macro _for_each_local_ &iterate_each [ele: ident , ind: ident?] in [iter: ident] [body: block] -> {
+macro t -> {
+    return in {
+        3.14;
+    }
+}
+macro _t_ -> {
+    return in {
+        3.14;
+    }
+}
+[ele: ident [&[,] ind: ident]?] //false
+[ele : ident][&[,] ind : ident]? //true
+[ele: ident , [ind: ident]?] // true
+[x :int , y : int] // x ,y
+[x:int][y:int] // x y
+[x:int ]&[,][y:int] // x ,y
+macro _for_each_local_
+    &iter
+    [ele_kind: [ele: ident] | &[_]]
+    [&[,] [idx_kind: [ind: ident] | &[_]]]?
+    &in
+    [iter: ident]
+    [body: block]
+-> {
+    return in {
+        usize $index = 0;
+        while (true) {
+            $next := iter-.next();
+            if (!$next.is_some()) {
+                break;
+            }
+            {{
+                match ele_kind {
+                    0 => { in { $(ele) := $next.unwrap(); } }
+                    _ => {}
+                }
+            }}
+            {{
+                if (idx_kind.is_some()) {
+                    match idx_kind.unwrap() {
+                        0 => { in { usize $(ind) = $index; } }
+                        _ => {}
+                    }
+                }
+            }}
+            $index++;
+            body;
+        }
+    };
+}
+#[ignore(UNUSED_VARIABLES)]
+struct Dog {
+  int id;
+  str name;
+  str breed;
+}
+Dog {int _ ; str name ; ..} =  Dog { 
+id = 100 ;
+name = "IHDogs";
+breed = "IHjava"; 
+};
+// time comp hard
+// as_str()
+// laraC lamaC 
+// folders when I 
+// is_empty()
+// slice()

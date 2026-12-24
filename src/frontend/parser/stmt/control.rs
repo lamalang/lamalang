@@ -230,6 +230,7 @@ impl Parser {
 
     //TODO: fix this or remove it and build a better system for it
     pub(crate) fn parse_expression_or_reassignment(&mut self) -> Result<Stmt, String> {
+        let expr_start_span = self.peek().span;
         if let TokenKind::Identifier(name) = self.peek().kind.clone() {
             let next1 = self.tokens.get(self.current + 1).map(|t| &t.kind);
             let next2 = self.tokens.get(self.current + 2).map(|t| &t.kind);
@@ -444,6 +445,13 @@ impl Parser {
                 return Err("Expected ';' after macro call".to_string());
             } else if !block_filled && self.peek().kind != TokenKind::RBrace {
                 return Err("Expected ';' after call statement".to_string());
+            }
+            if sig.is_some() {
+                return Ok(Stmt::CallStmt(Expr::MacroCall {
+                    callee: Box::new(expr),
+                    args,
+                    span: expr_start_span,
+                }));
             }
             return Ok(Stmt::CallStmt(Expr::Call {
                 callee: Box::new(expr),

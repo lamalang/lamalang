@@ -1,0 +1,88 @@
+import std::fmt::*;
+import std::types::collections::pointers::*;
+
+struct Counter -> {
+    public -> {
+        int32 drops = 0;
+    }
+}
+
+struct Tracked -> {
+    public -> {
+        int32 id = 0;
+        Counter* counter = undefined;
+    }
+    handle -> {
+        fn drop() -> void {
+            (*this.counter).drops += 1;
+        }
+    }
+}
+
+impl Tracked -> {
+    fn init(id: int32, counter: Counter*) -> Tracked {
+        this.id = id;
+        this.counter = counter;
+        return this;
+    }
+}
+
+struct Inner -> {
+    public -> {
+        unique<Tracked> item;
+    }
+}
+
+struct Box -> {
+    public -> {
+        unique<Tracked> item;
+        Inner inner;
+    }
+}
+
+fn make_tracked(id: int32, counter: Counter*) -> unique<Tracked> {
+    unique<Tracked> result = new Tracked(id, counter);
+    result.claim();
+    return result;
+}
+
+fn consume(item: unique<Tracked>) -> int32 {
+    return (*item.ptr).id;
+}
+
+fn exercise(counter: Counter*) -> void {
+    unique<Tracked> array_source = make_tracked(11, counter);
+    unique<Tracked> items[1];
+    items[0] = array_source;
+    unique<Tracked> from_array = items[0];
+    bool array_source_moved = true;
+    if (items[0].ptr) {
+        array_source_moved = false;
+    }
+    println("array source moved: ", array_source_moved); // EXPECT: array source moved: true
+    println("array item: ", (*from_array.ptr).id); // EXPECT: array item: 11
+
+    Box box = Box {
+        item = make_tracked(12, counter),
+        inner = Inner { item = make_tracked(13, counter) }
+    };
+    Box* pointer = &box;
+    unique<Tracked> from_deref_field = (*pointer).item;
+    println("deref field item: ", (*from_deref_field.ptr).id); // EXPECT: deref field item: 12
+    unique<Tracked> from_nested_member = box.inner.item;
+    println("nested member item: ", (*from_nested_member.ptr).id); // EXPECT: nested member item: 13
+
+    println("prvalue argument: ", consume(make_tracked(14, counter))); // EXPECT: prvalue argument: 14
+    {
+        unique<Tracked> scoped = make_tracked(15, counter);
+        println("nested block value: ", (*scoped.ptr).id); // EXPECT: nested block value: 15
+    }
+    println("drops before outer scope: ", (*counter).drops); // EXPECT: drops before outer scope: 2
+}
+
+fn main() -> int32 {
+    Counter counts;
+    exercise(&counts);
+    println("drops after edge cases: ", counts.drops); // EXPECT: drops after edge cases: 5
+    return 0;
+}

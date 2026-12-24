@@ -130,9 +130,26 @@ impl Parser {
                         TokenKind::LabelName(label)
                             if !label.eq_ignore_ascii_case("@compile")
                                 && !label.eq_ignore_ascii_case("@sys")
-                                && !label.eq_ignore_ascii_case("@dependency")
                     )
                 {
+                    let has_label_macro = self.macro_patterns.iter().any(|d| {
+                        matches!(
+                            d,
+                            Decl::MacroDecl { pattern, .. }
+                                if matches!(
+                                    pattern.first(),
+                                    Some(MacroPatternItem::LabelParam(_))
+                                )
+                        )
+                    });
+                    if has_label_macro {
+                        let macro_stmt_start = self.current;
+                        if let Some(stmt) = self.try_match_macro_statement()? {
+                            self.check_no_higher_level_decl(&stmt, macro_stmt_start)?;
+                            statement_block.push(stmt);
+                            continue;
+                        }
+                    }
                     let label = self.parse_label_decl(ScopeType::Label)?;
                     if let Decl::LabelDecl { name: label_name, .. } = &label
                         && labels.iter().any(|existing| matches!(existing, Decl::LabelDecl { name: old, .. } if old == label_name))

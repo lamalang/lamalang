@@ -1,7 +1,7 @@
 # State machines
 
 A machine is a stateful scope with fields, labels, and handles for state transitions.
-```rust
+```fast
     machine Traffic -> {
         int32 count;
 

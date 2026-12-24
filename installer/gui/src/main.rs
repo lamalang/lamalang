@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-const LOGO_PNG: &[u8] = include_bytes!("../../assets/fastlang.png");
-const FASTLANG_BINARY: &[u8] = include_bytes!("../../../target/release/fast_lang");
+const LOGO_PNG: &[u8] = include_bytes!("../../assets/lama.png");
+const LAMA_BINARY: &[u8] = include_bytes!("../../../target/release/lama");
 static STDLIB: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../../src/std");
 
 #[derive(Clone, Debug)]
@@ -75,7 +75,7 @@ impl SetupApp {
         let image = image::load_from_memory(LOGO_PNG).expect("embedded logo PNG must be valid");
         let rgba = image.to_rgba8();
         let texture = context.egui_ctx.load_texture(
-            "fastlang-logo",
+            "lama-logo",
             egui::ColorImage::from_rgba_unmultiplied(
                 [image.width() as usize, image.height() as usize],
                 rgba.as_raw(),
@@ -88,7 +88,7 @@ impl SetupApp {
             install_path: home
                 .join(".local")
                 .join("share")
-                .join("fastlang")
+                .join("lama")
                 .to_string_lossy()
                 .into_owned(),
             add_to_path: true,
@@ -96,7 +96,7 @@ impl SetupApp {
             detected,
             compiler_kind,
             compiler_path,
-            cli_name: "fast".to_string(),
+            cli_name: "lama".to_string(),
             install_missing_tools: false,
             install_warning: None,
             logo: texture,
@@ -181,7 +181,7 @@ impl SetupApp {
         ui.horizontal(|ui| {
             ui.image((self.logo.id(), egui::vec2(78.0, 78.0)));
             ui.vertical(|ui| {
-                ui.heading("FastLang Setup");
+                ui.heading("Lama Setup");
                 ui.label("Native compiler installation wizard");
             });
         });
@@ -246,7 +246,7 @@ impl SetupApp {
         ui.checkbox(&mut self.add_to_path, "Add ~/.local/bin to PATH");
         ui.checkbox(
             &mut self.initialize_config,
-            "Initialize ~/.fast/config.toml (never overwrite an existing file)",
+            "Initialize ~/.lama/config.toml (never overwrite an existing file)",
         );
         ui.add_space(10.0);
         ui.label("CLI command name");
@@ -255,7 +255,7 @@ impl SetupApp {
     }
 
     fn draw_progress(&self, ui: &mut egui::Ui) {
-        ui.heading("Installing FastLang");
+        ui.heading("Installing Lama");
         ui.add_space(16.0);
         ui.add(egui::ProgressBar::new(self.progress).show_percentage());
         ui.label(&self.progress_message);
@@ -276,17 +276,17 @@ impl eframe::App for SetupApp {
             ui.add_space(16.0);
             match self.stage {
                 0 => {
-                    ui.heading("Welcome to FastLang");
+                    ui.heading("Welcome to Lama");
                     ui.add_space(8.0);
-                    ui.label("This wizard installs the FastLang compiler and standard library.");
+                    ui.label("This wizard installs the Lama compiler and standard library.");
                     ui.add_space(18.0);
-                    ui.label("This is a preliminary installer prototype prepared with AI assistance. The FastLang logo is original artwork by the project author. FastLang does not endorse or encourage AI-generated content.");
+                    ui.label("This is a preliminary installer prototype prepared with AI assistance. The Lama logo is original artwork by the project author. Lama does not endorse or encourage AI-generated content.");
                 }
                 1 => self.draw_toolchain(ui),
                 2 => self.draw_options(ui),
                 3 => self.draw_progress(ui),
                 _ => {
-                    ui.heading("FastLang is ready");
+                    ui.heading("Lama is ready");
                     ui.add_space(10.0);
                     ui.label(format!("Installed to {}", self.install_path));
                     ui.label(format!("Open a new terminal to use the {} command.", self.cli_name));
@@ -348,7 +348,7 @@ fn install(
     fs::create_dir_all(root.join("bin")).map_err(|error| error.to_string())?;
     fs::create_dir_all(root.join("lib")).map_err(|error| error.to_string())?;
     let binary_path = root.join("bin").join(cli_name);
-    fs::write(&binary_path, FASTLANG_BINARY).map_err(|error| error.to_string())?;
+    fs::write(&binary_path, LAMA_BINARY).map_err(|error| error.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -382,7 +382,7 @@ fn install(
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or_else(|| "Could not determine the current user's home directory".to_string())?;
-        ensure_config(&home.join(".fast").join("config.toml"), compiler)
+        ensure_config(&home.join(".lama").join("config.toml"), compiler)
             .map_err(|error| error.to_string())?;
     }
     set_progress(sender, 0.92, "Saving selected options");
@@ -678,14 +678,14 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!("fastlang-installer-test-{unique}"));
-        let fresh_config = directory.join("fresh").join(".fast").join("config.toml");
+        let directory = std::env::temp_dir().join(format!("lama-installer-test-{unique}"));
+        let fresh_config = directory.join("fresh").join(".lama").join("config.toml");
         assert!(ensure_config(&fresh_config, "g++").unwrap());
         let generated: toml::Value =
             toml::from_str(&fs::read_to_string(&fresh_config).unwrap()).unwrap();
         assert_eq!(generated["cxx_compiler"].as_str(), Some("g++"));
 
-        let config = directory.join(".fast").join("config.toml");
+        let config = directory.join(".lama").join("config.toml");
         fs::create_dir_all(config.parent().unwrap()).unwrap();
         fs::write(&config, "user-owned config\n").unwrap();
 
@@ -700,7 +700,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!("fastlang-stdlib-test-{unique}"));
+        let directory = std::env::temp_dir().join(format!("lama-stdlib-test-{unique}"));
         let (sender, _receiver) = std::sync::mpsc::channel::<super::InstallEvent>();
         let mut copied = 0;
         super::copy_directory(
@@ -713,7 +713,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(directory.join("collections/collections.fast").is_file());
+        assert!(directory.join("collections/collections.lc").is_file());
         assert!(directory.join("clib/sqlite3.c").is_file());
         assert!(!directory.join("clib/sqlite3.o").exists());
         assert!(copied > 0);
@@ -738,7 +738,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "FastLang Setup",
+        "Lama Setup",
         options,
         Box::new(|context| Ok(Box::new(SetupApp::new(context)))),
     )

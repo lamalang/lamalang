@@ -34,39 +34,7 @@ impl Parser {
             let mut fields = Vec::new();
             while self.peek().kind != TokenKind::RBrace && !self.is_at_end() {
                 if self.peek().kind == TokenKind::Share {
-                    self.advance(); // consume 'share'
-                    let target_name =
-                        self.get_identifier("Expected target field name after 'share'")?;
-                    let condition = if self.peek().kind == TokenKind::If {
-                        self.advance(); // consume 'if'
-                        self.consume(TokenKind::LParen, "Expected '(' after 'if'")?;
-                        let expr = self.parse_expression()?;
-                        self.consume(TokenKind::RParen, "Expected ')' after share condition")?;
-                        Some(expr)
-                    } else {
-                        None
-                    };
-                    let then_block = if self.peek().kind == TokenKind::LBrace {
-                        self.advance(); // consume '{'
-                        let mut stmts = Vec::new();
-                        while !self.is_at_end() && self.peek().kind != TokenKind::RBrace {
-                            if let Some(stmt) = self.parse_statement(ScopeType::Block)? {
-                                stmts.push(stmt);
-                            }
-                        }
-                        self.consume(TokenKind::RBrace, "Expected '}' at end of share then-block")?;
-                        Some(stmts)
-                    } else {
-                        None
-                    };
-                    if self.peek().kind == TokenKind::SemiColon {
-                        self.advance();
-                    }
-                    share_directive = Some(BlueprintShareDirective {
-                        target_field: target_name,
-                        condition,
-                        then_block,
-                    });
+                    share_directive = Some(self.parse_share_directive()?);
                     continue;
                 }
 
@@ -126,7 +94,7 @@ impl Parser {
             return Err("Syntax Error: Expected '{' after blueprint declaration.".to_string());
         };
 
-        // Match optional semicolon after blueprint block (like tests/20_blueprint.fs: blueprint Point -> {int(32) x; int(32) y;};)
+        // Match optional semicolon after blueprint block (like tests/20_blueprint.lc: blueprint Point -> {int(32) x; int(32) y;};)
         if self.peek().kind == TokenKind::SemiColon {
             self.consume(TokenKind::SemiColon, "Expected ';'")?;
         }
@@ -171,6 +139,44 @@ impl Parser {
             generic_defaults,
             definition,
             share_directive,
+        })
+    }
+
+    /// Parses `share <field> [if (<cond>)] [{ <stmts> }]` — the opt-in
+    /// shared-ownership directive shared by `blueprint` and `struct`
+    /// declarations. The caller must have already peeked `share`.
+    pub(crate) fn parse_share_directive(&mut self) -> Result<BlueprintShareDirective, String> {
+        self.advance(); // consume 'share'
+        let target_name = self.get_identifier("Expected target field name after 'share'")?;
+        let condition = if self.peek().kind == TokenKind::If {
+            self.advance(); // consume 'if'
+            self.consume(TokenKind::LParen, "Expected '(' after 'if'")?;
+            let expr = self.parse_expression()?;
+            self.consume(TokenKind::RParen, "Expected ')' after share condition")?;
+            Some(expr)
+        } else {
+            None
+        };
+        let then_block = if self.peek().kind == TokenKind::LBrace {
+            self.advance(); // consume '{'
+            let mut stmts = Vec::new();
+            while !self.is_at_end() && self.peek().kind != TokenKind::RBrace {
+                if let Some(stmt) = self.parse_statement(ScopeType::Block)? {
+                    stmts.push(stmt);
+                }
+            }
+            self.consume(TokenKind::RBrace, "Expected '}' at end of share then-block")?;
+            Some(stmts)
+        } else {
+            None
+        };
+        if self.peek().kind == TokenKind::SemiColon {
+            self.advance();
+        }
+        Ok(BlueprintShareDirective {
+            target_field: target_name,
+            condition,
+            then_block,
         })
     }
 

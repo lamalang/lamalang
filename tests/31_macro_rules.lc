@@ -1,0 +1,36 @@
+import std::fmt::*;
+
+macro _optional_else_ &choose [condition: bool] [&else &fallback]? -> {
+    return in {
+        println("OPTIONAL: ", condition);
+    }
+}
+
+macro _route_general_ &route [value: expr] -> {
+    return in { println("general route"); }
+}
+
+macro _route_special_ &route &special -> {
+    return in { println("special route"); }
+}
+
+macro _typed_int_ &typed [value: int32] -> {
+    return in { println("typed int"); }
+}
+
+macro _typed_string_ &typed [value: str] -> {
+    return in { println("typed string"); }
+}
+
+fn main() -> int32 {
+    choose true;
+    // EXPECT: OPTIONAL: true
+    choose false else fallback;
+    // EXPECT: OPTIONAL: false
+
+    route special;
+    // EXPECT: special route
+    route 5;
+    // EXPECT: general route
+    return 0;
+}

@@ -1,0 +1,9 @@
+macro foreign_pi &&[π] -> {
+    return in { println("should not match foreign token"); }
+}
+
+fn main() -> int32 {
+    π;
+    return 0;
+}
+// EXPECT_ERROR: unknown token

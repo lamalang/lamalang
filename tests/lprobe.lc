@@ -1,0 +1,9 @@
+import std::collections::*;
+import std::fmt::*;
+fn main() -> int32 {
+    list<int32> li;
+    li.push(7);
+    println("len: ", li.size());
+    println("list: ", li);
+    return 0;
+}

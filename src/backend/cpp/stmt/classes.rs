@@ -715,6 +715,7 @@ impl CodeGenerator {
             layout_fields,
             static_block,
             handle_block,
+            share_directive,
             ..
         } = decl
         {
@@ -814,6 +815,58 @@ impl CodeGenerator {
             if field_access != Visibility::Public {
                 self.emit("public:");
             }
+            // Opt-in `share` directive: emit the same copy-hook and
+            // `ptr`-field smart-pointer members blueprints get. Structs
+            // without the directive keep their exact existing members.
+            if share_directive.is_some() {
+                // `layout_fields` mirrors the field decls; fall back to the
+                // visibility blocks when it was not populated.
+                let field_decls: Vec<&Decl> = if layout_fields.is_empty() {
+                    public_block
+                        .iter()
+                        .chain(private_block.iter())
+                        .chain(protected_block.iter())
+                        .collect()
+                } else {
+                    layout_fields.iter().collect()
+                };
+                let share_fields: Vec<crate::frontend::parser::ast::BlueprintField> = field_decls
+                    .into_iter()
+                    .filter_map(|d| match d {
+                        Decl::VarDecl {
+                            name: fname,
+                            type_node,
+                            ..
+                        } => Some(crate::frontend::parser::ast::BlueprintField {
+                            is_static: false,
+                            name: fname.clone(),
+                            type_node: type_node.clone(),
+                            default_value: None,
+                        }),
+                        Decl::ArrayDecl {
+                            name: fname,
+                            type_node,
+                            ..
+                        } => Some(crate::frontend::parser::ast::BlueprintField {
+                            is_static: false,
+                            name: fname.clone(),
+                            type_node: BaseType::Array {
+                                base_type: Box::new(type_node.clone()),
+                                size: Box::new(None),
+                            },
+                            default_value: None,
+                        }),
+                        _ => None,
+                    })
+                    .collect();
+                self.emit_share_ptr_members(
+                    name,
+                    &share_fields,
+                    generics,
+                    share_directive,
+                    handle_block,
+                );
+            }
             for member in public_block {
                 if !matches!(member, Decl::VarDecl { .. } | Decl::ArrayDecl { .. }) {
                     self.visit_declaration(member);
@@ -875,13 +928,54 @@ impl CodeGenerator {
                 self.emit("    }");
                 self.emit("}");
                 self.emit(&format!("~{}() {{ this->_fastlang_call_drop(); }}", name));
-                if !has_zero_arg_init {
-                    self.emit(&format!("{}() = default;", name));
+                if share_directive.is_none() {
+                    if !has_zero_arg_init {
+                        self.emit(&format!("{}() = default;", name));
+                    }
+                    self.emit(&format!("{}(const {}&) = default;", name, name));
+                    self.emit(&format!("{}& operator=(const {}&) = default;", name, name));
                 }
-                self.emit(&format!("{}(const {}&) = default;", name, name));
-                self.emit(&format!("{}& operator=(const {}&) = default;", name, name));
-                self.emit(&format!("{}({}&& _other) noexcept {{ *this = _other; _other._fastlang_dropped = true; }}", name, name));
-                self.emit(&format!("{}& operator=({}&& _other) noexcept {{ if (this != &_other) {{ this->_fastlang_call_drop(); *this = _other; _other._fastlang_dropped = true; this->_fastlang_dropped = false; }} return *this; }}", name, name));
+                let field_decls: Vec<&Decl> = if layout_fields.is_empty() {
+                    public_block
+                        .iter()
+                        .chain(private_block.iter())
+                        .chain(protected_block.iter())
+                        .collect()
+                } else {
+                    layout_fields.iter().collect()
+                };
+                let move_fields = field_decls
+                    .into_iter()
+                    .filter_map(|decl| match decl {
+                        Decl::VarDecl {
+                            name: field_name,
+                            visibility,
+                            type_node,
+                            ..
+                        } => Some(crate::frontend::parser::ast::BlueprintField {
+                            is_static: *visibility == Visibility::Static,
+                            name: field_name.clone(),
+                            type_node: type_node.clone(),
+                            default_value: None,
+                        }),
+                        Decl::ArrayDecl {
+                            name: field_name,
+                            visibility,
+                            type_node,
+                            ..
+                        } => Some(crate::frontend::parser::ast::BlueprintField {
+                            is_static: *visibility == Visibility::Static,
+                            name: field_name.clone(),
+                            type_node: BaseType::Array {
+                                base_type: Box::new(type_node.clone()),
+                                size: Box::new(None),
+                            },
+                            default_value: None,
+                        }),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                self.emit_drop_move_ops(name, &move_fields);
             } else if !has_zero_arg_init {
                 self.emit(&format!("{}() = default;", name));
             }

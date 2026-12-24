@@ -653,6 +653,26 @@ impl SemanticAnalyzer {
                     };
                     self.current_env.borrow_mut().mark_used(name);
 
+                    let type_str = var_info.type_str();
+
+                    // `T&` is a non-owning immutable reference: `del` is
+                    // meaningless on it (C99 lowers it to `const T*`).
+                    if type_str.ends_with('&') {
+                        return Err(format!(
+                            "Semantic Error: Cannot delete reference '{}' of type '{}'; references are non-owning.",
+                            name, type_str
+                        ));
+                    }
+
+                    // Provenance from a borrowed address means this value
+                    // cannot be deleted as an owner.
+                    if self.memory.borrowed_vars.contains(name) {
+                        return Err(format!(
+                            "Semantic Error: Cannot delete borrowed value '{}'; it does not own the referenced allocation.",
+                            name
+                        ));
+                    }
+
                     // Stage 1: Double-Delete Check
                     if self.memory.deleted_vars.contains(name) {
                         return Err(format!(
@@ -661,7 +681,6 @@ impl SemanticAnalyzer {
                         ));
                     }
 
-                    let type_str = var_info.type_str();
                     let is_pointer_or_ref = type_str.ends_with('*')
                         || type_str.starts_with("array<")
                         || type_str.ends_with("[]")
@@ -883,53 +902,53 @@ impl SemanticAnalyzer {
             }
 
             Stmt::UsingStmt(name) => {
-                if let Some(meta) = self.global_metadata.get(name) {
-                    if let Some(ref variants) = meta.variants {
-                        for v in variants {
-                            let var_symbol = SymbolInfo {
-                                name: v.name.clone(),
-                                kind: SymbolKind::Variable {
-                                    type_node: BaseType::from_str(name),
-                                    editability: Editability::NotEditable,
-                                    is_array: false,
-                                },
-                                visibility: Visibility::Public,
-                                dependencies: vec![],
-                                is_used: false,
-                                is_param: false,
-                                is_uninitialized: false,
-                                is_compilable: false,
-                            };
-                            let _ = self
-                                .current_env
-                                .borrow_mut()
-                                .define(v.name.clone(), var_symbol);
-                        }
+                if let Some(meta) = self.global_metadata.get(name)
+                    && let Some(ref variants) = meta.variants
+                {
+                    for v in variants {
+                        let var_symbol = SymbolInfo {
+                            name: v.name.clone(),
+                            kind: SymbolKind::Variable {
+                                type_node: BaseType::from_str(name),
+                                editability: Editability::NotEditable,
+                                is_array: false,
+                            },
+                            visibility: Visibility::Public,
+                            dependencies: vec![],
+                            is_used: false,
+                            is_param: false,
+                            is_uninitialized: false,
+                            is_compilable: false,
+                        };
+                        let _ = self
+                            .current_env
+                            .borrow_mut()
+                            .define(v.name.clone(), var_symbol);
                     }
                 }
                 let bp_opt = self.current_env.borrow().lookup_blueprint(name);
-                if let Some(bp) = bp_opt {
-                    if !bp.variants.is_empty() {
-                        for v in &bp.variants {
-                            let var_symbol = SymbolInfo {
-                                name: v.name.clone(),
-                                kind: SymbolKind::Variable {
-                                    type_node: BaseType::from_str(name),
-                                    editability: Editability::NotEditable,
-                                    is_array: false,
-                                },
-                                visibility: Visibility::Public,
-                                dependencies: vec![],
-                                is_used: false,
-                                is_param: false,
-                                is_uninitialized: false,
-                                is_compilable: false,
-                            };
-                            let _ = self
-                                .current_env
-                                .borrow_mut()
-                                .define(v.name.clone(), var_symbol);
-                        }
+                if let Some(bp) = bp_opt
+                    && !bp.variants.is_empty()
+                {
+                    for v in &bp.variants {
+                        let var_symbol = SymbolInfo {
+                            name: v.name.clone(),
+                            kind: SymbolKind::Variable {
+                                type_node: BaseType::from_str(name),
+                                editability: Editability::NotEditable,
+                                is_array: false,
+                            },
+                            visibility: Visibility::Public,
+                            dependencies: vec![],
+                            is_used: false,
+                            is_param: false,
+                            is_uninitialized: false,
+                            is_compilable: false,
+                        };
+                        let _ = self
+                            .current_env
+                            .borrow_mut()
+                            .define(v.name.clone(), var_symbol);
                     }
                 }
                 let ns_env_opt = self.current_env.borrow().lookup_namespace(name);
@@ -1065,15 +1084,14 @@ impl SemanticAnalyzer {
             }
         }
         // Check mutability and pointer lifecycle
-        if let Expr::Identifier(name) = target {
-            if let Some(info) = self.current_env.borrow().lookup(name) {
-                if !info.is_editable() {
-                    return Err(format!(
-                        "Semantic Error: Cannot reassign constant '{}'",
-                        name
-                    ));
-                }
-            }
+        if let Expr::Identifier(name) = target
+            && let Some(info) = self.current_env.borrow().lookup(name)
+            && !info.is_editable()
+        {
+            return Err(format!(
+                "Semantic Error: Cannot reassign constant '{}'",
+                name
+            ));
         }
 
         let expr_type = self.visit_expression(value)?;
@@ -1097,12 +1115,26 @@ impl SemanticAnalyzer {
         }
         let target_type = self.visit_expression(target)?;
 
+        if let Expr::Identifier(name) = target {
+            if expr_type.ends_with('&')
+                || matches!(value, Expr::Identifier(source)
+                    if self.memory.borrowed_vars.contains(source))
+            {
+                self.memory.borrowed_vars.insert(name.clone());
+            } else {
+                self.memory.borrowed_vars.remove(name);
+            }
+        }
+
         if target_type.starts_with("address<") || target_type.ends_with('&') {
             return Err(format!(
                 "Semantic Error: Cannot assign to read-only address reference '{}'",
                 target_type
             ));
         }
+
+        // Mutations through immutable address indirections are rejected.
+        self.check_immutable_indirection_target(target)?;
 
         if op == "="
             && !matches!(BaseType::from_str(&target_type), BaseType::Tuple(_))
@@ -1124,6 +1156,45 @@ impl SemanticAnalyzer {
         }
 
         self.verify_type_assignment(&target_type, &expr_type, target)
+    }
+
+    /// Rejects assignment targets that mutate through an immutable address.
+    fn check_immutable_indirection_target(&mut self, target: &Expr) -> Result<(), String> {
+        match target {
+            Expr::UnaryOp { operator, operand } if operator == "*" => {
+                let op_ty = self.visit_expression(operand)?;
+                if op_ty.ends_with('&')
+                    || op_ty.starts_with("address<")
+                    || self.has_immutable_deref_handle(&op_ty)
+                {
+                    return Err(format!(
+                        "Semantic Error: Cannot mutate through immutable reference of type '{}'",
+                        op_ty
+                    ));
+                }
+                Ok(())
+            }
+            Expr::PropertyAccess { object, .. } | Expr::IndexAccess { object, .. } => {
+                let obj_ty = self.visit_expression(object)?;
+                if obj_ty.ends_with('&') || obj_ty.starts_with("address<") {
+                    return Err(format!(
+                        "Semantic Error: Cannot mutate member of immutable reference of type '{}'",
+                        obj_ty
+                    ));
+                }
+                self.check_immutable_indirection_target(object)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn has_immutable_deref_handle(&self, type_name: &str) -> bool {
+        let handle_name = HandleMethods::Deref.as_str();
+        self.current_env
+            .borrow()
+            .lookup_blueprint(type_name)
+            .and_then(|blueprint| blueprint.handle_signatures.get(handle_name).cloned())
+            .is_some_and(|signature| matches!(signature.return_type, BaseType::Address(_)))
     }
 
     // ----------------------------------------------------------

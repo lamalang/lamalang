@@ -113,7 +113,7 @@ not the backend.
 
 ## e) How `deepCopy<T>` will lower in C
 
-**Definition** (`std/std.fast:130-133`):
+**Definition** (`std/std.lc:130-133`):
 ```fast
 public fn deepCopy<T>(val: T) -> T {
     T temp = val-.copy();

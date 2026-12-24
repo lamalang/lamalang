@@ -1,0 +1,30 @@
+// Primitive types and shared ownership counter.
+public enum Backend -> {
+    Cpp,
+    Cranelift,
+    C99, // WE will add it
+    Interpreter,
+}
+
+public enum System -> {
+    Linux,
+    Windows,
+    MacOS,
+}
+
+// Primitive string methods stay in the stdlib method table.  The interpreter
+// only provides the `len` intrinsic; these methods must dispatch like any
+// other `impl` method.
+public blueprint shared -> {
+    int32 owners = 0;
+    bool owns_ptr = false;
+}
+
+public impl shared -> {
+    handle -> {
+        fn share() -> void {
+            this.owners = this.owners + 1;
+        }
+    }
+}
+

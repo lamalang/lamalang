@@ -22,19 +22,22 @@ pub struct DependencyRegistry {
 
 impl DependencyRegistry {
     pub fn config_path() -> PathBuf {
-        if let Ok(custom) = std::env::var("FAST_CONFIG_PATH") {
-            return PathBuf::from(custom);
-        }
-        let base_dir = dirs_fallback();
-        let fast_dir = base_dir.join(".fast");
-        fast_dir.join("config.toml")
+        super::config::GlobalConfig::config_path()
     }
 
     pub fn load() -> Self {
         let mut reg = Self::default();
-        let path = Self::config_path();
-        if path.exists() {
-            if let Ok(content) = fs::read_to_string(&path) {
+        let primary = Self::config_path();
+        let path = if primary.exists() {
+            Some(primary)
+        } else {
+            super::config::GlobalConfig::legacy_config_path().filter(|legacy| legacy.exists())
+        };
+        if let Some(path) = path {
+            if path != Self::config_path() {
+                super::config::warn_legacy_config(&path, &Self::config_path());
+            }
+            if let Ok(content) = fs::read_to_string(path) {
                 let _ = reg.import_from_str(&content);
             }
         }
@@ -276,37 +279,6 @@ pub fn resolve_and_fetch_dependency(
         req_version.or(known.version.as_deref()).unwrap_or("latest")
     );
 
-    // Special offline handling for bundled SQLite3 or C libraries:
-    // If standard library has pre-bundled sqlite3, copy it directly
-    if name == "sqlite3" {
-        let std_dirs = crate::loader::get_std_dirs();
-        let bundled_found = std_dirs.iter().any(|d| {
-            let clib = d.join("clib");
-            let c_file = clib.join("sqlite3.c");
-            let h_file = clib.join("sqlite3.h");
-            if c_file.exists() && h_file.exists() {
-                let _ = fs::copy(&c_file, target_dir.join("sqlite3.c"));
-                let _ = fs::copy(&h_file, target_dir.join("sqlite3.h"));
-                let o_file = clib.join("sqlite3.o");
-                if o_file.exists() {
-                    let _ = fs::copy(&o_file, target_dir.join("sqlite3.o"));
-                }
-                true
-            } else {
-                false
-            }
-        });
-
-        if bundled_found {
-            println!(
-                "  Package '{}' installed from local cache into '{}'",
-                name,
-                target_dir.display()
-            );
-            return Ok(target_dir);
-        }
-    }
-
     // Network download using curl if URL is present
     if !known.url.is_empty() {
         println!("  Downloading '{}' from {}...", name, known.url);
@@ -368,14 +340,4 @@ pub fn resolve_and_fetch_dependency(
     }
 
     Ok(target_dir)
-}
-
-fn dirs_fallback() -> PathBuf {
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        PathBuf::from(home)
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home)
-    } else {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-    }
 }

@@ -1,28 +1,38 @@
 # Installation
 
-## Prerequisites
+## Download a release
 
-The current compiler distribution requires a Rust toolchain to build the compiler and a native C/C++ toolchain for the active backend. The project is moving toward a Pure C99 backend; installation instructions for that backend will become the release-specific default once it is shipped.
+Open the [latest Lama release](https://github.com/lamalang/lamalang/releases/latest) and select the asset for your platform. The release workflow (`.github/workflows/release.yml`) currently publishes:
+
+- Windows setup: `Lama-Setup-*-win64.exe`
+- Debian CLI package: `Lama-Setup-*-linux-x64.deb`
+- RPM CLI package: `Lama-Setup-*-linux-x64.rpm`
+- Portable Linux bundle: `Lama-Setup-*-portable-linux-x64.tar.gz`
+- `SHA256SUMS.txt` checksums
+
+The version is inserted into each asset name at release time, so the latest-release page is the stable link to the generated installers. The Linux `.deb` and `.rpm` packages are headless CLI packages; the portable Linux bundle is built separately with optional GUI installer dependencies.
 
 ## Build from source
 
-    git clone <repository>
-    cd fast_lang
-    cargo build --release
+Building the compiler from source requires Rust:
 
-The resulting compiler binary can be placed on PATH and invoked as fast.
+```text
+git clone https://github.com/lamalang/lamalang.git
+cd lamalang
+cargo build --release
+```
+
+Place the resulting compiler binary on `PATH` as `lama` or invoke it directly. Building Lama programs for native backends also requires the corresponding C or C++ toolchain.
 
 ## Create a project
 
-    fast new hello -y
-    cd hello
-    fast run
+```text
+lama new hello -y
+cd hello
+lama run
+```
 
 ## Toolchain configuration
 
-Use the global .fast/config.toml for the default backend, native compiler, standard-library path, package path, and native library search paths. Use Fast.toml for settings belonging to one project.
-
-## Release packaging
-
-A release package should contain the compiler executable, standard-library sources/runtime files, supported native headers or libraries, and a clear target-platform matrix. The exact layout is release tooling rather than language syntax.
+Use the global `.lama/config.toml` for the default backend, native compiler, standard-library path, package path, and native library search paths; `LAMA_CONFIG_PATH` can override its location. `LAMA_STD_PATH` selects the standard-library directory, whose usual system location is `/usr/share/lama/std`. Use `Lama.toml` for project settings. Existing users can still read `.fast/config.toml`, `FAST_CONFIG_PATH`, `FAST_STD_PATH`, and `/usr/share/fastlang/std`; legacy config paths emit a deprecation warning.
 

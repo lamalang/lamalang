@@ -51,7 +51,7 @@ impl Parser {
                 if let Some(after_tok) = self.token_after_bracket() {
                     if matches!(after_tok.kind, TokenKind::Identifier(_)) {
                         return Err(format!(
-                            "Syntax Error: Invalid array declaration syntax at line {}. In FastLang, declare arrays using 'Type name[]' or 'array<Type> name', not 'Type[] name'.",
+                            "Syntax Error: Invalid array declaration syntax at line {}. In Lama, declare arrays using 'Type name[]' or 'array<Type> name', not 'Type[] name'.",
                             after_tok.line
                         ));
                     }
@@ -760,6 +760,11 @@ impl Parser {
         if let Some(prefix_macro) = self.try_match_prefix_macro()? {
             return Ok(prefix_macro);
         }
+        if matches!(self.peek().kind, TokenKind::Unknown { .. })
+            && let Some(macro_call) = self.try_match_macro_call()?
+        {
+            return Ok(macro_call);
+        }
         match &self.peek().kind.clone() {
             // --- Literals ---
             TokenKind::Super => {
@@ -982,10 +987,13 @@ impl Parser {
                     Ok(Expr::Label(val))
                 }
             }
+            // Prefix unary operators bind looser than postfix (20/21) and
+            // tighter than `as` casts (14) and all binary operators (max 12).
+            // Nested prefixes remain right-associative via `parse_prefix()`.
             // --- Unary: !expr ---
             TokenKind::Not => {
                 self.advance();
-                let operand = self.parse_expr(7)?; // right-binding power = 7
+                let operand = self.parse_expr(16)?;
                 Ok(Expr::UnaryOp {
                     operator: "!".to_string(),
                     operand: Box::new(operand),
@@ -995,7 +1003,7 @@ impl Parser {
             // --- Unary: -expr ---
             TokenKind::Minus => {
                 self.advance();
-                let operand = self.parse_expr(7)?;
+                let operand = self.parse_expr(16)?;
                 Ok(Expr::UnaryOp {
                     operator: "-".to_string(),
                     operand: Box::new(operand),
@@ -1005,7 +1013,7 @@ impl Parser {
             // --- Prefix: ++expr ---
             TokenKind::PlusPlus => {
                 self.advance();
-                let operand = self.parse_expr(7)?;
+                let operand = self.parse_expr(16)?;
                 Ok(Expr::PrefixUpdate {
                     right: Box::new(operand),
                     operator: "++".to_string(),
@@ -1014,7 +1022,7 @@ impl Parser {
             // --- Prefix: --expr ---
             TokenKind::MinusMinus => {
                 self.advance();
-                let operand = self.parse_expr(7)?;
+                let operand = self.parse_expr(16)?;
                 Ok(Expr::PrefixUpdate {
                     right: Box::new(operand),
                     operator: "--".to_string(),
@@ -1023,7 +1031,7 @@ impl Parser {
             // --- Unary: &expr ---
             TokenKind::Ampersand => {
                 self.advance();
-                let operand = self.parse_expr(7)?;
+                let operand = self.parse_expr(16)?;
                 Ok(Expr::UnaryOp {
                     operator: "&".to_string(),
                     operand: Box::new(operand),
@@ -1031,7 +1039,7 @@ impl Parser {
             }
             TokenKind::Multiply => {
                 self.advance();
-                let operand = self.parse_expr(7)?;
+                let operand = self.parse_expr(16)?;
                 Ok(Expr::UnaryOp {
                     operator: "*".to_string(),
                     operand: Box::new(operand),
@@ -1039,7 +1047,7 @@ impl Parser {
             }
             TokenKind::DotDotDot => {
                 let spread_token = self.advance().clone();
-                let operand = self.parse_expr(7)?;
+                let operand = self.parse_expr(16)?;
                 Ok(Expr::Spread {
                     operand: Box::new(operand),
                     line: spread_token.line,
@@ -1236,6 +1244,12 @@ impl Parser {
                 self.advance();
                 Ok(Expr::Identifier("handle".to_string()))
             }
+            TokenKind::Unknown { text, .. } => Err(format!(
+                "Syntax Error: unknown token '{}' outside a balanced #{{...}} TokenStream at line {}, col {}",
+                text,
+                self.peek().line,
+                self.peek().column
+            )),
             // --- Keywords used as identifier expressions (e.g. `flag && check`) ---
             // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
             other => Err(format!(
@@ -1743,6 +1757,7 @@ impl Parser {
                     Ok(Expr::MacroCall {
                         callee: Box::new(Expr::Identifier(name)),
                         args: indices,
+                        span: self.peek().span,
                     })
                 } else {
                     Ok(Expr::IndexAccess {
@@ -1791,6 +1806,7 @@ impl Parser {
                             statements: stmts,
                             final_expr: None,
                         }],
+                        span: self.peek().span,
                     })
                 } else {
                     Ok(Expr::Instantiate {
@@ -2001,7 +2017,7 @@ impl Parser {
                             self.check_no_higher_level_decl(s, stmt_start)?;
                         }
                     }
-                    stmts.extend(list);
+                    stmts.push(Stmt::Splice(list));
                 }
                 Ok(Some(stmt)) => {
                     if self.fn_body_depth > 0 {
@@ -2112,11 +2128,13 @@ impl Parser {
         Ok(Some(Expr::MacroCall {
             callee: Box::new(Expr::Identifier(macro_name)),
             args,
+            span: self.peek().span,
         }))
     }
 
     pub(crate) fn try_match_prefix_macro(&mut self) -> Result<Option<Expr>, String> {
         if let TokenKind::LabelName(lbl) = &self.peek().kind.clone() {
+            let label_span = self.peek().span;
             if self.peek_ahead(1).map(|t| &t.kind) == Some(&TokenKind::DoubleColon)
                 || lbl == "@compile"
                 || lbl == "@sys"
@@ -2146,15 +2164,30 @@ impl Parser {
 
                 let mut args = vec![Expr::LiteralString(label_str.clone())];
 
-                if let Some(MacroPatternItem::BlockParam { .. }) = pattern.get(1) {
+                if let Some(MacroPatternItem::BlockParam { param, .. }) = pattern.get(1) {
+                    let wants_token_stream = matches!(
+                        &param.type_node,
+                        BaseType::Blueprint { name, .. }
+                            | BaseType::Struct { name, .. }
+                            | BaseType::New(name) if name == "TokenStream"
+                    );
+                    let span = self.peek().span;
+                    let mut captured_stream: Option<crate::frontend::lexer::token::TokenStream> =
+                        None;
                     let mut block_text = String::new();
                     match &self.peek().kind {
                         TokenKind::TemplateText(text) => {
                             block_text = text.clone();
+                            captured_stream =
+                                Some(crate::frontend::lexer::token::TokenStream::raw(
+                                    span,
+                                    block_text.clone(),
+                                ));
                             self.advance();
                         }
                         TokenKind::TokenStream(stream) => {
                             block_text = stream.as_str();
+                            captured_stream = Some(stream.clone());
                             self.advance();
                         }
                         _ => {
@@ -2191,20 +2224,31 @@ impl Parser {
                                     }
                                     self.advance();
                                 }
+                                captured_stream =
+                                    Some(crate::frontend::lexer::token::TokenStream::raw(
+                                        span,
+                                        block_text.clone(),
+                                    ));
                             }
                         }
                     }
-                    let final_text = if label_str == "html" {
-                        crate::backend::cpp::expr::transform_fastreact_html(&block_text)
+                    if wants_token_stream {
+                        let stream = captured_stream.unwrap_or_else(|| {
+                            crate::frontend::lexer::token::TokenStream::raw(
+                                span,
+                                block_text.clone(),
+                            )
+                        });
+                        args.push(Expr::TokenStream(stream));
                     } else {
-                        block_text
-                    };
-                    args.push(Expr::LiteralString(final_text.trim().to_string()));
+                        args.push(Expr::LiteralString(block_text.trim().to_string()));
+                    }
                 }
 
                 return Ok(Some(Expr::MacroCall {
                     callee: Box::new(Expr::Identifier(macro_name)),
                     args,
+                    span: label_span,
                 }));
             }
         }

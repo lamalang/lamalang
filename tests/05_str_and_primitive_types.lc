@@ -1,0 +1,186 @@
+// Comprehensive Suite 05: Native 'str' Primitive Type, Char Methods, and Escape Sequences
+import std::string::*;
+import std::fmt::*;
+fn test_str_operations() -> void {
+    str greeting = "Hello";
+    str target = "Lama";
+    str message = greeting + ", " + target + '!';
+    println("Message: ", message); // EXPECT: Message: Hello, Lama!
+
+    char first_ch = greeting[0];
+    char last_ch = greeting[4];
+    println("first: ", first_ch, ", last: ", last_ch); // EXPECT: first: H, last: o
+
+    bool empty_check = message.is_empty();
+    println("is_empty: ", empty_check); // EXPECT: is_empty: false
+
+    str a = "test";
+    str b = "test";
+    str c = "other";
+    bool eq1 = (a == b);
+    bool eq2 = (a == c);
+    println("eq1: ", eq1, ", eq2: ", eq2); // EXPECT: eq1: true, eq2: false
+}
+
+fn test_char_methods() -> void {
+    char c1 = '5';
+    char c2 = 'a';
+    char c3 = 'Z';
+    char c4 = ' ';
+
+    bool d1 = c1.is_digit();
+    bool d2 = c2.is_digit();
+    println("digit: ", d1, " ", d2); // EXPECT: digit: true false
+
+    bool a1 = c1.is_alpha();
+    bool a2 = c2.is_alpha();
+    println("alpha: ", a1, " ", a2); // EXPECT: alpha: false true
+
+    char up = c2.to_upper();
+    char low = c3.to_lower();
+    println("cases: ", up, " ", low); // EXPECT: cases: A z
+
+    bool w1 = c4.is_whitespace();
+    println("ws: ", w1); // EXPECT: ws: true
+}
+
+fn test_numeric_literals() -> void {
+    // Hex literals (upper and lower case prefix and digits)
+    int32 h1 = 0xFF;
+    int32 h2 = 0X1A;
+    int32 h3 = 0xdead;
+    println("hex: ", h1, " ", h2, " ", h3); // EXPECT: hex: 255 26 57005
+
+    // Octal literals
+    int32 o1 = 0o77;
+    int32 o2 = 0O12;
+    println("oct: ", o1, " ", o2); // EXPECT: oct: 63 10
+
+    // Binary literals
+    int32 b1 = 0b1010;
+    int32 b2 = 0B1111_0000;
+    println("bin: ", b1, " ", b2); // EXPECT: bin: 10 240
+
+    // Unsigned integer types with literals
+    uint32 u_val = 0x8000;
+    uint8 u8_val = 0b1111;
+    println("uint: ", u_val, " ", u8_val); // EXPECT: uint: 32768 15
+}
+
+fn test_casting() -> void {
+    float64 f = 5.545;
+    int32 x = 10 + f as int32;
+    println("cast sum: ", x); // EXPECT: cast sum: 15
+
+    int32 val = 65;
+    char ch = val as char;
+    println("cast to char: ", ch); // EXPECT: cast to char: A
+
+    float64 pi = 3.14159;
+    int32 pi_int = pi as int32;
+    println("pi int: ", pi_int); // EXPECT: pi int: 3
+
+    int32 num = 1;
+    bool b = num as bool;
+    println("bool cast: ", b); // EXPECT: bool cast: true
+
+    float64 f2 = 7.89;
+    int32 c1 = cast<int32>(f2);
+    println("method cast: ", c1); // EXPECT: method cast: 7
+
+    int32 c2 = @compile::cast<int32>(12.34);
+    println("compile cast: ", c2); // EXPECT: compile cast: 12
+}
+fn test_string() -> void {
+    string s1 = new string("Hello");
+    string s2 = new string("World");
+    println("s1: ", s1.as_str(), ", s2: ", s2.as_str()); // EXPECT: s1: Hello, s2: World
+}
+fn test_uchar() -> void {
+    uchar u1 = '🔥';
+    uchar u2 = 'ع';
+    println("uchar fire: ", u1, ", ain: ", u2); // EXPECT: uchar fire: 🔥, ain: ع
+    bool eq1 = (u1 == '🔥');
+    bool eq2 = (u1 == u2);
+    println("uchar eq: ", eq1, " ", eq2); // EXPECT: uchar eq: true false
+}
+
+fn test_unicode_strings() -> void {
+    array<uchar> u_msg = u"Hello World 🚀";
+    println("unicode message: ", u_msg); // EXPECT: unicode message: Hello World 🚀
+
+    uchar ch = '🌟';
+    println("single uchar: ", ch); // EXPECT: single uchar: 🌟
+
+    uchar ch2 = u'🔥';
+    println("explicit uchar: ", ch2); // EXPECT: explicit uchar: 🔥
+}
+
+fn test_unicode_concatenation() -> void {
+    array<char> ascii_part = "Hello ";
+    array<uchar> unicode_part = u"World 🚀";
+    array<uchar> combined = ascii_part + unicode_part;
+    println("combined: ", combined); // EXPECT: combined: Hello World 🚀
+}
+
+fn test_str_and_ustr_casting() -> void {
+    // Native ustr variable and casting ustr as str
+    ustr original_u = u"Lama 🚀";
+    println("native ustr: ", original_u); // EXPECT: native ustr: Lama 🚀
+    println("ustr len: ", original_u.len); // EXPECT: ustr len: 6
+    println("ustr[0]: ", original_u[0]); // EXPECT: ustr[0]: L
+
+    str as_utf8 = original_u as str;
+    println("ustr as str: ", as_utf8); // EXPECT: ustr as str: Lama 🚀
+
+    // Native str variable and casting str as ustr
+    str original_s = "Lama";
+    ustr as_unicode = original_s as ustr;
+    println("str as ustr: ", as_unicode); // EXPECT: str as ustr: Lama
+}
+
+fn test_string_interpolation() -> void {
+    int32 count = 42;
+    str name = "hakeem";
+    str s = "Hello {{ name }}, count is {{ count }}!";
+    println("Interpolated: ", s); // EXPECT: Interpolated: Hello hakeem, count is 42!
+
+    str t = #{ Value: {{ count + 8 }} };
+    println("Template: ", t); // EXPECT: Template:  Value: 50
+}
+
+fn test_indexed_char_and_slice_and_fmt() -> void {
+    str line = "a 5";
+    bool idx_alpha = line[0].is_alpha();
+    bool idx_ws = line[1].is_whitespace();
+    bool idx_digit = line[2].is_digit();
+    println("indexed char: ", idx_alpha, " ", idx_ws, " ", idx_digit); // EXPECT: indexed char: true true true
+
+    char sliced[] = line.slice(0, 2);
+    println("sliced len: ", sliced.len); // EXPECT: sliced len: 2
+
+    int32 bin1 = numberfy("0b1010");
+    int32 bin2 = numberfy("-0B1111");
+    println("numberfy bin: ", bin1, " ", bin2); // EXPECT: numberfy bin: 10 -15
+
+    str s_bin = stringify(10, 2, 8);
+    str s_hex = stringify(-1, 16, 4);
+    str s_dec = stringify(-42, 10, 0);
+    println("stringify: ", s_bin, " ", s_hex, " ", s_dec); // EXPECT: stringify: 00001010 FFFF -42
+}
+
+fn main() -> int32 {
+    test_str_operations();
+    test_char_methods();
+    test_numeric_literals();
+    test_casting();
+    test_string();
+    test_uchar();
+    test_unicode_strings();
+    test_unicode_concatenation();
+    test_str_and_ustr_casting();
+    test_string_interpolation();
+    test_indexed_char_and_slice_and_fmt();
+    println("ALL 05_STR_AND_PRIMITIVES TESTS PASSED"); // EXPECT: ALL 05_STR_AND_PRIMITIVES TESTS PASSED
+    return 0;
+}

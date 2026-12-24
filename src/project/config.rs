@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::project::registry::KnownDependency;
 use std::collections::HashMap;
@@ -29,6 +31,22 @@ fn default_compiler() -> String {
     "g++".to_string()
 }
 
+pub(crate) fn warn_legacy_config(path: &Path, replacement: &Path) {
+    static WARNED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    if WARNED
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap()
+        .insert(path.to_path_buf())
+    {
+        eprintln!(
+            "Warning: '{}' is deprecated; move it to '{}'",
+            path.display(),
+            replacement.display()
+        );
+    }
+}
+
 impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
@@ -44,21 +62,35 @@ impl Default for GlobalConfig {
 
 impl GlobalConfig {
     pub fn config_path() -> PathBuf {
-        if let Ok(custom) = std::env::var("FAST_CONFIG_PATH") {
+        if let Ok(custom) = std::env::var("LAMA_CONFIG_PATH") {
             return PathBuf::from(custom);
         }
 
         let base_dir = dirs_fallback();
-        let fast_dir = base_dir.join(".fast");
-        fast_dir.join("config.toml")
+        base_dir.join(".lama").join("config.toml")
+    }
+
+    pub fn legacy_config_path() -> Option<PathBuf> {
+        if let Ok(custom) = std::env::var("FAST_CONFIG_PATH") {
+            return Some(PathBuf::from(custom));
+        }
+        Some(dirs_fallback().join(".fast").join("config.toml"))
     }
 
     pub fn load() -> Self {
-        let p = Self::config_path();
-        if !p.exists() {
+        let primary = Self::config_path();
+        let path = if primary.exists() {
+            Some(primary)
+        } else {
+            Self::legacy_config_path().filter(|legacy| legacy.exists())
+        };
+        let Some(path) = path else {
             return GlobalConfig::default();
+        };
+        if path != Self::config_path() {
+            warn_legacy_config(&path, &Self::config_path());
         }
-        match fs::read_to_string(&p) {
+        match fs::read_to_string(path) {
             Ok(content) => toml::from_str(&content).unwrap_or_default(),
             Err(_) => GlobalConfig::default(),
         }

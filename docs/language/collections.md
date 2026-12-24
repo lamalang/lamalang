@@ -17,7 +17,7 @@ to generic or variadic functions.
 
 ```fast
 str greeting = "Hello";
-str message = greeting + ", FastLang!";
+str message = greeting + ", Lama!";
 println(message);
 ```
 

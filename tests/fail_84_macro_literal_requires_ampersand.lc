@@ -1,0 +1,8 @@
+macro _bad_literal_ in [value: int32] -> {
+    return in { value; }
+}
+
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: literal macro pattern token

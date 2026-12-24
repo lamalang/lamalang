@@ -32,5 +32,5 @@ MathOps::NestedOps::mul(2, 3);
 
 ## Native modules
 
-Native headers and declarations use the FFI forms described in [Foreign functions](ffi.md). A module can expose a FastLang wrapper around a native API so application code does not depend on raw C declarations.
+Native headers and declarations use the FFI forms described in [Foreign functions](ffi.md). A module can expose a Lama wrapper around a native API so application code does not depend on raw C declarations.
 

@@ -1,0 +1,165 @@
+// Lama Standard Library: Core Prelude, types and error included
+import std::types::*;
+import std::error::*;
+using types;
+
+public enum CompilerFlag -> {
+    Debug,
+    Release,
+    Test,
+    Benchmark,
+    Verbose,
+}
+
+
+public @compile :: {
+
+    fn typeof<T>(val: T) -> type;
+    fn sizeof<T>(val: T) -> uint32;
+    fn rand<T>() -> T;
+    fn rand<T>(max: T) -> T;
+    fn rand<T>(min: T, max: T) -> T;
+    fn rand<T>(min: T, max: T, step: T) -> T;
+    fn print<...T>(...args: T) -> void;
+    fn input() -> str;
+    fn open(path: str) -> auto;
+    fn write(path: str, data: auto) -> void;
+    fn write(data: auto) -> void;
+    fn eval(code: str) -> void;
+    fn extract(code: str) -> expr;
+    fn ident(expr: expr) -> ident;
+    fn create_ident(name: str) -> ident;
+    fn toml(path: str) -> auto;
+    // fn time() -> auto;
+    fn insert_dependency(path: str) -> void;
+    fn transform_fastreact_html(input: str) -> str;
+    fn backend() -> Backend;
+    fn is_comptime() -> bool;
+    fn is_active(flag: CompilerFlag) -> bool;
+    fn runtime() -> bool;
+    fn system() -> System;
+    fn monotonic_ns() -> int64;
+    fn sleep_ms(ms: int64) -> void;
+    impl type<T> -> {
+        fn printable() -> bool;
+        fn as_str() -> str; 
+        fn pointer() -> bool;
+        fn array() -> bool;
+        fn constant() -> bool;
+        fn undefined() -> bool;
+        fn runtime() -> bool;
+        fn comptime() -> bool;
+        fn has_handle(h: char[]) -> bool;
+        fn has_handle(h: type) -> bool;
+        fn has_handle(h: char[], ty: type) -> bool;
+        fn has_method(method: char[]) -> bool;
+        fn has_method(method: type) -> bool;
+        fn has_method(method: char[], ty: type) -> bool;
+        fn has_field(field: char[]) -> bool;
+        fn has_field(field: type) -> bool;
+        fn has_field(field: char[], ty: type) -> bool;
+        fn primitive() -> bool;
+        fn throwable() -> bool;
+        fn shareable() -> bool;
+        fn copyable() -> bool;
+        fn defaultable() -> bool;
+        fn default() -> T;
+        fn castable() -> bool;
+        fn castable_to(target: type) -> bool;
+        fn size() -> uint32;
+        fn name() -> str;
+        fn kind() -> str;
+        fn fields() -> MemberType[];
+        fn methods() -> MemberType[];
+        fn params() -> MemberType[];
+        fn return_type() -> type;
+        fn body() -> TokenStream;
+        fn attrs() -> str[];
+        fn prepend_fields(...fields: MemberType) -> void;
+        fn add_field(name: str, ty: type) -> void;
+        fn prepend_body(code: TokenStream) -> void;
+        fn append_body(code: TokenStream) -> void;
+        fn add_attr(name: str, ...args: expr) -> void;
+        fn remove_attr(name: str) -> void;
+        fn replace(code: TokenStream) -> void;
+    }
+    impl type<&T> {
+        fn on_heap() -> bool;
+        fn on_stack() -> bool;
+    }
+    /*
+    impl type<function> {
+    set has_leave() -> bool;
+    }
+    */
+    fn cast<Target, Source>(val: Source) -> Target {
+        if (!Source.primitive()) {
+            throw new Error("casting not supported for non primitive types");
+        }
+        if (!Target.primitive()) {
+            throw new Error("target type is not a primitive type");
+        }
+        if (Source.castable_to(Target)) {
+            return val as Target;
+        } else {
+            throw new Error("Type " + Source.as_str() + " cannot be casted to " + Target.as_str());
+        }
+    }
+    fn rand_range<T>(size: int32) -> T[] {
+        T arr[] = new T[size];
+        for (int32 i = 0; i < size; i = i + 1) {
+            arr[i] = rand<T>();
+        }
+        return arr;
+    }
+
+}
+public macro todo *[msg: str] -> void {
+    return in {
+        throw new Error("TODO: " + msg);
+    };
+}
+
+public fn cast<Target, Source>(val: Source) -> Target {
+    return @compile::cast<Target>(val);
+}
+public fn rand_range<T>(size: int32) -> T[] {
+    return @compile::rand_range<T>(size);
+}
+public fn typeof<T>(val: T) -> type {
+    return @compile::typeof(val);
+}
+
+public fn sizeof<T>(val: T) -> uint32 {
+    return @compile::sizeof(val);
+}
+
+public fn rand<T>() -> T {
+    return @compile::rand<T>();
+}
+
+public fn rand<T>(max: T) -> T {
+    return @compile::rand<T>(max);
+}
+
+public fn rand<T>(min: T, max: T) -> T {
+    return @compile::rand<T>(min, max);
+}
+
+public fn rand<T>(min: T, max: T, step: T) -> T {
+    return @compile::rand<T>(min, max, step);
+}
+
+public fn deepCopy<T>(val: T) -> T {
+    T temp = val-.copy();
+    return temp;
+}
+
+using Option;
+using Result;
+using Backend;
+using System;
+
+public @sys :: {
+    fn exit(code: int32) -> void;
+}
