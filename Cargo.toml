@@ -1,6 +1,6 @@
 [package]
 name = "lamac"
-version = "0.1.6-s3nsnf"
+version = "0.1.6-s4nsnf"
 edition = "2024"
 
 [[bin]]

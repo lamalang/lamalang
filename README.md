@@ -59,7 +59,7 @@ hello/
 
 ### Minimal program
 
-```fast
+```rust
 import std::fmt::*;
 
 fn main() -> int32 {
@@ -72,7 +72,7 @@ fn main() -> int32 {
 
 ### Functions and inference
 
-```fast
+```rust
 fn identity<T>(value: T) -> T {
     return value;
 }
@@ -83,7 +83,7 @@ int32 answer = identity(42);
 
 ### Objects and implementations
 
-```fast
+```rust
 struct Point {
     int32 x;
     int32 y;
@@ -98,7 +98,7 @@ impl Point -> {
 
 ### Enums and matching
 
-```fast
+```rust
 enum Status {
     Pending,
     Active(int32),
@@ -117,7 +117,7 @@ fn describe(status: Status) -> void {
 
 ### Compile-time programming
 
-```fast
+```rust
 fn require_printable<T>(value: T) -> void {
     @compile {
         if (!typeof(value).printable()) {
@@ -129,7 +129,7 @@ fn require_printable<T>(value: T) -> void {
 
 The selected backend and compile-time execution context are separate queries. This pattern follows `tests/30_compiler_flags.lc`:
 
-```fast
+```rust
 import std::document::*;
 
 fn main() -> int32 {
@@ -149,7 +149,7 @@ fn main() -> int32 {
 
 Macros can match syntax and inject code at the call site. This value-returning form follows the tested `double_val` macro in `tests/03_functions_and_overloading.lc`:
 
-```fast
+```rust
 macro double_val(value: int32) -> int32 {
     return in {
         value * 2
@@ -166,7 +166,7 @@ Macro matching is syntactic today. Same-shape captures with different type annot
 
 Foreign tokens can also be matched explicitly. The named macro form keeps its name as an anchor, as exercised by `tests/29_macro_unknown_and_inplace.lc`:
 
-```fast
+```rust
 import std::fmt::*;
 
 macro foreign_pi &&[π] -> {
@@ -183,7 +183,7 @@ fn main() -> int32 {
 
 ### Native interoperability
 
-```fast
+```rust
 extern @c "raylib.h" :: {
     fn InitWindow(width: int32, height: int32, title: str);
 }
@@ -203,7 +203,7 @@ lama --version      Print the compiler version
 
 Source files can select a target explicitly, for example `lama run src/main.lc -b c99`, `-b cpp`, or `-b i` (`interpreter`). The full backend and option list is in the [compiler reference](docs/compiler.md).
 
-Project configuration lives in `Lama.toml`. It defines package metadata, the entry point, backend selection, dependencies, scripts, and native link flags. Existing external projects may continue using `Fast.toml` and `.fast`/`.fs` source paths; the CLI loads these legacy names with a deprecation warning.
+Project configuration lives in `Lama.toml`. It defines package metadata, the entry point, backend selection, dependencies, scripts, and native link flags. Existing external projects may continue using  `fast.toml` and `.fast`/`.fs` source paths; the CLI loads these legacy names with a deprecation warning.
 
 ## Installers
 
@@ -231,7 +231,7 @@ The documentation is organized into independent pages for:
 - [Macros](docs/language/macros.md)
 - [Compile-time programming](docs/language/compile-time.md)
 - [Memory and cleanup](docs/language/memory.md)
-- [Web and document primitives](docs/language/web.md)
+- [Web and document primitives](docs/stdlib/document.md)
 - [Projects and Lama.toml](docs/projects.md)
 - [Compiler CLI](docs/compiler.md)
 - [Standard library](docs/stdlib.md)

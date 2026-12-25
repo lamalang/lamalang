@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="Language guide section placeholder">
+  <rect width="1200" height="300" fill="#f6f4f2"/>
+  <rect x="0" y="0" width="24" height="300" fill="#6C6362"/>
+  <circle cx="1010" cy="150" r="110" fill="#e7e2df"/>
+  <g fill="#6C6362" transform="translate(986 62)">
+    <rect x="0" y="0" width="112" height="112" rx="26" fill="none" stroke="#6C6362" stroke-width="10"/>
+    <path d="M30 70l22-30 20 22 18-26 20 34" fill="none" stroke="#6C6362" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="72" y="136" font-family="Segoe UI, Arial, sans-serif" font-size="52" font-weight="700" fill="#6C6362">Language Guide</text>
+  <text x="74" y="190" font-family="Segoe UI, Arial, sans-serif" font-size="28" fill="#857b79">Syntax · types · functions · objects · memory · section banner placeholder 1200×300</text>
+</svg>

@@ -46,3 +46,14 @@ src/std/clib/sqlite3.c
 /installer/dist/
 /installer/gui/target/
 !installer/gui/Cargo.lock
+
+
+ASSETS_MANIFEST.md
+# VitePress build output & deps
+node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+
+# Keep VitePress config manifests (in case *.json is ignored above)
+!package.json
+!package-lock.json 

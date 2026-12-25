@@ -1,0 +1,128 @@
+:root {
+  /* Warm amber accent with WCAG-safe contrast on light surfaces */
+  --vp-c-brand-1: #b56316;
+  --vp-c-brand-2: #944f0e;
+  --vp-c-brand-3: #7a410b;
+  --vp-c-brand-soft: rgba(181, 99, 22, 0.14);
+  --vp-c-brand-softer: rgba(181, 99, 22, 0.08);
+  --vp-button-brand-bg: #b56316;
+  --vp-button-brand-hover-bg: #944f0e;
+  --vp-button-brand-active-bg: #7a410b;
+  --vp-button-brand-text: #ffffff;
+
+  /* Light surfaces */
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-alt: #f6f8fa;
+  --vp-c-bg-soft: #f6f8fa;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-text-1: #1e242b;
+  --vp-c-text-2: #4a5560;
+  --vp-c-divider: #d8dee4;
+  --vp-c-border: #d0d7de;
+  --vp-nav-bg-color: #ffffff;
+}
+
+.dark {
+  --vp-c-brand-1: #d9822b;
+  --vp-c-brand-2: #e59846;
+  --vp-c-brand-3: #b56316;
+  --vp-c-brand-soft: rgba(217, 130, 43, 0.16);
+  --vp-c-brand-softer: rgba(217, 130, 43, 0.08);
+  --vp-button-brand-bg: #d9822b;
+  --vp-button-brand-hover-bg: #e59846;
+  --vp-button-brand-active-bg: #b56316;
+  --vp-button-brand-text: #161b22;
+
+  /* Dark surfaces match the banner grid background */
+  --vp-c-bg: #0d1117;
+  --vp-c-bg-alt: #161b22;
+  --vp-c-bg-soft: #161b22;
+  --vp-c-bg-elv: #161b22;
+  --vp-c-text-1: #f4efe6;
+  --vp-c-text-2: #c9d1d9;
+  --vp-c-text-3: #9aa5b1;
+  --vp-c-divider: #30363d;
+  --vp-c-border: #30363d;
+  --vp-c-gutter: #0d1117;
+  --vp-nav-bg-color: #0d1117;
+  --vp-code-block-bg: #161b22;
+}
+
+.vp-doc img {
+  border-radius: 8px;
+}
+
+/* Hero visual: cropped llama on the dark slate grid */
+.VPHero .image-container .image-bg {
+  display: none;
+}
+
+.VPHero .image-src {
+  border-radius: 24px;
+  border: 1px solid var(--vp-c-divider);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+.dark .VPHero .image-src {
+  border-color: #30363d;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+}
+
+/* Navbar logo renders at 24px; keep the rounded mark crisp */
+.VPNavBarTitle .logo {
+  border-radius: 6px;
+}
+
+/* The rustdoc link is a full-page, non-SPA target; hide it from the SPA pager */
+a.pager-link[href$="/api/lama/index.html"] {
+  display: none;
+}
+
+.download-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin: 24px 0 12px;
+}
+
+.download-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 20px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-bg-soft);
+  text-decoration: none;
+  transition: border-color 0.2s ease, transform 0.2s ease;
+}
+
+.download-card:hover {
+  border-color: var(--vp-c-brand-1);
+  transform: translateY(-2px);
+}
+
+.download-card-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--vp-c-text-1);
+}
+
+.download-card-sub {
+  font-size: 13px;
+  color: var(--vp-c-text-2);
+}
+
+.download-card-cta {
+  margin-top: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--vp-c-brand-1);
+}
+
+.download-note {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--vp-c-text-2);
+}

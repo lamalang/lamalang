@@ -1,0 +1,14 @@
+{
+  "name": "lama-docs",
+  "private": true,
+  "version": "0.1.6-s3nsnf",
+  "description": "Static documentation site for the Lama programming language",
+  "scripts": {
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs"
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4"
+  }
+}

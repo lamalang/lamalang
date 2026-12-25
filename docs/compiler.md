@@ -1,83 +1,67 @@
-# Compiler and command-line interface
+# Compiler
 
-## Invocation
-
-The compiler executable is `lama` (Rust package `lama_lang`). It can
-run a project command or compile a source file directly:
-
-```text
-lama run
-lama run src/main.lc
-lama build
-lama src/main.lc
-```
-
-Common commands:
-
-| Command | Purpose |
-| --- | --- |
-| `lama new NAME` | Create a project with a `Lama.toml` manifest |
-| `lama init` | Initialize a manifest in the current directory |
-| `lama run` | Compile and execute the project entry point |
-| `lama build` | Compile without executing |
-| `lama clean` | Remove generated build artifacts |
-| `lama lib list` | Show configured native library paths |
-| `lama lib add PATH` | Add a global native library search path |
-| `lama pkg add NAME` | Add a package dependency |
-| `lama pkg install` | Resolve and install package dependencies |
-
-Use `lama --help` for the complete option list. `.lc` is the primary source
-extension; external projects may still load `.fast` and `.fs` files with a
-deprecation warning. `Fast.toml` remains a legacy manifest fallback when
-`Lama.toml` is absent.
-
-## Compiler options
-
-Important options include:
-
-```text
--b, --backend cpp|c99|cranelift|interpreter
--I, --include DIRECTORY
--o, --output PATH
---emit-ast [FILE], --ast
---emit-expanded [FILE]
---emit-cpp, --cpp-only           (C++ backend)
---emit-ir, --print-ir
---aot                            (Cranelift backend)
---target TARGET
---debug, --verbose
---debug-error, --debug-errors
---timings
---clean
--v, --v, --version
-```
-
-`-b i` is an accepted shorthand for the `interpreter` backend. Unsupported options are rejected, and backend-specific options are checked against the selected backend. The version options print `lama <version>` and exit successfully.
+Lama's toolchain is the Rust package `lamac`, which builds the `lama` binary (`0.1.6-s3nsnf`).
 
 ## Compilation pipeline
 
-Conceptually, compilation proceeds through these stages:
+1. **Source loading** — resolve local files, standard library modules (`src/std`), configured include directories, installed `std` locations, and manifest packages.
+2. **Lexing and parsing** — build the AST, including declarations, macro declarations, and executable blocks.
+3. **Macro registration and compile-time evaluation** — evaluate pattern macros and `@compile` blocks against the active backend, configuration, and compiler flags.
+4. **Semantic analysis** — validate types, visibility, handles, inheritance/extension rules, and compile-time invariants.
+5. **Monomorphization and reachability** — instantiate generics and prune unreachable code/libraries.
+6. **Backend emission** — interpret the program, emit C99, emit C++20, or attempt Cranelift AOT compilation.
+7. **Native build** — compile generated code with the system toolchain (`gcc`/`clang` for C99, `g++` for C++20) and link the C runtime libraries from `src/std/clib`.
 
-1. Source loading and module resolution.
-2. Lexing into Lama tokens.
-3. Parsing into the Lama AST.
-4. Declaration and macro registration.
-5. Compile-time evaluation and AST expansion where requested.
-6. Semantic analysis and type checking.
-7. Reachability and generated-code preparation.
-8. Backend code generation and native linking.
+Macro expansion happens before code generation, so macros can produce declarations, statements, expressions, or compile-time diagnostics. See [Macros](language/macros.md) and [Compile-Time Execution](language/compile-time.md).
 
-Compile-time expansion happens before final backend generation. A macro or
-compile-time expression must therefore produce a valid result for the later
-semantic and backend stages.
+## Backends
 
-## Diagnostics
+| Backend ID | Aliases | Output |
+| --- | --- | --- |
+| `interpreter` | `i`, `interp` | Tree-walking execution in the `lama` binary. Falls back to C99 for unsupported constructs when the backend was not explicit. |
+| `c99` | — | C source compiled with a C99 compiler. |
+| `cpp` | — | C++20 source compiled with `g++`. Default for builds. |
+| `cranelift` | `native` | Cranelift-based native compilation. Experimental/partial; see [Backends & Known Limitations](backends.md). |
 
-Compiler diagnostics identify the category of failure and, when available, the
-source location. Typical categories are syntax errors, semantic/type errors,
-compile-time errors, native compilation errors, and linker errors.
+Select the backend with `-b`/`--backend` or `package.backend` in `Lama.toml`.
 
-`--debug` enables compiler tracing. `--debug-errors` asks the analyzer to
-collect more semantic errors before stopping. `--verbose` enables verbose
-compiler output.
+## Useful compiler switches
 
+```bash
+lama build src/main.lc -b c99 -o out/hello
+lama build -b cpp --emit-cpp
+lama run src/main.lc -b interpreter
+lama build --ast-out ast.json
+lama build --emit-expanded expanded.lc
+```
+
+Flags are parsed in `src/cli.rs`; see the [CLI Reference](getting-started/cli.md) for every subcommand and option, including current limitations on `--emit-ir` and `--target`.
+
+## Diagnostics and debugging
+
+- `--debug` enables debug-oriented compilation metadata and verbose build messages.
+- `--verbose` enables verbose compiler output and the `Verbose` compile-time flag.
+- `--debug-error` / `--debug-errors` enable detailed error output.
+- `--timings` prints phase timing information.
+- `--ast`, `--ast-out`, and `--emit-expanded` inspect parsing and macro expansion.
+
+Source files may use `.lc` as well as the legacy `.fast` and `.fs` extensions. Legacy manifest names `Fast.toml`/`fast.toml` are still recognized by the manifest loader.
+
+## Compiler API documentation (Rustdoc)
+
+The compiler crate is `lamac`. Generate the API reference locally with:
+
+```bash
+cargo doc --no-deps --open
+cargo doc --no-deps --document-private-items --open
+```
+
+<script setup>
+import { withBase } from 'vitepress'
+</script>
+
+The binary target is named `lama`, so rustdoc writes `target/doc/lama/index.html`. The documentation site publishes the same output at:
+
+- <a :href="withBase('/api/lama/index.html')" target="_self">Compiler API Docs (Rustdoc)</a>
+
+The deploy workflow runs `cargo doc --no-deps` and copies `target/doc/*` into `docs/.vitepress/dist/api/` before it uploads the Pages artifact.

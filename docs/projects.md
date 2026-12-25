@@ -1,9 +1,6 @@
 # Projects and `Lama.toml`
 
-Lama projects use a `Lama.toml` manifest. The compiler looks for it in the
-current directory and then in its parents. `Fast.toml` and `fast.toml` remain
-legacy fallbacks and produce a deprecation warning; `Lama.toml` takes priority
-when both names exist.
+Lama projects use a `Lama.toml` manifest. The compiler looks for it in the current directory and then in parent directories. `Fast.toml` and `fast.toml` are still accepted as legacy fallbacks with a deprecation warning; `Lama.toml` takes priority when both exist.
 
 ## Minimal manifest
 
@@ -16,10 +13,10 @@ main = "src/main.lc"
 backend = "cpp"
 ```
 
-`type` may be `bin` for an executable package or `module`/`lib` for a library
-package. A binary defaults to `src/main.lc`; a module defaults to
-`src/lib.lc` when `main` is omitted. Legacy `.fast` and `.fs` entry files are
-accepted with a deprecation warning.
+- `type` may be `bin` (`binary`/`app` are accepted aliases) for an executable or `module` (`lib`/`library` are accepted aliases) for a library. `bin` is the default.
+- A binary defaults to `src/main.lc`; a module defaults to `src/lib.lc` when `main` is omitted (the generated manifest still writes `main`).
+- Legacy `.fast` and `.fs` entry files are accepted with a deprecation warning.
+- `backend` is optional; when omitted, builds use the configured default backend (`cpp` by default).
 
 ## Package fields
 
@@ -36,8 +33,7 @@ backend = "cpp"
 link_flags = ["raylib"]
 ```
 
-`link_flags` contains native linker flags or library names required by the
-project. Their interpretation depends on the selected native toolchain.
+`link_flags` contains extra linker flags or library names passed to the native toolchain.
 
 ## Scripts
 
@@ -49,7 +45,7 @@ dev = "lama run"
 release = "lama build --clean"
 ```
 
-Scripts are project conveniences; they do not introduce new language syntax.
+`lama run <script>` looks up the name in this table and runs the associated command. Scripts are project conveniences, not language syntax.
 
 ## Dependencies and paths
 
@@ -62,16 +58,13 @@ packages = "packages"
 libraries = ["native", "vendor"]
 ```
 
-`packages` selects the project-local package directory. `libraries` adds
-project-local native library search paths.
+- `[dependencies]` maps package names to versions. `lama pkg add` and `lama pkg install` update the manifest and fetch/register packages.
+- `[paths] packages` selects the project-local package directory (the scaffold uses `packages`).
+- `[paths] libraries` adds project-local native library search paths.
 
 ## Global compiler configuration
 
-The compiler keeps optional global settings in `.lama/config.toml`. The path
-can be overridden with `LAMA_CONFIG_PATH`; `LAMA_STD_PATH` overrides the
-standard-library location. If the Lama settings are absent, legacy
-`.fast/config.toml`, `FAST_CONFIG_PATH`, `FAST_STD_PATH`, and
-`/usr/share/fastlang/std` are still read with deprecation warnings.
+Optional global settings live in `.lama/config.toml`. Override the path with `LAMA_CONFIG_PATH`, or the standard library location with `LAMA_STD_PATH`. Legacy `.fast/config.toml`, `FAST_CONFIG_PATH`, `FAST_STD_PATH`, and `/usr/share/fastlang/std` are read as deprecated fallbacks.
 
 ```toml
 default_backend = "cpp"
@@ -81,6 +74,6 @@ std_path = "C:/lama/std"
 packages_dir = "C:/lama/packages"
 ```
 
-Global configuration is for toolchain and search-path defaults. Project
-settings in `Lama.toml` take precedence where both are provided.
+The global configuration is for toolchain and search-path defaults. Project settings in `Lama.toml` take precedence where both are provided.
 
+See [CLI Reference](getting-started/cli.md) for `lama new`, `lama init`, `lama lib`, `lama registry`, and `lama pkg`.
