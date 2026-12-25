@@ -37,7 +37,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build VitePress site
-        run: npm install --no-save --no-package-lock vitepress@1.6.4 npx --no-install vitepress build docs
+        run: npm install --no-save --no-package-lock vitepress@1.6.4 npx --no-install vitepress build docs && test -f docs/.vitepress/dist/index.html
         env:
           DOCS_BASE: "${{ steps.pages.outputs.base_path }}/"
 
@@ -51,7 +51,6 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs/.vitepress/dist
-
   deploy:
     environment:
       name: github-pages
