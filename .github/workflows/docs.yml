@@ -37,7 +37,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build VitePress site
-        run: npx --yes vitepress@1.6.4 build docs
+        run: npm install --no-save --no-package-lock vitepress@1.6.4 npx --no-install vitepress build docs
         env:
           DOCS_BASE: "${{ steps.pages.outputs.base_path }}/"
 
