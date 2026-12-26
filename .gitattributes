@@ -1,0 +1,2 @@
+# Keep the vendored LGPL-2.1 text byte-identical on every OS.
+installer/windows/tcc-license/COPYING.LGPL-2.1 text eol=lf
