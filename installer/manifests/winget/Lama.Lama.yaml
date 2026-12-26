@@ -1,0 +1,8 @@
+# Template only. This manifest is not yet published to winget-pkgs.
+# Replace the version and hashes with the values from the release
+# SHA256SUMS.txt before submitting.
+PackageIdentifier: Lama.Lama
+PackageVersion: 0.1.6-s4nsnf
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.6.0

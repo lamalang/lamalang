@@ -2,68 +2,145 @@
 title: Install Lama
 ---
 
-<div class="download-grid">
-  <a class="download-card" href="https://github.com/lamalang/lamalang/releases/latest" target="_blank" rel="noreferrer">
-    <span class="download-card-title">Windows x64</span>
-    <span class="download-card-sub">Lama-Setup-&lt;version&gt;-win64.exe</span>
-    <span class="download-card-cta">Download from GitHub Releases</span>
-  </a>
-  <a class="download-card" href="https://github.com/lamalang/lamalang/releases/latest" target="_blank" rel="noreferrer">
-    <span class="download-card-title">Linux x64</span>
-    <span class="download-card-sub">.deb &middot; .rpm &middot; portable .tar.gz</span>
-    <span class="download-card-cta">Download from GitHub Releases</span>
-  </a>
-</div>
+# Install Lama
 
-<p class="download-note">Direct downloads for every release are on the <a href="https://github.com/lamalang/lamalang/releases/latest">Lama Releases page</a>. macOS is not published as a prebuilt installer yet; build from source or use the Linux x64 package under a compatible environment.</p>
+Pick the release, operating system, architecture, and install method. The
+downloads and one-line commands below match the assets built by the release
+workflow.
+
+<InstallSelector />
 
 ## Verify the install
 
 Open a new terminal after installing:
 
 ```bash
-lama --version   # prints: lama 0.1.6-s3nsnf
+lama --version
 lama --help
+lama update --help
 ```
 
-## Before you start: compiler prerequisites
+## Standalone and USB portable mode
 
-- **Interpreter only:** no C or C++ compiler is needed for supported constructs. If a construct is unsupported and the backend was not set explicitly, the compiler can fall back to the C99 backend, so keep a C compiler available.
-- **C99 backend:** `gcc` or `clang`.
-- **C++ backend (default for builds):** `g++`; builds pass `-std=c++20`.
+The standard library is embedded in the `lama` binary at compile time. You can
+copy only `lama.exe` (or `lama` on Linux/macOS) to an empty folder or a USB
+drive and run interpreter programs that import `std::fmt`, `std::string`, and
+other standard modules. The compiler unpacks the embedded standard library into
+a versioned cache folder on first use:
+
+- Windows: `%LOCALAPPDATA%\lama\std-<version>-<id>`
+- macOS: `~/Library/Caches/lama/std-<version>-<id>`
+- Linux: `$XDG_CACHE_HOME/lama/std-<version>-<id>` or `~/.cache/lama/std-<version>-<id>`
+
+On-disk standard library folders take priority over the embedded copy:
+
+1. `LAMA_STD_PATH` environment variable.
+2. `FAST_STD_PATH` environment variable (deprecated, prints a warning).
+3. `std_path` in the global configuration (`.lama/config.toml`).
+4. Installed paths: `/usr/share/lama/std` and `/usr/local/share/lama/std`.
+5. `src/std` or `std` next to the executable (up to five parent folders).
+6. `src/std` or `std` in the current working directory.
+7. The embedded standard library (unpacked to the cache folder above).
+
+The Windows x64 portable archive (`lama-<version>-windows-x64-portable.zip`)
+has this layout:
+
+```text
+lama.exe
+std/
+tcc/                  (optional; Tiny C Compiler sidecar for C99 only)
+LICENSE
+README.md
+VERSION
+README-PORTABLE.txt
+```
+
+Copy the folder to a USB drive and run `lama.exe hello.lc -b interpreter`.
+If the `tcc/` folder is present, `-b c99` uses it when `gcc` and `clang` are
+not installed. TCC targets C99 only. It is never used for the C++ backend and
+it is never embedded inside `lama.exe`. The official TCC win64 package does
+not ship Windows socket headers (`winsock2.h`), so programs that need the
+Windows `clib` socket/fmt headers may still need `gcc` or `clang`.
+
+### C99 compiler lookup order
+
+The C99 backend picks its compiler in this order:
+
+1. `LAMA_CC`, then `CC`.
+2. `gcc` on `PATH`.
+3. `clang` on `PATH`.
+4. `<exe_dir>/tcc/tcc.exe` on Windows or `<exe_dir>/tcc/tcc` on Linux.
+
+The C++ backend still uses the system C++ compiler.
+
+## C and C++ compiler prerequisites
+
+- **Interpreter only:** no C or C++ compiler is needed for supported
+  constructs. If a construct is unsupported and the backend was not set
+  explicitly, the compiler can fall back to the C99 backend.
+- **C99 backend:** `gcc`, `clang`, or the bundled `tcc` sidecar (C99 only).
+- **C++ backend:** `g++` or `clang++`; builds pass `-std=c++20`.
 - **From source:** a stable Rust toolchain (`cargo`).
-- The Windows installer can detect and offer to install C/C++ build tools when they are missing.
 
-## Install on Windows x64
+## Supported release targets
 
-1. Open the [Releases page](https://github.com/lamalang/lamalang/releases/latest) and download `Lama-Setup-<version>-win64.exe` and `SHA256SUMS.txt`.
-2. Verify the checksum, then run the installer.
-3. The installer installs `lama.exe`, the standard library, the C runtime library, `.lc` file associations, and optional legacy `.fast`/`.fs` associations. It also offers optional setup tasks for PATH and configuration.
+| OS | Architecture | Assets |
+| --- | --- | --- |
+| Windows | x64 | `-windows-x64-setup.exe`, `-windows-x64.zip`, `-windows-x64-portable.zip` |
+| Windows | x86 (32-bit) | `-windows-x86-setup.exe`, `-windows-x86.zip` |
+| Windows | arm64 | `-windows-arm64.zip` |
+| Linux | x64 | `-linux-x64.tar.gz`, `.deb`, `.rpm` |
+| Linux | arm64 | `-linux-arm64.tar.gz`, `.deb`, `.rpm` |
+| Linux | x86 (32-bit) | `-linux-x86.tar.gz` |
+| macOS (CI-built) | arm64 | `-macos-arm64.tar.gz` |
+| macOS (CI-built) | x64 | `-macos-x64.tar.gz` |
 
-## Install on Linux x64
+All file names start with `lama-<version>-`. Checksums for every asset are in
+`SHA256SUMS.txt` on the release.
 
-### Debian/Ubuntu package
+## Updating Lama
 
-```bash
-sudo apt install ./Lama-Setup-<version>-linux-x64.deb
-lama --version
+Installed copies update themselves from GitHub Releases:
+
+```sh
+lama update                  # update to the newest release for this channel
+lama update --check          # show installed and latest version only
+lama update --version v0.1.6-s4nsnf
+lama update --channel stable|prerelease|auto
+lama update --yes            # skip the confirmation prompt
+lama update --from ./lama-0.1.6-s4nsnf-linux-x64.tar.gz
+lama update --from ./lama.zip --sha256 <hex>
+lama update --help
 ```
 
-### RPM package
+- `--check` checks for a newer release without installing it.
+- `--version <tag>` installs or switches to a specific release.
+- `--channel <name>` selects `stable`, `prerelease`, or `auto` (default).
+- `--yes` / `-y` skips the confirmation prompt.
+- `--from <archive>` installs from a local release archive without network.
+- `--sha256 <hex>` gives the expected hash for `--from` when no
+  `SHA256SUMS.txt` is next to the archive.
 
-```bash
-sudo rpm -Uvh ./Lama-Setup-<version>-linux-x64.rpm
-lama --version
-```
+`lama update` verifies the archive SHA-256 before it touches `bin/` or `std/`.
+User files outside the managed items are kept. The portable archive and a lone
+USB copy are not installed layouts, so `lama update` does not modify them.
 
-Both packages depend on the system C/C++ runtime (`libc6`/glibc, `libgcc-s1`/libgcc, and `libstdc++6`/libstdc++). They provide the CLI binary and standard library, not the GUI installer.
+## Package manager templates
 
-### Portable bundle
+Templates for Scoop, winget, Homebrew, and Arch Linux are in
+[`installer/manifests/`](https://github.com/lamalang/lamalang/tree/master/installer/manifests).
+They are **not yet live** on official registries. Replace the placeholder
+hashes with the values from `SHA256SUMS.txt` and submit them after the release
+is published.
 
-1. Download and extract `Lama-Setup-<version>-portable-linux-x64.tar.gz`.
-2. Read the included README, then run `bin/lama --version` directly or launch `bin/lama-setup` for the optional desktop installer.
+## Uninstall
 
-The portable bundle includes a standalone GUI setup binary built with eframe/egui.
+- **Windows setup wizard:** use Apps & Features, or run the uninstaller in
+  Start Menu. It removes `bin/`, `std/`, the PATH entry, and the `.lc` /
+  `.llama` associations.
+- **Windows `install.ps1`:** run the script again with `-Uninstall`.
+- **Linux and macOS `install.sh`:** run the script again with `--uninstall`.
+- **Manual archive install:** delete the folder and remove the PATH entry.
 
 ## Build from source
 
@@ -73,22 +150,10 @@ cd lamalang
 cargo build --release
 ```
 
-The binary is `target/release/lama` (`target\release\lama.exe` on Windows). Add it to `PATH` or invoke it by full path. When running from a checkout, the loader finds the standard library in `src/std`.
+Before `cargo build`, run `python installer/scripts/fetch_sqlite.py`. It fills
+the gitignored `src/std/clib/sqlite3.c`, which `build.rs` embeds into the
+binary. Run it before the build so the embedded `std/` includes SQLite.
 
-## Toolchain configuration and standard library lookup
-
-The standard library is located through these sources, in order of precedence:
-
-1. `LAMA_STD_PATH` — explicit standard library directory.
-2. `FAST_STD_PATH` — deprecated fallback with a warning.
-3. The `std_path` field in the global configuration.
-4. Installed paths: `/usr/share/lama/std` and `/usr/local/share/lama/std` (plus deprecated fastlang paths).
-
-The global configuration is normally `.lama/config.toml` and can be overridden with `LAMA_CONFIG_PATH` (`FAST_CONFIG_PATH` is the deprecated fallback). See [Projects](../projects.md) for the available fields.
-
-## Updating Lama
-
-There is no self-update subcommand and no installer update flow.
-
-- If you installed a release package, install a newer release package over it.
-- If you built from source, pull the new revision and run `cargo build --release` again.
+The binary is `target/release/lama` (`target\release\lama.exe` on Windows).
+`cargo build` also embeds the current `src/std/` tree, so the built binary can
+run without a separate `std/` folder.

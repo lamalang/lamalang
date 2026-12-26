@@ -6,7 +6,7 @@
 /output.exe
 **/*.rs.bk
 **/*.py
-!installer/scripts/generate_assets.py
+!installer/scripts/check_windows_installer.py
 !installer/scripts/fetch_sqlite.py
 **/*.txt
 **/*.exe
@@ -44,8 +44,6 @@ src/std/clib/sqlite3.c
 
 # Installer build outputs
 /installer/dist/
-/installer/gui/target/
-!installer/gui/Cargo.lock
 
 
 ASSETS_MANIFEST.md

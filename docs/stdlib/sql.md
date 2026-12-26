@@ -2,6 +2,8 @@
 
 Embedded SQLite wrapper: `Database`, `Statement`, and `sql::open`. Native calls come from `clib/sql.c`. The module declares `@dependency { sqlite3 = "3.36.0" }`.
 
+Building from source requires `python installer/scripts/fetch_sqlite.py` before `cargo build`. The script fills the gitignored `src/std/clib/sqlite3.c`, which `build.rs` embeds into the binary.
+
 ```rust
 import std::sql::*;
 import std::fmt::*;

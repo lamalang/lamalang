@@ -4015,10 +4015,32 @@ name = "IHDogs";
 breed = "IHjava"; 
 };
 // time comp hard
-// as_str()
+// as_str() 
 // laraC lamaC 
 // folders when I 
-// is_empty()
-// slice()
 // "claim"
 lama doc //we will get inspired from rust again
+macro let [ var : ident]&[:][ty : type]? &[=] [val : expr]&[;] -> {
+    if(!ty.is_some()) {
+        ty = typeof(val);
+    }
+    return in {
+        ty var = val;
+    }
+}
+// usage :
+let x : int = 10;
+// we can allow to have a token stream between an anchor and an end of the macro
+//  or of that stream to be excact
+// ex :
+macro anchor[tks : tokenStream] &[;] -> {}
+// we must have an ; (closer) for that to work
+//  and if there is not then the default is ;
+// so this 
+macro anchor[tks : tokenStream] -> {} // anchor ... ;
+// of course the anchor can be any thing (unque of course)
+macro _ghost_ &anchor [tks : tokenStream] &[;] -> {}
+
+
+// TypeType -> Type(Type)
+// ncurses

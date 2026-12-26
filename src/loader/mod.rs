@@ -9,6 +9,62 @@ use crate::frontend::parser::ast::{Decl, Stmt, TypeMetadata};
 use crate::frontend::parser::parser::{MacroDeclId, Parser};
 use crate::project::{GlobalConfig, LamaManifest, resolve_and_fetch_dependency};
 use crate::{extract_line_col_from_msg, report_visual_error};
+
+mod embedded_std {
+    include!(concat!(env!("OUT_DIR"), "/embedded_std.rs"));
+}
+
+/// Materialize the embedded standard library into a versioned cache directory.
+///
+/// The cache path includes the crate version and a content ID, so a new build
+/// never reuses stale files. Existing complete caches are reused as-is.
+fn materialize_embedded_std(cache_dir: &Path) -> Result<PathBuf, String> {
+    if cache_dir.join(".complete").is_file() {
+        return Ok(cache_dir.to_path_buf());
+    }
+    std::fs::create_dir_all(cache_dir)
+        .map_err(|error| format!("Cannot create {}: {error}", cache_dir.display()))?;
+    for (relative, bytes) in embedded_std::EMBEDDED_STD {
+        let target = cache_dir.join(relative);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("Cannot create {}: {error}", parent.display()))?;
+        }
+        // Another process may have written the same versioned file already.
+        if !target.is_file() {
+            std::fs::write(&target, bytes)
+                .map_err(|error| format!("Cannot write {}: {error}", target.display()))?;
+        }
+    }
+    std::fs::write(cache_dir.join(".complete"), embedded_std::EMBEDDED_STD_ID)
+        .map_err(|error| format!("Cannot write cache marker: {error}"))?;
+    Ok(cache_dir.to_path_buf())
+}
+
+fn embedded_std_cache_dir() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|home| PathBuf::from(home).join("AppData").join("Local"))
+        })
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library").join("Caches"))
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+    }?;
+    Some(base.join("lama").join(format!(
+        "std-{}-{}",
+        env!("CARGO_PKG_VERSION"),
+        embedded_std::EMBEDDED_STD_ID
+    )))
+}
+
+fn std_dir_has_library(dir: &Path) -> bool {
+    dir.join("std.lc").is_file()
+}
+
 pub fn merge_metadata(
     target: &mut HashMap<String, TypeMetadata>,
     incoming: HashMap<String, TypeMetadata>,
@@ -170,6 +226,33 @@ fn get_std_dirs_with_config(configured: Option<&str>) -> Vec<PathBuf> {
     let local_std = PathBuf::from("std");
     if local_std.exists() && !dirs.contains(&local_std) {
         dirs.push(local_std);
+    }
+    // Fallback: when no on-disk standard library exists (for example a lone
+    // lama(.exe) copied to a USB drive), use the copy embedded at build time.
+    if !dirs.iter().any(|dir| std_dir_has_library(dir)) {
+        match embedded_std_cache_dir() {
+            Some(cache_dir) => match materialize_embedded_std(&cache_dir) {
+                Ok(path) => {
+                    if !dirs.contains(&path) {
+                        dirs.push(path);
+                    }
+                }
+                Err(error) => {
+                    static WARNED: OnceLock<Mutex<bool>> = OnceLock::new();
+                    if !*WARNED.get_or_init(|| Mutex::new(false)).lock().unwrap() {
+                        eprintln!("Warning: could not unpack embedded std: {error}");
+                        *WARNED.get_or_init(|| Mutex::new(false)).lock().unwrap() = true;
+                    }
+                }
+            },
+            None => {
+                static WARNED: OnceLock<Mutex<bool>> = OnceLock::new();
+                if !*WARNED.get_or_init(|| Mutex::new(false)).lock().unwrap() {
+                    eprintln!("Warning: could not find a cache directory for the embedded std");
+                    *WARNED.get_or_init(|| Mutex::new(false)).lock().unwrap() = true;
+                }
+            }
+        }
     }
     dirs
 }

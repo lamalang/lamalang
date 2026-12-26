@@ -9,6 +9,15 @@ lama --version   # prints: lama 0.1.6-s3nsnf
 
 `--help`, `-h`, `-help`, or no arguments print the help text. `--version`, `--v`, or `-v` (as the first argument) print the version.
 
+Every subcommand accepts `--help` / `-h` for its own usage line, and `lama help <SUBCOMMAND>` prints the same text. For example:
+
+```bash
+lama --help
+lama update --help
+lama help update
+lama build --help
+```
+
 ## Subcommands
 
 | Command | Purpose |
@@ -28,6 +37,8 @@ lama --version   # prints: lama 0.1.6-s3nsnf
 | `lama pkg add <NAME> [VERSION]` | Add a dependency to `Lama.toml` and install it. |
 | `lama pkg install` | Fetch/register packages listed in the manifest. |
 | `lama add <NAME> [VERSION]` | Direct alias for `lama pkg add`. |
+| `lama update [OPTIONS]` | Update Lama from GitHub Releases. See [Update flags](#update-flags). |
+| `lama help [SUBCOMMAND]` | Show top-level help or the usage line for one subcommand. |
 
 `lama run <target>` selects a zero-argument function annotated with `#[run(<target>)]` or `#[test]` (target `test`). If no function matches, the command reports an error. See [Attributes](../language/attributes.md#run-target-example).
 
@@ -53,11 +64,41 @@ lama --version   # prints: lama 0.1.6-s3nsnf
 | `--clean` | Remove intermediate generated source/library artifacts after a successful native build. |
 | `-- <ARGS>` | Stop option parsing and forward remaining arguments to the program in `lama run`. |
 
+## Update flags
+
+`lama update` goes through the same main CLI dispatcher as every other subcommand.
+
+| Flag | Behavior |
+| --- | --- |
+| `--check` | Check for a newer release without installing it. |
+| `--version <tag>` | Install or switch to a specific release (for example `v0.1.6-s4nsnf`). |
+| `--channel <name>` | `stable`, `prerelease`, or `auto` (default: `auto`). |
+| `--yes`, `-y` | Do not ask for confirmation. |
+| `--from <archive>` | Install from a local release archive (no network). |
+| `--sha256 <hex>` | Expected SHA-256 for `--from` when no `SHA256SUMS.txt` is next to it. |
+| `-h`, `--help` | Show update help. |
+
+`auto` uses the newest stable release when one exists, and falls back to the newest prerelease when a repository has only prereleases.
+
+```bash
+lama update
+lama update --check
+lama update --version v0.1.6-s4nsnf
+lama update --channel stable|prerelease|auto
+lama update --yes
+lama update --from ./lama-0.1.6-s4nsnf-linux-x64.tar.gz
+lama update --from ./lama.zip --sha256 <hex>
+lama update --help
+```
+
+`lama update` checks the archive SHA-256 before it changes `bin/` or `std/`. It updates the installed layout only (`bin/lama` with a sibling `std/`). A standalone executable copied to a USB drive uses its embedded standard library and is not changed by `lama update`.
+
 ## Backend selection rules
 
 1. An explicit `-b`/`--backend` wins. Unknown backend names are rejected.
 2. Otherwise, the manifest's `package.backend` is used.
 3. Otherwise, `build` defaults to `cpp`.
+   For the C99 backend, the compiler lookup order is `LAMA_CC`, `CC`, `gcc`, `clang`, then the `<exe_dir>/tcc/` sidecar.
 4. For `run` with no manifest backend, no explicit backend, no `-o`, and when compiling before running, the requested backend becomes `interpreter`. If the interpreter cannot execute a construct and the backend was not explicit, the compiler falls back to C99.
 
 A scaffolded project writes `backend = "cpp"` into `Lama.toml`, so `lama run` inside a new project uses C++ rather than the interpreter.

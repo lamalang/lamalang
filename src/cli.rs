@@ -36,6 +36,8 @@ SUBCOMMANDS:
     lib <list|add|remove> [PATH]       Manage compiler-wide global library search paths
     registry <list|add|import> [...]   Manage known package registry and dependency URLs
     pkg <add|install> [NAME]           Install or add dependencies to current project
+    update [OPTIONS]                   Update Lama from GitHub Releases
+    help [SUBCOMMAND]                  Show help for the compiler or a subcommand
 
 ARGUMENTS:
     <SOURCE_FILE>                  Path to the main entry source file (.lc; legacy .fast/.fs accepted)
@@ -86,6 +88,7 @@ EXAMPLES:
     lama test
     lama lib add C:/libs/my_shared_lib
     lama lib list
+    lama update --check
     lama main.lc -o build/main.exe
     lama clean
 "#,
@@ -193,16 +196,93 @@ pub fn run_project_tests(project_root: &Path) -> Result<(), ()> {
     if failed > 0 { Err(()) } else { Ok(()) }
 }
 
+const SUBCOMMAND_HELP: &[(&str, &str)] = &[
+    (
+        "new",
+        "Usage: lama new <NAME> [--type bin|lib] [-y]\n\nCreate a new Lama project package.",
+    ),
+    (
+        "init",
+        "Usage: lama init [--type bin|lib] [-y]\n\nInitialize a Lama package in the current directory.",
+    ),
+    (
+        "run",
+        "Usage: lama run [SCRIPT|FILE|TARGET] [ARGS...] [OPTIONS]\n\nRun a project entry point, named script, target function, or source file.",
+    ),
+    (
+        "build",
+        "Usage: lama build [FILE] [OPTIONS]\n\nCompile a project or source file without executing. See 'lama --help' for build flags.",
+    ),
+    (
+        "test",
+        "Usage: lama test\n\nDiscover and run all project tests in tests/.",
+    ),
+    (
+        "clean",
+        "Usage: lama clean [PATH]\n\nDelete build/ and cached build artifacts.",
+    ),
+    (
+        "lib",
+        "Usage: lama lib <list|add|remove> [PATH]\n\nManage compiler-wide global library search paths.",
+    ),
+    (
+        "registry",
+        "Usage: lama registry <list|add|import> [...]\n\nManage the known package registry and dependency URLs.",
+    ),
+    (
+        "pkg",
+        "Usage: lama pkg <add|install> [NAME]\n\nInstall or add dependencies to the current project.",
+    ),
+];
+
+/// Print help for one subcommand. Unknown names print the top-level help.
+pub fn print_subcommand_help(name: &str) {
+    if name == "update" {
+        crate::update::print_help();
+        return;
+    }
+    match SUBCOMMAND_HELP.iter().find(|(command, _)| *command == name) {
+        Some((_, text)) => println!("{text}"),
+        None => print_help(),
+    }
+}
+
 /// Handles early standalone CLI subcommands.
 /// Returns true if a command was handled and execution should exit.
 pub fn handle_subcommands(args: &[String]) -> bool {
-    if args.len() == 1
-        || args.contains(&"--help".to_string())
-        || args.contains(&"-h".to_string())
-        || args.contains(&"-help".to_string())
-    {
+    if args.len() == 1 {
         print_help();
         return true;
+    }
+    let first = args[1].as_str();
+    let is_help_flag = |value: &str| matches!(value, "--help" | "-h" | "-help");
+    if first.starts_with('-') {
+        if is_help_flag(first) {
+            print_help();
+            return true;
+        }
+        return false;
+    }
+    if first == "help" {
+        match args.get(2) {
+            Some(sub) => print_subcommand_help(sub),
+            None => print_help(),
+        }
+        return true;
+    }
+    if args[2..].iter().any(|arg| is_help_flag(arg)) {
+        let known = first == "update"
+            || SUBCOMMAND_HELP.iter().any(|(command, _)| *command == first)
+            || first == "add";
+        if known {
+            print_subcommand_help(first);
+            return true;
+        }
+    }
+
+    // 0. Subcommand: update
+    if first == "update" {
+        exit(crate::update::run(&args[2..]));
     }
 
     // 1. Subcommand: clean

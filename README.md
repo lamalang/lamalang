@@ -6,7 +6,33 @@ The repository contains the compiler, standard library, project tooling, and lan
 
 ## Download and install
 
-Download the latest release from the [Lama releases page](https://github.com/lamalang/lamalang/releases/latest). The workflow publishes `Lama-Setup-*-win64.exe`, `Lama-Setup-*-linux-x64.deb`, `Lama-Setup-*-linux-x64.rpm`, `Lama-Setup-*-portable-linux-x64.tar.gz`, and `SHA256SUMS.txt`. Asset names include the release version, so the releases page is the stable link to the generated files.
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/lamalang/lamalang/master/installer/scripts/install.ps1 | iex
+```
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lamalang/lamalang/master/installer/scripts/install.sh | sh
+```
+
+The [Lama releases page](https://github.com/lamalang/lamalang/releases/latest) has these assets for each release (all names start with `lama-<version>-`):
+
+| OS | Architecture | Assets |
+| --- | --- | --- |
+| Windows | x64 | `-windows-x64-setup.exe`, `-windows-x64.zip`, `-windows-x64-portable.zip` |
+| Windows | x86 (32-bit) | `-windows-x86-setup.exe`, `-windows-x86.zip` |
+| Windows | arm64 | `-windows-arm64.zip` |
+| Linux | x64 | `-linux-x64.tar.gz`, `.deb`, `.rpm` |
+| Linux | arm64 | `-linux-arm64.tar.gz`, `.deb`, `.rpm` |
+| Linux | x86 (32-bit) | `-linux-x86.tar.gz` |
+| macOS (CI-built) | arm64, x64 | `-macos-arm64.tar.gz`, `-macos-x64.tar.gz` |
+
+`SHA256SUMS.txt` lists the checksum of every asset. Existing installations can update with `lama update`.
+
+The standard library is embedded in `lama(.exe)`, so a lone executable runs interpreter programs from a USB drive with no `std/` folder. The Windows x64 portable archive adds a `tcc/` sidecar for C99 compiles (C99 only; not used for C++).
 
 To build the compiler from source:
 
@@ -34,7 +60,7 @@ Lama combines:
 
 ### Requirements
 
-Release installers are available for Windows and Linux. Building the compiler from source requires Rust; building a Lama program for a native backend also requires the corresponding native toolchain.
+Release installers are available for Windows (x64, x86, arm64), Linux (x64, arm64, x86), and macOS (arm64, x64; built by CI). Building the compiler from source requires Rust; building a Lama program for a native backend also requires the corresponding native toolchain.
 
 ### Build a project
 
@@ -207,7 +233,7 @@ Project configuration lives in `Lama.toml`. It defines package metadata, the ent
 
 ## Installers
 
-The Windows and Linux GUI installer sources, branding assets, and release build instructions are in [installer/README.md](installer/README.md).
+The Windows setup wizard, release packaging scripts, branding assets, package manager manifest templates, and release build instructions are in [installer/README.md](installer/README.md).
 
 ## Documentation
 

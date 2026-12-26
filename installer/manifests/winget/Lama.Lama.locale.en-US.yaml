@@ -1,0 +1,18 @@
+# Template only. This manifest is not yet published to winget-pkgs.
+PackageIdentifier: Lama.Lama
+PackageLocale: en-US
+Publisher: Lama
+PublisherUrl: https://github.com/lamalang/lamalang
+PublisherSupportUrl: https://lamalang.github.io/lamalang/
+PackageName: Lama
+PackageUrl: https://github.com/lamalang/lamalang
+License: MIT
+LicenseUrl: https://github.com/lamalang/lamalang/blob/master/LICENSE
+ShortDescription: Compiler for the Lama programming language.
+Description: Lama is a statically typed programming language compiler with C99, C++20, Cranelift, and interpreter backends.
+Tags:
+  - compiler
+  - programming-language
+  - lama
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

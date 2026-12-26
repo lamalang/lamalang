@@ -1,4 +1,4 @@
-name: Release Lama installers
+name: Release Lama
 
 on:
   push:
@@ -8,8 +8,19 @@ on:
 permissions:
   contents: write
 
+# Release target matrix (asset names use <ver> without the leading v):
+#   windows-x64    lama-<ver>-windows-x64-setup.exe, -windows-x64.zip, -windows-x64-portable.zip
+#   windows-x86    lama-<ver>-windows-x86-setup.exe, -windows-x86.zip
+#   windows-arm64  lama-<ver>-windows-arm64.zip
+#   linux-x64      lama-<ver>-linux-x64.tar.gz, .deb, .rpm
+#   linux-arm64    lama-<ver>-linux-arm64.tar.gz, .deb, .rpm
+#   linux-x86      lama-<ver>-linux-x86.tar.gz
+#   macos-arm64    lama-<ver>-macos-arm64.tar.gz
+#   macos-x64      lama-<ver>-macos-x64.tar.gz
+# The publish job writes SHA256SUMS.txt for every artifact above.
+
 jobs:
-  windows-installer:
+  windows-x64:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,15 +31,38 @@ jobs:
         run: cargo build --release
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
-      - name: Check installer script paths and config preservation
+      - name: Check installer script
         run: python installer\scripts\check_windows_installer.py
-      - name: Build Windows setup wizard
+      - name: Fetch pinned TCC sidecar and LGPL license text
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tccUrl = 'https://download.savannah.gnu.org/releases/tinycc/tcc-0.9.27-win64-bin.zip'
+          $tccSha = '34a721949a2583fdff725312da092fa0f5f1f284b702e6f811c6954714faabb2'
+          $lgplUrl = 'https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt'
+          $lgplSha = '20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95'
+          $root = Join-Path $env:RUNNER_TEMP 'tcc'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'tcc-win64.zip'
+          $copying = Join-Path $env:RUNNER_TEMP 'tcc-COPYING.txt'
+          curl.exe -fsSL --retry 3 -o $zip $tccUrl
+          if ($LASTEXITCODE -ne 0) { throw 'TCC download failed.' }
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $tccSha) { throw "TCC SHA-256 mismatch: $actual" }
+          curl.exe -fsSL --retry 3 -o $copying $lgplUrl
+          if ($LASTEXITCODE -ne 0) { throw 'LGPL license text download failed.' }
+          $actualLgpl = (Get-FileHash -LiteralPath $copying -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualLgpl -ne $lgplSha) { throw "LGPL text SHA-256 mismatch: $actualLgpl" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
+          $tccDir = Join-Path $root 'tcc'
+          if (-not (Test-Path -LiteralPath (Join-Path $tccDir 'tcc.exe'))) { throw 'tcc.exe missing from the TCC archive.' }
+          Copy-Item -LiteralPath $copying -Destination (Join-Path $tccDir 'COPYING') -Force
+      - name: Build Windows archive, portable bundle, and setup wizard
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME -replace '^v', ''
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          & $iscc "/DAppVersion=$version" 'installer\windows\lama.iss'
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          ./installer/scripts/build_windows.ps1 -SkipBuild -Version $version -Arch x64 `
+            -IncludeTcc -TccDir (Join-Path $env:RUNNER_TEMP 'tcc\tcc')
       - name: Sign Windows setup when signing secrets are configured
         shell: pwsh
         env:
@@ -41,7 +75,7 @@ jobs:
             exit 0
           }
 
-          $setup = Get-ChildItem 'installer\dist\Lama-Setup-*-win64.exe' |
+          $setup = Get-ChildItem 'installer\dist\lama-*-windows-x64-setup.exe' |
             Select-Object -First 1
           if (-not $setup) { throw "Windows setup executable was not produced." }
 
@@ -62,92 +96,255 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-installer
-          path: installer/dist/Lama-Setup-*-win64.exe
+          name: windows-x64
+          path: |
+            installer/dist/lama-*-windows-x64-setup.exe
+            installer/dist/lama-*-windows-x64.zip
+            installer/dist/lama-*-windows-x64-portable.zip
           if-no-files-found: error
 
-  linux-cli-packages:
+  windows-x86:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+      - name: Fetch ignored SQLite source if needed
+        run: python installer\scripts\fetch_sqlite.py
+      - name: Build compiler (x86)
+        run: cargo build --release --target i686-pc-windows-msvc
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - name: Check installer script
+        run: python installer\scripts\check_windows_installer.py
+      - name: Build Windows x86 archive and setup wizard
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          ./installer/scripts/build_windows.ps1 -SkipBuild -Version $version -Arch x86
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86
+          path: |
+            installer/dist/lama-*-windows-x86-setup.exe
+            installer/dist/lama-*-windows-x86.zip
+          if-no-files-found: error
+
+  windows-arm64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - name: Fetch ignored SQLite source if needed
+        run: python installer\scripts\fetch_sqlite.py
+      - name: Build compiler (arm64)
+        run: cargo build --release --target aarch64-pc-windows-msvc
+      - name: Build Windows arm64 archive
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          ./installer/scripts/build_windows.ps1 -SkipBuild -SkipInstaller -Version $version -Arch arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64
+          path: installer/dist/lama-*-windows-arm64.zip
+          if-no-files-found: error
+
+  linux-x64:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Fetch ignored SQLite source if needed
-        run: python installer/scripts/fetch_sqlite.py
+        run: python3 installer/scripts/fetch_sqlite.py
       - name: Install RPM package builder
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends rpm
       - name: Build compiler
         run: cargo build --release
-      - name: Package headless CLI
-        run: bash installer/scripts/package_linux.sh "${GITHUB_REF_NAME#v}"
-      - name: Verify CLI packages are headless and install the Debian package
+      - name: Package Linux x64 assets
+        run: bash installer/scripts/package_linux.sh "${GITHUB_REF_NAME#v}" x64
+      - name: Validate packages
         run: |
-          deb="$(find installer/dist -maxdepth 1 -name 'Lama-Setup-*-linux-x64.deb' -print -quit)"
-          rpm="$(find installer/dist -maxdepth 1 -name 'Lama-Setup-*-linux-x64.rpm' -print -quit)"
-          deb_dependencies="$(dpkg-deb --field "$deb" Depends)"
-          rpm_dependencies="$(rpm -qp --requires "$rpm")"
-          if grep -Eiq 'libx11|libxkbcommon|libwayland|libxcb|libxcursor|libxi|libxrandr|libxinerama' <<< "$deb_dependencies $rpm_dependencies"; then
-            echo "Headless CLI package unexpectedly depends on GUI libraries: $deb_dependencies $rpm_dependencies" >&2
+          version="${GITHUB_REF_NAME#v}"
+          archive="installer/dist/lama-$version-linux-x64.tar.gz"
+          deb="installer/dist/lama-$version-linux-x64.deb"
+          rpm="installer/dist/lama-$version-linux-x64.rpm"
+          if [ "$(dpkg-deb -f "$deb" Architecture)" != "amd64" ]; then
+            echo "Debian package architecture is not amd64" >&2
             exit 1
           fi
+          if [ "$(rpm -qp --qf '%{ARCH}' "$rpm" 2>/dev/null)" != "x86_64" ]; then
+            echo "RPM package architecture is not x86_64" >&2
+            exit 1
+          fi
+          deb_dependencies="$(dpkg-deb -f "$deb" Depends)"
+          rpm_dependencies="$(rpm -qp --requires "$rpm")"
+          if grep -Eiq 'libx11|libxkbcommon|libwayland|libxcb|libxcursor|libxi|libxrandr|libxinerama' <<< "$deb_dependencies $rpm_dependencies"; then
+            echo "Headless package unexpectedly depends on GUI libraries: $deb_dependencies $rpm_dependencies" >&2
+            exit 1
+          fi
+          listing="$(tar -tzf "$archive")"
+          for entry in bin/lama VERSION LICENSE README.md; do
+            if ! grep -qx "$entry" <<< "$listing"; then
+              echo "Archive is missing $entry: $archive" >&2
+              exit 1
+            fi
+          done
           sudo apt-get install --yes "./$deb"
-          lama --help
+          lama --version
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-cli-packages
+          name: linux-x64
           path: |
-            installer/dist/Lama-Setup-*-linux-x64.deb
-            installer/dist/Lama-Setup-*-linux-x64.rpm
+            installer/dist/lama-*-linux-x64.tar.gz
+            installer/dist/lama-*-linux-x64.deb
+            installer/dist/lama-*-linux-x64.rpm
           if-no-files-found: error
 
-  linux-portable:
-    runs-on: ubuntu-latest
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Fetch ignored SQLite source if needed
-        run: python installer/scripts/fetch_sqlite.py
-      - name: Install optional GUI build dependencies
+        run: python3 installer/scripts/fetch_sqlite.py
+      - name: Install RPM package builder
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends \
-            build-essential pkg-config libx11-dev libxkbcommon-dev
-      - name: Build compiler for portable bundle
+          sudo apt-get install --yes --no-install-recommends rpm
+      - name: Build compiler
         run: cargo build --release
-      - name: Check and test Linux GUI installer
+      - name: Package Linux arm64 assets
+        run: bash installer/scripts/package_linux.sh "${GITHUB_REF_NAME#v}" arm64
+      - name: Validate packages
         run: |
-          cargo check --manifest-path installer/gui/Cargo.toml --bin lama-setup-linux-x64
-          cargo test --manifest-path installer/gui/Cargo.toml
-      - name: Build Linux GUI installer
-        run: cargo build --release --manifest-path installer/gui/Cargo.toml --bin lama-setup-linux-x64
-      - name: Package portable Linux bundle
-        run: bash installer/scripts/package_portable_linux.sh "${GITHUB_REF_NAME#v}"
+          version="${GITHUB_REF_NAME#v}"
+          archive="installer/dist/lama-$version-linux-arm64.tar.gz"
+          deb="installer/dist/lama-$version-linux-arm64.deb"
+          rpm="installer/dist/lama-$version-linux-arm64.rpm"
+          if [ "$(dpkg-deb -f "$deb" Architecture)" != "arm64" ]; then
+            echo "Debian package architecture is not arm64" >&2
+            exit 1
+          fi
+          if [ "$(rpm -qp --qf '%{ARCH}' "$rpm" 2>/dev/null)" != "aarch64" ]; then
+            echo "RPM package architecture is not aarch64" >&2
+            exit 1
+          fi
+          tmp="$(mktemp -d)"
+          tar -xzf "$archive" -C "$tmp"
+          "$tmp/bin/lama" --version
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-portable
-          path: installer/dist/Lama-Setup-*-portable-linux-x64.tar.gz
+          name: linux-arm64
+          path: |
+            installer/dist/lama-*-linux-arm64.tar.gz
+            installer/dist/lama-*-linux-arm64.deb
+            installer/dist/lama-*-linux-arm64.rpm
+          if-no-files-found: error
+
+  linux-x86:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-unknown-linux-gnu
+      - name: Fetch ignored SQLite source if needed
+        run: python3 installer/scripts/fetch_sqlite.py
+      - name: Install 32-bit build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends gcc-multilib
+      - name: Build compiler (x86)
+        run: cargo build --release --target i686-unknown-linux-gnu
+      - name: Package Linux x86 archive
+        env:
+          LAMA_BINARY: target/i686-unknown-linux-gnu/release/lama
+        run: bash installer/scripts/package_linux.sh "${GITHUB_REF_NAME#v}" x86
+      - name: Validate archive
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          archive="installer/dist/lama-$version-linux-x86.tar.gz"
+          tmp="$(mktemp -d)"
+          tar -xzf "$archive" -C "$tmp"
+          "$tmp/bin/lama" --version
+          for entry in bin/lama VERSION LICENSE README.md; do
+            tar -tzf "$archive" | grep -qx "$entry" || { echo "Archive is missing $entry" >&2; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86
+          path: installer/dist/lama-*-linux-x86.tar.gz
+          if-no-files-found: error
+
+  macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch ignored SQLite source if needed
+        run: python3 installer/scripts/fetch_sqlite.py
+      - name: Build compiler
+        run: cargo build --release
+      - name: Package macOS arm64 archive
+        run: bash installer/scripts/package_macos.sh "${GITHUB_REF_NAME#v}" arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: installer/dist/lama-*-macos-arm64.tar.gz
+          if-no-files-found: error
+
+  macos-x64:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch ignored SQLite source if needed
+        run: python3 installer/scripts/fetch_sqlite.py
+      - name: Build compiler
+        run: cargo build --release
+      - name: Package macOS x64 archive
+        run: bash installer/scripts/package_macos.sh "${GITHUB_REF_NAME#v}" x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64
+          path: installer/dist/lama-*-macos-x64.tar.gz
           if-no-files-found: error
 
   publish:
     runs-on: ubuntu-latest
-    needs: [windows-installer, linux-cli-packages, linux-portable]
+    needs:
+      - windows-x64
+      - windows-x86
+      - windows-arm64
+      - linux-x64
+      - linux-arm64
+      - linux-x86
+      - macos-arm64
+      - macos-x64
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: installer/dist
           merge-multiple: true
-      - name: Generate SHA-256 checksums
+      - name: Generate SHA256SUMS.txt
         run: |
           cd installer/dist
-          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 |
-            sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' |
+            sort | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            installer/dist/Lama-Setup-*
+            installer/dist/lama-*
             installer/dist/SHA256SUMS.txt
+          prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: .github/release-notes.md
           append_body: true
           generate_release_notes: true

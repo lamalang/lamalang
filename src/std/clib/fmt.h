@@ -17,7 +17,6 @@
 #define NOUSER
 #endif
 #include <windows.h>
-#include <winsock2.h>
 #undef NOGDI
 #undef NOUSER
 #undef CloseWindow
@@ -33,6 +32,9 @@
 #define FASTLANG_UTF8_DEFINED
 static inline void fastlang_enable_utf8_output(void) {
 #ifdef _WIN32
+#ifndef CP_UTF8
+#define CP_UTF8 65001
+#endif
   static int initialized = 0;
   if (!initialized) {
     SetConsoleOutputCP(CP_UTF8);

@@ -29,6 +29,13 @@ export default defineConfig({
   themeConfig: {
     logo: '/assets/navbar-logo.png',
     siteTitle: 'Lama',
+    socialLinks: [
+      { icon: 'github', link: 'https://github.com/lamalang/lamalang' },
+      { icon: 'discord', link: 'https://discord.gg/kUmxBef7Y' },
+      { icon: 'linkedin', link: 'https://www.linkedin.com/in/abdulhakim-hamdi' },
+      { icon: 'x', link: 'https://x.com/Trezone_301' },
+      { icon: 'bluesky', link: 'https://bsky.app/profile/trezone3t.bsky.social' }
+    ],
     search: {
       provider: 'local'
     },
@@ -296,10 +303,6 @@ export default defineConfig({
     docFooter: {
       prev: true,
       next: true
-    },
-    footer: {
-      message: 'Lama documentation · v0.1.6-s3nsnf',
-      copyright: 'Built with VitePress'
     }
   }
 })

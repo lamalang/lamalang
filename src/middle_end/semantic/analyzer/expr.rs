@@ -234,13 +234,6 @@ impl SemanticAnalyzer {
     }
 
     pub(crate) fn visit_expression(&mut self, expr: &Expr) -> Result<String, String> {
-        if let Expr::Call { callee, .. } = expr
-            && let Expr::PropertyAccess { object, property } = callee.as_ref()
-            && property == "claim"
-            && let Expr::Identifier(name) = object.as_ref()
-        {
-            self.memory.borrowed_vars.remove(name);
-        }
         match expr {
             Expr::LiteralInt(_) => Ok("int".to_string()),
             Expr::LiteralUInt(_) => Ok("uint".to_string()),

@@ -1,34 +1,199 @@
 #!/usr/bin/env python3
+"""Static checks for installer/windows/lama.iss and its input files."""
 import re
+import sys
 from pathlib import Path
 
 
-script = Path(__file__).resolve().parents[1] / "windows" / "lama.iss"
+repo_root = Path(__file__).resolve().parents[2]
+script = repo_root / "installer" / "windows" / "lama.iss"
 contents = script.read_text(encoding="utf-8")
+errors = []
 
-if re.search(r"\{userprofile\}", contents, re.IGNORECASE):
-    raise SystemExit("Use GetEnv('USERPROFILE') in Pascal code, not an Inno userprofile constant.")
 
-config_setup = re.search(
-    r"procedure InitializeUserConfig\b(.*?)\nend;",
-    contents,
-    re.IGNORECASE | re.DOTALL,
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        errors.append(message)
+
+
+def section(name: str) -> str:
+    match = re.search(
+        rf"^\[{re.escape(name)}\]\s*(.*?)(?=^\[|\Z)",
+        contents,
+        re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    )
+    return match.group(1) if match else ""
+
+
+# 1. Dynamic version, never a hardcoded release in the wizard text.
+define = re.search(r'#ifndef AppVersion\s+#define AppVersion "([^"]+)"', contents)
+require(bool(define), "AppVersion must be guarded by #ifndef with a build-script override.")
+if define:
+    require(
+        define.group(1) == "0.0.0-dev",
+        "AppVersion fallback must be '0.0.0-dev' (the build script passes /DAppVersion=).",
+    )
+require(
+    "AppVersion={#AppVersion}" in contents,
+    "AppVersion must use the preprocessor define.",
 )
-if not config_setup:
-    raise SystemExit("InitializeUserConfig procedure was not found.")
+numeric_define = re.search(
+    r'#ifndef NumericVersion\s+#define NumericVersion "([^"]+)"', contents
+)
+require(
+    bool(numeric_define),
+    "NumericVersion must be guarded by #ifndef for VersionInfoVersion.",
+)
+require(
+    "VersionInfoVersion={#NumericVersion}" in contents,
+    "VersionInfoVersion must use the numeric VersionInfo define.",
+)
+require(
+    re.search(r'#ifndef TargetArch\s+#define TargetArch "(x64|x86)"', contents)
+    is not None,
+    "TargetArch must be guarded by #ifndef with an x64/x86 default.",
+)
+require(
+    "lama-{#AppVersion}-windows-{#TargetArch}-setup" in contents,
+    "OutputBaseFilename must include the AppVersion and TargetArch defines.",
+)
+require(
+    "{#AppVersion}" in contents.split("[Code]")[-1],
+    "Welcome text must show the dynamic version.",
+)
+require(
+    "preliminary installer prototype" not in contents
+    and "prepared with AI assistance" not in contents,
+    "Remove the old prototype/AI disclaimer from the wizard text.",
+)
 
-body = config_setup.group(1)
-if "GetEnv('USERPROFILE')" not in body:
-    raise SystemExit("InitializeUserConfig must resolve USERPROFILE from the environment.")
-if len(re.findall(r"if FileExists\(ConfigPath\) then\s+Exit;", body)) < 2:
-    raise SystemExit("Existing config files must remain untouched before and after directory creation.")
-if not re.search(
-    r"SaveStringToFile\(ConfigPath,\s*ConfigContents,\s*False\)",
-    body,
-):
-    raise SystemExit("Config initialization must write only after checking for an existing file.")
+# 2. License page uses the root MIT LICENSE and the file exists.
+license_match = re.search(r"^LicenseFile=(.+)$", contents, re.MULTILINE)
+require(bool(license_match), "LicenseFile must be set so the License Agreement page is shown.")
+if license_match:
+    license_value = license_match.group(1).strip()
+    resolved = (script.parent / license_value.replace("\\", "/")).resolve()
+    require(resolved.is_file(), f"LicenseFile does not exist: {resolved}")
 
-if "GetEnv('USERPROFILE')" not in contents:
-    raise SystemExit("Rustup fallback must resolve USERPROFILE from the environment.")
 
-print("Windows installer path and config checks passed.")
+# 3. Per-user default install, admin optional through the standard dialog.
+require(
+    "DefaultDirName={autopf}\\Lama" in contents,
+    "DefaultDirName must be {autopf}\\Lama (per-user by default).",
+)
+require(
+    "PrivilegesRequired=lowest" in contents,
+    "PrivilegesRequired must be lowest so no admin rights are required by default.",
+)
+require(
+    "PrivilegesRequiredOverridesAllowed=dialog" in contents,
+    "Machine-wide installs must be optional through PrivilegesRequiredOverridesAllowed=dialog.",
+)
+
+# 4. Components for the Node-style selectable setup.
+components = section("Components")
+for name in ("core", "path", "assoc", "shortcuts", "toolchain"):
+    require(
+        re.search(rf'^Name: "{name}"', components, re.MULTILINE) is not None,
+        f"Missing component '{name}'.",
+    )
+require('Flags: fixed' in components, "The core component must be fixed/required.")
+require(
+    re.search(r'^Name: "core".*Types:.*\bcustom\b', components, re.MULTILINE) is not None,
+    "Core component should be present in the custom setup type.",
+)
+
+# 5. Payload files: compiler, stdlib, license, readme.
+files = section("Files")
+require('Source: "{#SourceExe}"' in files, "lama.exe is not installed.")
+require("#ifndef SourceExe" in contents, "SourceExe must be overridable for each architecture.")
+require('DestDir: "{app}\\bin"' in files, "lama.exe must go to {app}\\bin.")
+require(
+    'if TargetArch == "x86"' in contents and "ArchitecturesInstallIn64BitMode" in contents,
+    "Architecture flags must apply only to non-x86 targets.",
+)
+require('Source: "..\\..\\src\\std\\*"' in files, "The std/ tree is not installed.")
+require('DestDir: "{app}\\std"' in files, "The std/ tree must go to {app}\\std.")
+require('Source: "..\\..\\LICENSE"' in files, "LICENSE must be installed.")
+require('Source: "..\\..\\README.md"' in files, "README.md must be installed.")
+
+# 6. Upgrade cleanup and uninstall.
+install_delete = section("InstallDelete")
+require('Name: "{app}\\bin"' in install_delete, "bin/ must be cleaned on upgrade.")
+require('Name: "{app}\\std"' in install_delete, "std/ must be cleaned on upgrade.")
+uninstall_delete = section("UninstallDelete")
+require('Name: "{app}\\std"' in uninstall_delete, "std/ must be removed on uninstall.")
+require('Name: "{app}\\bin"' in uninstall_delete, "bin/ must be removed on uninstall.")
+
+# 7. File associations (.lc / .llama) per-user safe.
+registry = section("Registry")
+require(
+    re.search(r'Subkey: "\.lc"', registry) is not None, ".lc association is missing."
+)
+require(
+    re.search(r'Subkey: "\.llama"', registry) is not None,
+    ".llama association is missing.",
+)
+require("Root: HKA;" in registry, "Associations must use HKA for per-user installs.")
+require("uninsdeletevalue" in registry, "Associations must be removed on uninstall.")
+require(
+    'ValueData: """{app}\\bin\\lama.exe"" ""%1"""' in registry,
+    "Association open command must call {app}\\bin\\lama.exe.",
+)
+
+# 8. PATH editing is idempotent and handles both HKCU and HKLM.
+code = section("Code")
+require("procedure AddLamaToPath" in code, "AddLamaToPath procedure is missing.")
+require("procedure RemoveLamaFromPath" in code, "RemoveLamaFromPath procedure is missing.")
+require("PathContainsEntry" in code, "PATH duplicates are not checked.")
+require("IsAdminInstallMode" in code, "PATH editing must handle machine-wide installs.")
+require(
+    re.search(r"CurUninstallStepChanged.*RemoveLamaFromPath", code, re.DOTALL) is not None,
+    "Uninstall must remove the PATH entry.",
+)
+require(
+    "WizardIsComponentSelected('path')" in code,
+    "The PATH component must gate AddLamaToPath.",
+)
+
+# 9. Post-install checks and optional actions.
+run = section("Run")
+require(
+    "lama.exe\"\" --version" in run or "lama.exe\" --version" in run,
+    "The finish page must offer the lama --version verification prompt.",
+)
+require("lamalang.github.io/lamalang/" in run, "The finish page must offer the docs site.")
+require("postinstall" in run, "Finish-page actions must be postinstall entries.")
+require("procedure CheckToolchain" in code, "Toolchain check procedure is missing.")
+require("cl.exe" in code and "gcc.exe" in code and "clang++.exe" in code,
+        "Toolchain check must detect cl, gcc, and clang.")
+
+# 10. Config initialization keeps the existing safe USERPROFILE logic.
+config_setup = re.search(r"procedure InitializeUserConfig\b(.*?)\nend;", code, re.DOTALL)
+require(bool(config_setup), "InitializeUserConfig procedure was not found.")
+if config_setup:
+    body = config_setup.group(1)
+    require("GetEnv('USERPROFILE')" in body,
+            "InitializeUserConfig must resolve USERPROFILE from the environment.")
+    require(
+        len(re.findall(r"if FileExists\(ConfigPath\) then\s+Exit;", body)) >= 2,
+        "Existing config files must remain untouched before and after directory creation.",
+    )
+    require(
+        re.search(r"SaveStringToFile\(ConfigPath,\s*ConfigContents,\s*False\)", body)
+        is not None,
+        "Config initialization must write only after checking for an existing file.",
+    )
+require("{userprofile}" not in contents.lower(), "Do not use Inno's {userprofile} constant.")
+
+# 11. Branding assets exist.
+for asset in ("lama.ico", "wizard-sidebar.bmp", "wizard-header.bmp"):
+    asset_path = script.parent / "assets" / asset
+    require(asset_path.is_file(), f"Missing branding asset: {asset_path}")
+
+if errors:
+    for error in errors:
+        print(f"ERROR: {error}", file=sys.stderr)
+    raise SystemExit(1)
+
+print("Windows installer checks passed.")

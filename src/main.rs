@@ -22,6 +22,7 @@ pub mod frontend;
 pub mod loader;
 pub mod middle_end;
 pub mod project;
+pub mod update;
 
 fn include_flag(path: &std::path::Path) -> Option<String> {
     (!path.as_os_str().is_empty()).then(|| format!("-I{}", path.display()))
@@ -1610,6 +1611,74 @@ fn prune_decl_for_reachability(
     }
 }
 
+/// Path of the optional portable TCC sidecar next to the lama executable.
+fn tcc_sidecar_path(exe_dir: &std::path::Path) -> std::path::PathBuf {
+    exe_dir
+        .join("tcc")
+        .join(if cfg!(windows) { "tcc.exe" } else { "tcc" })
+}
+
+fn command_runs(program: &str) -> bool {
+    std::process::Command::new(program)
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+}
+
+fn sidecar_tcc_path() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let candidate = tcc_sidecar_path(exe.parent()?);
+    candidate.is_file().then_some(candidate)
+}
+
+/// Pick the C99 compiler. Priority:
+/// 1. `LAMA_CC`, then `CC` (explicit override).
+/// 2. `gcc` on PATH.
+/// 3. `clang` on PATH.
+/// 4. `<exe_dir>/tcc/tcc.exe` (Windows) or `<exe_dir>/tcc/tcc` (Linux) sidecar.
+///
+/// The sidecar is Tiny C Compiler and targets C99 only. It is never used for
+/// the C++ backend.
+fn find_c99_compiler() -> (String, bool) {
+    for key in ["LAMA_CC", "CC"] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                let stem = std::path::Path::new(trimmed)
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(trimmed)
+                    .to_ascii_lowercase();
+                return (trimmed.to_string(), stem == "tcc");
+            }
+        }
+    }
+    if command_runs("gcc") {
+        return ("gcc".to_string(), false);
+    }
+    if command_runs("clang") {
+        return ("clang".to_string(), false);
+    }
+    if let Some(sidecar) = sidecar_tcc_path() {
+        return (sidecar.to_string_lossy().into_owned(), true);
+    }
+    ("clang".to_string(), false)
+}
+
+#[cfg(test)]
+mod c99_compiler_tests {
+    use super::tcc_sidecar_path;
+
+    #[test]
+    fn sidecar_path_is_below_tcc_dir() {
+        let path = tcc_sidecar_path(std::path::Path::new("app"));
+        assert_eq!(path.parent().and_then(|p| p.file_name()), Some(std::ffi::OsStr::new("tcc")));
+        let expected = if cfg!(windows) { "tcc.exe" } else { "tcc" };
+        assert_eq!(path.file_name(), Some(std::ffi::OsStr::new(expected)));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args
@@ -2510,15 +2579,26 @@ fn main() {
     };
 
     let compiled_clib_c_files = clib_c_files.clone();
-    let compiler_flags = vec![
+    // The C99 backend uses the same compiler lookup as its generated code
+    // (including the optional TCC sidecar). Other backends keep gcc for clib.
+    let (clib_compiler, _clib_compiler_is_tcc) = if backend == "c99" {
+        find_c99_compiler()
+    } else {
+        ("gcc".to_string(), false)
+    };
+    let mut compiler_flags = vec![
         "-c".to_string(),
         "-std=c99".to_string(),
         "-I.".to_string(),
-        include_flag(&build_dir).unwrap_or_default(),
-        include_flag(&lib_dir).unwrap_or_default(),
-        "-Isrc/std".to_string(),
-        "-Isrc".to_string(),
     ];
+    if let Some(flag) = include_flag(&build_dir) {
+        compiler_flags.push(flag);
+    }
+    if let Some(flag) = include_flag(&lib_dir) {
+        compiler_flags.push(flag);
+    }
+    compiler_flags.push("-Isrc/std".to_string());
+    compiler_flags.push("-Isrc".to_string());
     let compile_jobs: Vec<_> = compiled_clib_c_files
         .iter()
         .map(|source| (source.clone(), source.with_extension("o")))
@@ -2528,6 +2608,7 @@ fn main() {
     std::thread::scope(|scope| {
         let build_dir_ref = &build_dir;
         let lib_dir_ref = &lib_dir;
+        let clib_compiler = &clib_compiler;
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
@@ -2570,7 +2651,7 @@ fn main() {
                             }
                         }
                     }
-                    bytes.extend_from_slice(b"gcc");
+                    bytes.extend_from_slice(clib_compiler.as_bytes());
                     for flag in flags {
                         bytes.extend_from_slice(flag.as_bytes());
                         bytes.push(0);
@@ -2586,7 +2667,7 @@ fn main() {
                         results.lock().unwrap().push(Ok(object.clone()));
                         continue;
                     }
-                    let outcome = std::process::Command::new("gcc")
+                    let outcome = std::process::Command::new(clib_compiler)
                         .arg("-c")
                         .arg(source)
                         .arg("-o")
@@ -2860,21 +2941,14 @@ fn main() {
             println!("C99 emission complete (--emit-cpp specified, skipped compilation).");
             return;
         }
-        let compiler = {
-            let gcc_ok = std::process::Command::new("gcc")
-                .arg("--version")
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if gcc_ok { "gcc" } else { "clang" }
-        };
-        let mut c_flags = vec![
-            "-std=c99".to_string(),
-            "-Wall".to_string(),
-            "-Wextra".to_string(),
-            "-Werror".to_string(),
-            "-I.".to_string(),
-        ];
+        let (compiler, compiler_is_tcc) = find_c99_compiler();
+        let mut c_flags = vec!["-std=c99".to_string()];
+        if !compiler_is_tcc {
+            c_flags.push("-Wall".to_string());
+            c_flags.push("-Wextra".to_string());
+            c_flags.push("-Werror".to_string());
+        }
+        c_flags.push("-I.".to_string());
         if let Some(flag) = include_flag(&build_dir) {
             c_flags.push(flag);
         }
@@ -2889,14 +2963,14 @@ fn main() {
                 c_jobs.push((source.clone(), source.with_extension("o")));
             }
         }
-        let generated_objects = match compile_c_translation_units(compiler, c_jobs, &c_flags) {
+        let generated_objects = match compile_c_translation_units(&compiler, c_jobs, &c_flags) {
             Ok(objects) => objects,
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
         };
-        let mut cc = std::process::Command::new(compiler);
+        let mut cc = std::process::Command::new(&compiler);
         for object in generated_objects.iter().chain(clib_o_files.iter()) {
             cc.arg(object);
         }
@@ -2908,7 +2982,7 @@ fn main() {
         for dll in &clib_dll_files {
             cc.arg(dll);
         }
-        if cfg!(windows) {
+        if cfg!(windows) && !compiler_is_tcc {
             cc.arg("-lws2_32");
         }
         cc.args(include_flag(&build_dir))

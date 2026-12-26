@@ -1,0 +1,26 @@
+# Template only. This manifest is not yet published to winget-pkgs.
+# Hashes are placeholders until a release with the new asset names exists.
+PackageIdentifier: Lama.Lama
+PackageVersion: 0.1.6-s4nsnf
+InstallerType: inno
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/lamalang/lamalang/releases/download/v0.1.6-s4nsnf/lama-0.1.6-s4nsnf-windows-x64-setup.exe
+    InstallerSha256: REPLACE_WITH_SHA256_FROM_SHA256SUMS_TXT
+    InstallerSwitches:
+      Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+      SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART
+  - Architecture: x86
+    InstallerUrl: https://github.com/lamalang/lamalang/releases/download/v0.1.6-s4nsnf/lama-0.1.6-s4nsnf-windows-x86-setup.exe
+    InstallerSha256: REPLACE_WITH_SHA256_FROM_SHA256SUMS_TXT
+    InstallerSwitches:
+      Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+      SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART
+ManifestType: installer
+ManifestVersion: 1.6.0

@@ -1,76 +1,128 @@
+; Lama Setup Wizard (Inno Setup 6)
+;
+; Build from the repository root:
+;   installer\scripts\build_windows.ps1 -Version 0.1.6-s4nsnf -Arch x64
+; or directly:
+;   ISCC.exe /DAppVersion=0.1.6-s4nsnf /DNumericVersion=0.1.6.0 /DTargetArch=x64 installer\windows\lama.iss
+;
+; The build script supplies AppVersion, NumericVersion, TargetArch, and
+; SourceExe. The fallbacks below only keep the script parseable for checks.
+
 #ifndef AppVersion
-  #define AppVersion "0.1.6-a8nf"
+  #define AppVersion "0.0.0-dev"
+#endif
+
+#ifndef NumericVersion
+  #define NumericVersion "0.0.0.0"
+#endif
+
+#ifndef TargetArch
+  #define TargetArch "x64"
+#endif
+
+#ifndef SourceExe
+  #define SourceExe "..\..\target\release\lama.exe"
 #endif
 
 [Setup]
 AppId={{AC164D80-35E2-4F27-A3F1-8F9D7D1E4F30}
 AppName=Lama
 AppVersion={#AppVersion}
+AppVerName=Lama {#AppVersion}
+VersionInfoVersion={#NumericVersion}
 AppPublisher=Lama
+AppPublisherURL=https://github.com/lamalang/lamalang
+AppSupportURL=https://lamalang.github.io/lamalang/
+AppUpdatesURL=https://github.com/lamalang/lamalang/releases
 DefaultDirName={autopf}\Lama
 DefaultGroupName=Lama
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+LicenseFile=..\..\LICENSE
 UninstallDisplayName=Lama
 UninstallDisplayIcon={app}\bin\lama.exe
 OutputDir=..\dist
-OutputBaseFilename=Lama-Setup-{#AppVersion}-win64
-SetupIconFile=..\assets\lama.ico
-WizardImageFile=..\assets\wizard_banner.bmp
-WizardSmallImageFile=..\assets\wizard_small.bmp
+OutputBaseFilename=lama-{#AppVersion}-windows-{#TargetArch}-setup
+SetupIconFile=assets\lama.ico
+WizardImageFile=assets\wizard-sidebar.bmp
+WizardSmallImageFile=assets\wizard-header.bmp
+#if TargetArch == "x86"
+ArchitecturesAllowed=x86compatible
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-PrivilegesRequired=admin
+#endif
 ChangesEnvironment=yes
+ChangesAssociations=yes
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+ShowLanguageDialog=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
-[Tasks]
-Name: "addtopath"; Description: "Add Lama's bin folder to the current user's PATH"; GroupDescription: "Additional options:"
-Name: "associatelama"; Description: "Associate .lc and legacy .fast/.fs files with Lama"; GroupDescription: "Additional options:"
-Name: "initializeconfig"; Description: "Create ~/.lama/config.toml if it does not already exist"; GroupDescription: "Additional options:"
+[Components]
+Name: "core"; Description: "Lama Compiler & Runtime (required)"; Types: full compact custom; Flags: fixed
+Name: "path"; Description: "Add Lama to PATH"; Types: full compact custom
+Name: "assoc"; Description: "File associations (.lc and .llama)"; Types: full compact custom
+Name: "shortcuts"; Description: "Documentation shortcut and Start Menu items"; Types: full compact custom
+Name: "toolchain"; Description: "Check for a C/C++ compiler after installation"; Types: full compact custom
+Name: "config"; Description: "Create default user configuration (~/.lama/config.toml) if missing"; Types: custom
 
-[Dirs]
-Name: "{app}\lib"
+[InstallDelete]
+; Upgrade safety: managed directories are replaced so stale std/ files do not
+; survive an upgrade. User files outside bin/ and std/ are kept.
+Type: filesandordirs; Name: "{app}\bin"; Components: core
+Type: filesandordirs; Name: "{app}\std"; Components: core
+Type: filesandordirs; Name: "{app}\clib"; Components: core
 
 [Files]
-Source: "..\..\target\release\lama.exe"; DestDir: "{app}\bin"; DestName: "lama.exe"; Flags: ignoreversion
-Source: "..\..\target\release\lama.exe"; DestDir: "{app}\bin"; DestName: "{code:GetCliExeName}"; Flags: ignoreversion; Check: IsCustomCliName
-Source: "..\assets\lama.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\src\std\*"; DestDir: "{app}\std"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.o,*.obj"
-Source: "..\..\src\std\clib\*"; DestDir: "{app}\clib"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.o,*.obj"
+Source: "{#SourceExe}"; DestDir: "{app}\bin"; Flags: ignoreversion; Components: core
+Source: "..\..\src\std\*"; DestDir: "{app}\std"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.o,*.obj,*.pyc,__pycache__"; Components: core
+Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "assets\lama.ico"; DestDir: "{app}"; Flags: ignoreversion; Components: assoc
+
+[Icons]
+Name: "{group}\Documentation"; Filename: "https://lamalang.github.io/lamalang/"; Components: shortcuts
+Name: "{group}\Uninstall Lama"; Filename: "{uninstallexe}"; Components: shortcuts
+
+[Run]
+Filename: "cmd.exe"; Parameters: "/K ""{app}\bin\lama.exe"" --version"; WorkingDir: "{app}"; Description: "Open a command prompt and verify with lama --version"; Flags: postinstall nowait skipifsilent unchecked
+Filename: "https://lamalang.github.io/lamalang/"; Description: "Open the Lama documentation site"; Flags: postinstall shellexec nowait skipifsilent unchecked
 
 [Registry]
-Root: HKCR; Subkey: ".lc"; ValueType: string; ValueName: ""; ValueData: "Lama.Source"; Flags: uninsdeletevalue; Tasks: associatelama
-Root: HKCR; Subkey: ".fast"; ValueType: string; ValueName: ""; ValueData: "Lama.Source"; Flags: uninsdeletevalue; Tasks: associatelama
-Root: HKCR; Subkey: ".fs"; ValueType: string; ValueName: ""; ValueData: "Lama.Source"; Flags: uninsdeletevalue; Tasks: associatelama
-Root: HKCR; Subkey: "Lama.Source"; ValueType: string; ValueName: ""; ValueData: "Lama source file"; Flags: uninsdeletekey; Tasks: associatelama
-Root: HKCR; Subkey: "Lama.Source\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\lama.ico"; Tasks: associatelama
-Root: HKCR; Subkey: "Lama.Source\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\bin\lama.exe"" ""%1"""; Tasks: associatelama
+; HKA resolves to HKLM/HKCR for machine-wide installs and HKCU\Software\Classes
+; for per-user installs, so no administrator rights are needed by default.
+Root: HKA; Subkey: ".lc"; ValueType: string; ValueName: ""; ValueData: "Lama.Source"; Flags: uninsdeletevalue; Components: assoc
+Root: HKA; Subkey: ".llama"; ValueType: string; ValueName: ""; ValueData: "Lama.Source"; Flags: uninsdeletevalue; Components: assoc
+Root: HKA; Subkey: "Lama.Source"; ValueType: string; ValueName: ""; ValueData: "Lama source file"; Flags: uninsdeletekey; Components: assoc
+Root: HKA; Subkey: "Lama.Source\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\lama.ico"; Flags: uninsdeletekey; Components: assoc
+Root: HKA; Subkey: "Lama.Source\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\bin\lama.exe"" ""%1"""; Flags: uninsdeletekey; Components: assoc
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\std"
+Type: filesandordirs; Name: "{app}\bin"
+Type: filesandordirs; Name: "{app}\clib"
 
 [Code]
+const
+  HWND_BROADCAST = $FFFF;
+  WM_SETTINGCHANGE = $001A;
+  SMTO_ABORTIFHUNG = $0002;
+
+function SendMessageTimeout(hWnd: Integer; Msg: Integer; wParam: Integer; lParam: String;
+  fuFlags: Integer; uTimeout: Integer; var lpdwResult: Integer): Integer;
+  external 'SendMessageTimeoutW@user32.dll stdcall';
+
 var
-  ToolchainPage: TWizardPage;
-  CliPage: TWizardPage;
-  CompilerCombo: TNewComboBox;
-  CompilerPathEdit: TNewEdit;
-  CompilerBrowseButton: TNewButton;
-  CliNameEdit: TNewEdit;
-  InstallMissingToolsCheck: TNewCheckBox;
-  GppStatus: TNewStaticText;
-  ClangStatus: TNewStaticText;
-  ClStatus: TNewStaticText;
-  RustStatus: TNewStaticText;
-  CargoStatus: TNewStaticText;
-  WarningStatus: TNewStaticText;
+  ClPath: String;
+  GccPath: String;
   GppPath: String;
   ClangPath: String;
-  ClPath: String;
-  RustPath: String;
-  CargoPath: String;
-  InstallWarning: String;
+  ClangPpPath: String;
 
 function SearchOnPath(const FileName: String): String;
 var
@@ -114,28 +166,37 @@ begin
   end;
 end;
 
-procedure AddToolStatus(const Parent: TWinControl; const Caption: String;
-  const FoundPath: String; const Top: Integer; Output: TNewStaticText);
+procedure DetectCompilers;
 begin
-  Output := TNewStaticText.Create(WizardForm);
-  Output.Parent := Parent;
-  Output.Left := ScaleX(0);
-  Output.Top := ScaleY(Top);
-  Output.Width := Parent.Width;
-  Output.Height := ScaleY(24);
-  Output.AutoSize := False;
-  if FoundPath = '' then
-    Output.Caption := Caption + ': Not found'
-  else
-    Output.Caption := Caption + ': Found (' + FoundPath + ')';
+  ClPath := SearchOnPath('cl.exe');
+  GccPath := SearchOnPath('gcc.exe');
+  GppPath := SearchOnPath('g++.exe');
+  ClangPath := SearchOnPath('clang.exe');
+  ClangPpPath := SearchOnPath('clang++.exe');
+end;
+
+function HasCompiler: Boolean;
+begin
+  DetectCompilers;
+  Result := (ClPath <> '') or (GccPath <> '') or (GppPath <> '') or
+    (ClangPath <> '') or (ClangPpPath <> '');
 end;
 
 function CompilerSetting: String;
 begin
-  if Trim(CompilerPathEdit.Text) <> '' then
-    Result := CompilerPathEdit.Text
+  DetectCompilers;
+  if ClangPpPath <> '' then
+    Result := ClangPpPath
+  else if GppPath <> '' then
+    Result := GppPath
+  else if ClPath <> '' then
+    Result := ClPath
+  else if ClangPath <> '' then
+    Result := ClangPath
+  else if GccPath <> '' then
+    Result := GccPath
   else
-    Result := CompilerCombo.Text;
+    Result := 'g++';
 end;
 
 function TomlEscape(const Value: String): String;
@@ -143,209 +204,6 @@ begin
   Result := Value;
   StringChangeEx(Result, '\', '\\', True);
   StringChangeEx(Result, '"', '\"', True);
-  StringChangeEx(Result, #13, '\r', True);
-  StringChangeEx(Result, #10, '\n', True);
-  StringChangeEx(Result, #9, '\t', True);
-end;
-
-function GetCliExeName(Param: String): String;
-begin
-  Result := Trim(CliNameEdit.Text);
-  if Length(Result) < 4 then
-    Result := Result + '.exe'
-  else if CompareText(Copy(Result, Length(Result) - 3, 4), '.exe') <> 0 then
-    Result := Result + '.exe';
-end;
-
-function IsCustomCliName: Boolean;
-begin
-  Result := CompareText(GetCliExeName(''), 'lama.exe') <> 0;
-end;
-
-function IsValidCliName(const Value: String): Boolean;
-var
-  I: Integer;
-  Character: String;
-begin
-  Result := False;
-  if (Trim(Value) = '') or (Value = '.') or (Value = '..') then
-    Exit;
-  for I := 1 to Length(Value) do
-  begin
-    Character := Copy(Value, I, 1);
-    if Pos(Character, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-') = 0 then
-      Exit;
-  end;
-  Result := True;
-end;
-
-procedure CompilerComboChanged(Sender: TObject);
-begin
-  if CompilerCombo.Text = 'g++' then
-    CompilerPathEdit.Text := GppPath
-  else if CompilerCombo.Text = 'clang++' then
-    CompilerPathEdit.Text := ClangPath
-  else if CompilerCombo.Text = 'cl.exe' then
-    CompilerPathEdit.Text := ClPath
-  else
-    CompilerPathEdit.Text := '';
-end;
-
-procedure BrowseCompilerPath(Sender: TObject);
-var
-  SelectedFile: String;
-begin
-  SelectedFile := CompilerPathEdit.Text;
-  if GetOpenFileName('Select C++ compiler executable', SelectedFile,
-    ExtractFileDir(SelectedFile), 'Executable files (*.exe)|*.exe|All files (*.*)|*.*',
-    SelectedFile) then
-    CompilerPathEdit.Text := SelectedFile;
-end;
-
-procedure InitializeWizard;
-var
-  CompilerLabel: TNewStaticText;
-  CompilerPathLabel: TNewStaticText;
-  CliNameLabel: TNewStaticText;
-begin
-  WizardForm.WelcomeLabel2.Caption :=
-    'This is a preliminary installer prototype prepared with AI assistance.' + #13#10 +
-    'The Lama logo is original artwork by the project author.' + #13#10 +
-    'Lama does not endorse or encourage AI-generated content.';
-  WizardForm.WelcomeLabel2.Height := ScaleY(72);
-
-  GppPath := SearchOnPath('g++.exe');
-  ClangPath := SearchOnPath('clang++.exe');
-  ClPath := SearchOnPath('cl.exe');
-  RustPath := SearchOnPath('rustc.exe');
-  CargoPath := SearchOnPath('cargo.exe');
-
-  ToolchainPage := CreateCustomPage(wpWelcome, 'Toolchain status',
-    'Choose the C++ compiler and optionally install missing build tools.');
-  AddToolStatus(ToolchainPage.Surface, 'g++', GppPath, 8, GppStatus);
-  AddToolStatus(ToolchainPage.Surface, 'clang++', ClangPath, 38, ClangStatus);
-  AddToolStatus(ToolchainPage.Surface, 'cl.exe', ClPath, 68, ClStatus);
-  AddToolStatus(ToolchainPage.Surface, 'rustc', RustPath, 98, RustStatus);
-  AddToolStatus(ToolchainPage.Surface, 'cargo', CargoPath, 128, CargoStatus);
-
-  WarningStatus := TNewStaticText.Create(WizardForm);
-  WarningStatus.Parent := ToolchainPage.Surface;
-  WarningStatus.Left := ScaleX(0);
-  WarningStatus.Top := ScaleY(170);
-  WarningStatus.Width := ToolchainPage.Surface.Width;
-  WarningStatus.Height := ScaleY(42);
-  WarningStatus.AutoSize := False;
-  if (GppPath = '') and (ClangPath = '') and (ClPath = '') then
-    WarningStatus.Caption := 'Warning: No C++ compiler was detected. Lama native builds may not work.'
-  else
-    WarningStatus.Caption := 'A C++ compiler is available for native builds.';
-
-  CompilerLabel := TNewStaticText.Create(WizardForm);
-  CompilerLabel.Parent := ToolchainPage.Surface;
-  CompilerLabel.Left := ScaleX(0);
-  CompilerLabel.Top := ScaleY(210);
-  CompilerLabel.Caption := 'C++ compiler';
-  CompilerCombo := TNewComboBox.Create(WizardForm);
-  CompilerCombo.Parent := ToolchainPage.Surface;
-  CompilerCombo.Left := ScaleX(0);
-  CompilerCombo.Top := ScaleY(230);
-  CompilerCombo.Width := ScaleX(140);
-  CompilerCombo.Style := csDropDownList;
-  CompilerCombo.Items.Add('g++');
-  CompilerCombo.Items.Add('clang++');
-  CompilerCombo.Items.Add('cl.exe');
-  CompilerCombo.Items.Add('Custom');
-  if GppPath <> '' then
-    CompilerCombo.ItemIndex := 0
-  else if ClangPath <> '' then
-    CompilerCombo.ItemIndex := 1
-  else if ClPath <> '' then
-    CompilerCombo.ItemIndex := 2
-  else
-    CompilerCombo.ItemIndex := 0;
-
-  CompilerPathLabel := TNewStaticText.Create(WizardForm);
-  CompilerPathLabel.Parent := ToolchainPage.Surface;
-  CompilerPathLabel.Left := ScaleX(150);
-  CompilerPathLabel.Top := ScaleY(210);
-  CompilerPathLabel.Caption := 'Executable path or command';
-  CompilerPathEdit := TNewEdit.Create(WizardForm);
-  CompilerPathEdit.Parent := ToolchainPage.Surface;
-  CompilerPathEdit.Left := ScaleX(150);
-  CompilerPathEdit.Top := ScaleY(230);
-  CompilerPathEdit.Width := ToolchainPage.Surface.Width - ScaleX(245);
-  CompilerComboChanged(CompilerCombo);
-  CompilerCombo.OnChange := @CompilerComboChanged;
-  CompilerBrowseButton := TNewButton.Create(WizardForm);
-  CompilerBrowseButton.Parent := ToolchainPage.Surface;
-  CompilerBrowseButton.Left := ToolchainPage.Surface.Width - ScaleX(85);
-  CompilerBrowseButton.Top := ScaleY(228);
-  CompilerBrowseButton.Width := ScaleX(80);
-  CompilerBrowseButton.Caption := 'Browse...';
-  CompilerBrowseButton.OnClick := @BrowseCompilerPath;
-
-  InstallMissingToolsCheck := TNewCheckBox.Create(WizardForm);
-  InstallMissingToolsCheck.Parent := ToolchainPage.Surface;
-  InstallMissingToolsCheck.Left := ScaleX(0);
-  InstallMissingToolsCheck.Top := ScaleY(265);
-  InstallMissingToolsCheck.Width := ToolchainPage.Surface.Width;
-  InstallMissingToolsCheck.Height := ScaleY(34);
-  InstallMissingToolsCheck.Caption := 'Try installing missing C++ and Rust tools with winget (optional)';
-  InstallMissingToolsCheck.Checked := False;
-
-  CliPage := CreateCustomPage(ToolchainPage.ID, 'CLI command name',
-    'Choose the command name installed in Lama''s bin folder.');
-  CliNameLabel := TNewStaticText.Create(WizardForm);
-  CliNameLabel.Parent := CliPage.Surface;
-  CliNameLabel.Left := ScaleX(0);
-  CliNameLabel.Top := ScaleY(8);
-  CliNameLabel.Caption := 'Command name (default: lama)';
-  CliNameEdit := TNewEdit.Create(WizardForm);
-  CliNameEdit.Parent := CliPage.Surface;
-  CliNameEdit.Left := ScaleX(0);
-  CliNameEdit.Top := ScaleY(30);
-  CliNameEdit.Width := CliPage.Surface.Width;
-  CliNameEdit.Text := 'lama';
-end;
-
-function IsPathEntry(const Candidate: String; const Entry: String): Boolean;
-var
-  Value: String;
-begin
-  Value := Trim(Candidate);
-  if (Length(Value) >= 2) and (Value[1] = '"') and
-     (Value[Length(Value)] = '"') then
-    Value := Copy(Value, 2, Length(Value) - 2);
-  Result := Lowercase(Value) = Lowercase(Entry);
-end;
-
-function PathContainsEntry(const ExistingPath: String; const Entry: String): Boolean;
-var
-  Remaining: String;
-  Candidate: String;
-  Separator: Integer;
-begin
-  Result := False;
-  Remaining := ExistingPath;
-  while Remaining <> '' do
-  begin
-    Separator := Pos(';', Remaining);
-    if Separator = 0 then
-    begin
-      Candidate := Remaining;
-      Remaining := '';
-    end
-    else
-    begin
-      Candidate := Copy(Remaining, 1, Separator - 1);
-      Delete(Remaining, 1, Separator);
-    end;
-    if IsPathEntry(Candidate, Entry) then
-    begin
-      Result := True;
-      Exit;
-    end;
-  end;
 end;
 
 function ConfigContents: String;
@@ -395,13 +253,75 @@ begin
     RaiseException('Could not write the Lama configuration file.');
 end;
 
+function IsPathEntry(const Candidate: String; const Entry: String): Boolean;
+var
+  Value: String;
+begin
+  Value := Trim(Candidate);
+  if (Length(Value) >= 2) and (Value[1] = '"') and
+     (Value[Length(Value)] = '"') then
+    Value := Copy(Value, 2, Length(Value) - 2);
+  while (Length(Value) > 3) and (Value[Length(Value)] = '\') do
+    Value := Copy(Value, 1, Length(Value) - 1);
+  Result := Lowercase(Value) = Lowercase(Entry);
+end;
+
+function PathContainsEntry(const ExistingPath: String; const Entry: String): Boolean;
+var
+  Remaining: String;
+  Candidate: String;
+  Separator: Integer;
+begin
+  Result := False;
+  Remaining := ExistingPath;
+  while Remaining <> '' do
+  begin
+    Separator := Pos(';', Remaining);
+    if Separator = 0 then
+    begin
+      Candidate := Remaining;
+      Remaining := '';
+    end
+    else
+    begin
+      Candidate := Copy(Remaining, 1, Separator - 1);
+      Delete(Remaining, 1, Separator);
+    end;
+    if IsPathEntry(Candidate, Entry) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+procedure BroadcastEnvironmentChange;
+var
+  MsgResult: Integer;
+begin
+  SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, 0, 'Environment',
+    SMTO_ABORTIFHUNG, 5000, MsgResult);
+end;
+
 procedure AddLamaToPath;
 var
   ExistingPath: String;
   BinPath: String;
+  SubKey: String;
+  RootKey: Integer;
 begin
   BinPath := ExpandConstant('{app}\bin');
-  if not RegQueryStringValue(HKCU, 'Environment', 'Path', ExistingPath) then
+  if IsAdminInstallMode then
+  begin
+    RootKey := HKLM;
+    SubKey := 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';
+  end
+  else
+  begin
+    RootKey := HKCU;
+    SubKey := 'Environment';
+  end;
+  if not RegQueryStringValue(RootKey, SubKey, 'Path', ExistingPath) then
     ExistingPath := '';
   if not PathContainsEntry(ExistingPath, BinPath) then
   begin
@@ -409,183 +329,97 @@ begin
       ExistingPath := BinPath
     else
       ExistingPath := BinPath + ';' + ExistingPath;
-    RegWriteStringValue(HKCU, 'Environment', 'Path', ExistingPath);
+    RegWriteStringValue(RootKey, SubKey, 'Path', ExistingPath);
+    BroadcastEnvironmentChange;
   end;
 end;
 
-function InstallWingetPackage(const PackageId: String; const ExtraArgs: String): Boolean;
-var
-  WingetPath: String;
-  ResultCode: Integer;
-  Args: String;
-begin
-  Result := False;
-  WingetPath := SearchOnPath('winget.exe');
-  if WingetPath = '' then
-  begin
-    InstallWarning := InstallWarning + 'winget was not found. ';
-    Exit;
-  end;
-  Args := 'install --id ' + PackageId + ' --exact --silent --accept-package-agreements --accept-source-agreements';
-  if ExtraArgs <> '' then
-    Args := Args + ' ' + ExtraArgs;
-  if Exec(WingetPath, Args, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and
-     (ResultCode = 0) then
-    Result := True
-  else
-    InstallWarning := InstallWarning + 'Could not install ' + PackageId + ' with winget. ';
-end;
-
-procedure InstallMsys2Gpp;
-var
-  BashPath: String;
-  ResultCode: Integer;
-begin
-  if InstallWingetPackage('MSYS2.MSYS2', '') then
-  begin
-    BashPath := 'C:\msys64\usr\bin\bash.exe';
-    if FileExists(BashPath) and
-       Exec(BashPath, '-lc "pacman -S --noconfirm mingw-w64-ucrt-x86_64-gcc"',
-         'C:\msys64', SW_HIDE, ewWaitUntilTerminated, ResultCode) and
-       (ResultCode = 0) then
-    begin
-      CompilerPathEdit.Text := 'C:\msys64\ucrt64\bin\g++.exe';
-      InstallWarning := InstallWarning + 'Open a new terminal after installing MSYS2 tools. ';
-    end
-    else
-      InstallWarning := InstallWarning + 'MSYS2 was installed, but g++ setup did not complete. ';
-  end;
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-var
-  CompilerMissing: Boolean;
-  CompilerInstalled: Boolean;
-  RustMissing: Boolean;
-  RustupPath: String;
-  UserProfile: String;
-  ResultCode: Integer;
-begin
-  if CurStep = ssPostInstall then
-  begin
-    if WizardIsTaskSelected('addtopath') then
-      AddLamaToPath;
-    if InstallMissingToolsCheck.Checked then
-    begin
-      CompilerMissing := False;
-      if CompilerCombo.Text = 'g++' then
-        CompilerMissing := (GppPath = '') and not FileExists(CompilerSetting)
-      else if CompilerCombo.Text = 'clang++' then
-        CompilerMissing := (ClangPath = '') and not FileExists(CompilerSetting)
-      else if CompilerCombo.Text = 'cl.exe' then
-        CompilerMissing := (ClPath = '') and not FileExists(CompilerSetting)
-      else
-        CompilerMissing := not FileExists(CompilerSetting);
-      RustMissing := (RustPath = '') or (CargoPath = '');
-      InstallWarning := '';
-      if CompilerMissing then
-      begin
-        if CompilerCombo.Text = 'clang++' then
-        begin
-          CompilerInstalled := InstallWingetPackage('LLVM.LLVM', '');
-          if CompilerInstalled then
-            CompilerPathEdit.Text := 'C:\Program Files\LLVM\bin\clang++.exe';
-        end
-        else if CompilerCombo.Text = 'cl.exe' then
-          CompilerInstalled := InstallWingetPackage('Microsoft.VisualStudio.2022.BuildTools',
-            '--override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"')
-        else if CompilerCombo.Text = 'g++' then
-          InstallMsys2Gpp;
-        if (CompilerCombo.Text = 'Custom') and CompilerMissing then
-          InstallWarning := InstallWarning +
-            'The selected custom compiler cannot be installed automatically. ';
-      end;
-      if RustMissing and InstallWingetPackage('Rustlang.Rustup', '') then
-      begin
-        RustupPath := SearchOnPath('rustup.exe');
-        if RustupPath = '' then
-        begin
-          UserProfile := GetEnv('USERPROFILE');
-          if UserProfile <> '' then
-            RustupPath := UserProfile + '\.cargo\bin\rustup.exe';
-        end;
-        if FileExists(RustupPath) then
-        begin
-          if not Exec(RustupPath, 'toolchain install stable', '', SW_HIDE,
-            ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
-            InstallWarning := InstallWarning + 'Rust was installed, but the stable toolchain setup did not complete. ';
-        end
-        else
-          InstallWarning := InstallWarning + 'Rustup was installed, but rustup.exe was not found. ';
-      end;
-      if InstallWarning <> '' then
-        MsgBox(InstallWarning + #13#10 + 'Lama is installed; the missing tools can be installed later.',
-          mbInformation, MB_OK);
-    end;
-    if WizardIsTaskSelected('initializeconfig') then
-      InitializeUserConfig;
-  end;
-end;
-
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if CurPageID = ToolchainPage.ID then
-  begin
-    if (CompilerCombo.Text = 'Custom') and (Trim(CompilerPathEdit.Text) = '') then
-    begin
-      MsgBox('Enter the custom C++ compiler executable or choose a built-in compiler.',
-        mbError, MB_OK);
-      Result := False;
-    end;
-  end
-  else if CurPageID = CliPage.ID then
-  begin
-    if not IsValidCliName(Trim(CliNameEdit.Text)) then
-    begin
-      MsgBox('Use a CLI name containing only letters, numbers, period, underscore, or hyphen.',
-        mbError, MB_OK);
-      Result := False;
-    end;
-  end;
-end;
-
-procedure RemoveLamaFromPath;
+procedure RemovePathEntry(const RootKey: Integer; const SubKey: String; const BinPath: String);
 var
   ExistingPath: String;
-  BinPath: String;
   Remaining: String;
   Candidate: String;
   UpdatedPath: String;
   Separator: Integer;
 begin
-  BinPath := ExpandConstant('{app}\bin');
-  if RegQueryStringValue(HKCU, 'Environment', 'Path', ExistingPath) and
-     PathContainsEntry(ExistingPath, BinPath) then
+  if not RegQueryStringValue(RootKey, SubKey, 'Path', ExistingPath) then
+    Exit;
+  if not PathContainsEntry(ExistingPath, BinPath) then
+    Exit;
+  Remaining := ExistingPath;
+  UpdatedPath := '';
+  while Remaining <> '' do
   begin
-    Remaining := ExistingPath;
-    UpdatedPath := '';
-    while Remaining <> '' do
+    Separator := Pos(';', Remaining);
+    if Separator = 0 then
     begin
-      Separator := Pos(';', Remaining);
-      if Separator = 0 then
-      begin
-        Candidate := Remaining;
-        Remaining := '';
-      end
-      else
-      begin
-        Candidate := Copy(Remaining, 1, Separator - 1);
-        Delete(Remaining, 1, Separator);
-      end;
-      if (Trim(Candidate) <> '') and not IsPathEntry(Candidate, BinPath) then
-      begin
-        if UpdatedPath <> '' then
-          UpdatedPath := UpdatedPath + ';';
-        UpdatedPath := UpdatedPath + Candidate;
-      end;
+      Candidate := Remaining;
+      Remaining := '';
+    end
+    else
+    begin
+      Candidate := Copy(Remaining, 1, Separator - 1);
+      Delete(Remaining, 1, Separator);
     end;
-    RegWriteStringValue(HKCU, 'Environment', 'Path', UpdatedPath);
+    if (Trim(Candidate) <> '') and not IsPathEntry(Candidate, BinPath) then
+    begin
+      if UpdatedPath <> '' then
+        UpdatedPath := UpdatedPath + ';';
+      UpdatedPath := UpdatedPath + Candidate;
+    end;
+  end;
+  RegWriteStringValue(RootKey, SubKey, 'Path', UpdatedPath);
+end;
+
+procedure RemoveLamaFromPath;
+var
+  BinPath: String;
+begin
+  BinPath := ExpandConstant('{app}\bin');
+  RemovePathEntry(HKCU, 'Environment', BinPath);
+  try
+    RemovePathEntry(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', BinPath);
+  except
+  end;
+  BroadcastEnvironmentChange;
+end;
+
+procedure CheckToolchain;
+begin
+  if not HasCompiler then
+    MsgBox(
+      'Lama was installed, but no C/C++ compiler was found on PATH.' + #13#10#13#10 +
+      'Lama compiles programs with a C/C++ toolchain. Install one of these, ' +
+      'then open a new terminal:' + #13#10 +
+      '  - Visual Studio Build Tools with the "Desktop development with C++" workload (cl.exe)' + #13#10 +
+      '  - MSYS2 / MinGW-w64 (gcc/g++)' + #13#10 +
+      '  - LLVM (clang/clang++)' + #13#10#13#10 +
+      'Documentation: https://lamalang.github.io/lamalang/',
+      mbInformation, MB_OK);
+end;
+
+procedure InitializeWizard;
+begin
+  WizardForm.WelcomeLabel1.Caption := 'Welcome to the Lama Setup Wizard';
+  WizardForm.WelcomeLabel2.Caption :=
+    'This wizard will install Lama {#AppVersion} on your computer.' + #13#10#13#10 +
+    'Lama is a simple, fast programming language with a native C++ backend.' + #13#10#13#10 +
+    'Click Next to continue, or Cancel to exit Setup.';
+  WizardForm.WelcomeLabel2.Height := ScaleY(96);
+  DetectCompilers;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    SaveStringToFile(ExpandConstant('{app}\VERSION'), '{#AppVersion}' + #13#10, False);
+    if WizardIsComponentSelected('path') then
+      AddLamaToPath;
+    if WizardIsComponentSelected('config') then
+      InitializeUserConfig;
+    if WizardIsComponentSelected('toolchain') then
+      CheckToolchain;
   end;
 end;
 
