@@ -126,14 +126,19 @@ uninstall_delete = section("UninstallDelete")
 require('Name: "{app}\\std"' in uninstall_delete, "std/ must be removed on uninstall.")
 require('Name: "{app}\\bin"' in uninstall_delete, "bin/ must be removed on uninstall.")
 
-# 7. File associations (.lc / .llama) per-user safe.
+# 7. File associations (.lc / .llama) per-user safe, under Software\Classes.
 registry = section("Registry")
 require(
-    re.search(r'Subkey: "\.lc"', registry) is not None, ".lc association is missing."
+    'Subkey: "Software\\Classes\\.lc"' in registry,
+    ".lc association is missing from Software\\Classes.",
 )
 require(
-    re.search(r'Subkey: "\.llama"', registry) is not None,
-    ".llama association is missing.",
+    'Subkey: "Software\\Classes\\.llama"' in registry,
+    ".llama association is missing from Software\\Classes.",
+)
+require(
+    'Subkey: "Software\\Classes\\Lama.Source"' in registry,
+    "Lama.Source ProgID is missing from Software\\Classes.",
 )
 require("Root: HKA;" in registry, "Associations must use HKA for per-user installs.")
 require("uninsdeletevalue" in registry, "Associations must be removed on uninstall.")
@@ -141,6 +146,32 @@ require(
     'ValueData: """{app}\\bin\\lama.exe"" ""%1"""' in registry,
     "Association open command must call {app}\\bin\\lama.exe.",
 )
+for line in registry.splitlines():
+    stripped = line.strip()
+    if not stripped or stripped.startswith(";"):
+        continue
+    root_match = re.search(r'^Root:\s*([A-Za-z]+)\s*;', stripped)
+    subkey_match = re.search(r'Subkey:\s*"([^"]*)"', stripped)
+    require(
+        root_match is not None and subkey_match is not None,
+        f"Unparseable [Registry] line: {stripped}",
+    )
+    if not root_match or not subkey_match:
+        continue
+    root = root_match.group(1).upper()
+    subkey = subkey_match.group(1)
+    lower = subkey.lower()
+    is_assoc = lower in (".lc", ".llama") or lower.startswith("lama.source")
+    if root in ("HKA", "HKLM", "HKCU") and is_assoc:
+        require(
+            lower.startswith("software\\classes\\"),
+            f"[Registry] must write associations under Software\\Classes, not {root}\\{subkey}.",
+        )
+    if "uninsdeletekey" in stripped.lower():
+        require(
+            lower.strip("\\") != "software\\classes",
+            "Never put uninsdeletekey on Software\\Classes itself.",
+        )
 
 # 8. PATH editing is idempotent and handles both HKCU and HKLM.
 code = section("Code")

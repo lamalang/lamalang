@@ -94,13 +94,14 @@ Filename: "cmd.exe"; Parameters: "/K ""{app}\bin\lama.exe"" --version"; WorkingD
 Filename: "https://lamalang.github.io/lamalang/"; Description: "Open the Lama documentation site"; Flags: postinstall shellexec nowait skipifsilent unchecked
 
 [Registry]
-; HKA resolves to HKLM/HKCR for machine-wide installs and HKCU\Software\Classes
-; for per-user installs, so no administrator rights are needed by default.
-Root: HKA; Subkey: ".lc"; ValueType: string; ValueName: ""; ValueData: "Lama.Source"; Flags: uninsdeletevalue; Components: assoc
-Root: HKA; Subkey: ".llama"; ValueType: string; ValueName: ""; ValueData: "Lama.Source"; Flags: uninsdeletevalue; Components: assoc
-Root: HKA; Subkey: "Lama.Source"; ValueType: string; ValueName: ""; ValueData: "Lama source file"; Flags: uninsdeletekey; Components: assoc
-Root: HKA; Subkey: "Lama.Source\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\lama.ico"; Flags: uninsdeletekey; Components: assoc
-Root: HKA; Subkey: "Lama.Source\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\bin\lama.exe"" ""%1"""; Flags: uninsdeletekey; Components: assoc
+; HKA resolves to HKLM for machine-wide installs and HKCU for per-user installs.
+; File associations must live under Software\Classes, never at the root of
+; HKA, HKLM, or HKCU (that fails with RegCreateKeyEx error 87).
+Root: HKA; Subkey: "Software\Classes\.lc"; ValueType: string; ValueName: ""; ValueData: "Lama.Source"; Flags: uninsdeletevalue; Components: assoc
+Root: HKA; Subkey: "Software\Classes\.llama"; ValueType: string; ValueName: ""; ValueData: "Lama.Source"; Flags: uninsdeletevalue; Components: assoc
+Root: HKA; Subkey: "Software\Classes\Lama.Source"; ValueType: string; ValueName: ""; ValueData: "Lama source file"; Flags: uninsdeletekey; Components: assoc
+Root: HKA; Subkey: "Software\Classes\Lama.Source\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\lama.ico"; Flags: uninsdeletekey; Components: assoc
+Root: HKA; Subkey: "Software\Classes\Lama.Source\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\bin\lama.exe"" ""%1"""; Flags: uninsdeletekey; Components: assoc
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\std"

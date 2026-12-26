@@ -5,7 +5,7 @@ type Release = { tag: string; version: string; prerelease: boolean }
 type OsKey = 'windows' | 'linux' | 'macos'
 type ArchKey = 'x64' | 'x86' | 'arm64'
 
-const FALLBACK_VERSION = '0.1.6-s4nsnf'
+const FALLBACK_VERSION = '0.1.6'
 const REPO_RELEASES = 'https://api.github.com/repos/lamalang/lamalang/releases?per_page=100'
 const RELEASES_PAGE = 'https://github.com/lamalang/lamalang/releases'
 const INSTALLER_PS1 = 'https://raw.githubusercontent.com/lamalang/lamalang/master/installer/scripts/install.ps1'
