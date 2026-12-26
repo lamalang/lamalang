@@ -109,7 +109,7 @@ Type: filesandordirs; Name: "{app}\clib"
 
 [Code]
 const
-  HWND_BROADCAST = $FFFF;
+  LAMA_HWND_BROADCAST = $FFFF;
   WM_SETTINGCHANGE = $001A;
   SMTO_ABORTIFHUNG = $0002;
 
@@ -299,7 +299,7 @@ procedure BroadcastEnvironmentChange;
 var
   MsgResult: Integer;
 begin
-  SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, 0, 'Environment',
+  SendMessageTimeout(LAMA_HWND_BROADCAST, WM_SETTINGCHANGE, 0, 'Environment',
     SMTO_ABORTIFHUNG, 5000, MsgResult);
 end;
 

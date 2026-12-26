@@ -236,8 +236,27 @@ if (-not $SkipInstaller) {
     if (-not $iscc) {
         throw 'Inno Setup 6 (ISCC.exe) was not found. Install Inno Setup 6, set ISCC_PATH, or pass -SkipInstaller.'
     }
-    & $iscc "/DAppVersion=$Version" "/DNumericVersion=$NumericVersion" "/DTargetArch=$Arch" "/DSourceExe=$compiler" (Join-Path $repoRoot 'installer\windows\lama.iss')
-    if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE." }
+    $isccOutput = @()
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $iscc "/DAppVersion=$Version" "/DNumericVersion=$NumericVersion" "/DTargetArch=$Arch" "/DSourceExe=$compiler" (Join-Path $repoRoot 'installer\windows\lama.iss') 2>&1 |
+            ForEach-Object {
+                $line = "$_"
+                $isccOutput += $line
+                Write-Host $line
+            }
+        $isccExit = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($isccExit -ne 0) {
+        Write-Host '--- Inno Setup (ISCC) output ---'
+        $isccOutput | ForEach-Object { Write-Host $_ }
+        Write-Host '--- End Inno Setup output ---'
+        throw "Inno Setup failed with exit code $isccExit."
+    }
     if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "Expected installer was not created: $setup" }
 }
 

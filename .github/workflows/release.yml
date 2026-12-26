@@ -33,7 +33,7 @@ jobs:
         run: choco install innosetup --yes --no-progress
       - name: Check installer script
         run: python installer\scripts\check_windows_installer.py
-      - name: Fetch pinned TCC sidecar and LGPL license text
+      - name: Fetch pinned TCC sidecar and copy vendored LGPL license
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -45,14 +45,24 @@ jobs:
           New-Item -ItemType Directory -Path $root -Force | Out-Null
           $zip = Join-Path $env:RUNNER_TEMP 'tcc-win64.zip'
           $copying = Join-Path $env:RUNNER_TEMP 'tcc-COPYING.txt'
-          curl.exe -fsSL --retry 3 -o $zip $tccUrl
+          $vendoredLgpl = Join-Path (Get-Location) 'installer\windows\tcc-license\COPYING.LGPL-2.1'
+          curl.exe -fsSL -A 'Mozilla/5.0' --retry 3 --retry-delay 5 --retry-all-errors -o $zip $tccUrl
           if ($LASTEXITCODE -ne 0) { throw 'TCC download failed.' }
           $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $tccSha) { throw "TCC SHA-256 mismatch: $actual" }
-          curl.exe -fsSL --retry 3 -o $copying $lgplUrl
-          if ($LASTEXITCODE -ne 0) { throw 'LGPL license text download failed.' }
-          $actualLgpl = (Get-FileHash -LiteralPath $copying -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualLgpl -ne $lgplSha) { throw "LGPL text SHA-256 mismatch: $actualLgpl" }
+          if (Test-Path -LiteralPath $vendoredLgpl -PathType Leaf) {
+            $actualVendored = (Get-FileHash -LiteralPath $vendoredLgpl -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualVendored -ne $lgplSha) { throw "Vendored LGPL text SHA-256 mismatch: $actualVendored" }
+            Copy-Item -LiteralPath $vendoredLgpl -Destination $copying -Force
+            Write-Host 'Using vendored LGPL-2.1 license text.'
+          }
+          else {
+            Write-Host 'Vendored LGPL-2.1 file is missing; downloading it with retries.'
+            curl.exe -fsSL -A 'Mozilla/5.0' --retry 3 --retry-delay 5 --retry-all-errors -o $copying $lgplUrl
+            if ($LASTEXITCODE -ne 0) { throw 'LGPL license text download failed.' }
+            $actualLgpl = (Get-FileHash -LiteralPath $copying -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualLgpl -ne $lgplSha) { throw "LGPL text SHA-256 mismatch: $actualLgpl" }
+          }
           Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
           $tccDir = Join-Path $root 'tcc'
           if (-not (Test-Path -LiteralPath (Join-Path $tccDir 'tcc.exe'))) { throw 'tcc.exe missing from the TCC archive.' }
@@ -284,11 +294,27 @@ jobs:
 
   macos-arm64:
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Fetch ignored SQLite source if needed
-        run: python3 installer/scripts/fetch_sqlite.py
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "fetch_sqlite.py attempt $attempt"
+            if python3 -u installer/scripts/fetch_sqlite.py; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "fetch_sqlite.py failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          test -f src/std/clib/sqlite3.c
+          ls -l src/std/clib/sqlite3.c
       - name: Build compiler
         run: cargo build --release
       - name: Package macOS arm64 archive

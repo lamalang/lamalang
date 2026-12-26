@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Static checks for installer/windows/lama.iss and its input files."""
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -190,6 +191,22 @@ require("{userprofile}" not in contents.lower(), "Do not use Inno's {userprofile
 for asset in ("lama.ico", "wizard-sidebar.bmp", "wizard-header.bmp"):
     asset_path = script.parent / "assets" / asset
     require(asset_path.is_file(), f"Missing branding asset: {asset_path}")
+
+# 12. Vendored TCC LGPL-2.1 text matches the pinned canonical SHA-256, and the
+# Pascal script does not redeclare Inno Setup built-in constants.
+lgpl_path = script.parent / "tcc-license" / "COPYING.LGPL-2.1"
+lgpl_sha = "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
+require(lgpl_path.is_file(), f"Missing vendored LGPL-2.1 text: {lgpl_path}")
+if lgpl_path.is_file():
+    actual_sha = hashlib.sha256(lgpl_path.read_bytes()).hexdigest()
+    require(
+        actual_sha == lgpl_sha,
+        f"Vendored LGPL-2.1 text SHA-256 mismatch: {actual_sha}",
+    )
+require(
+    re.search(r"^\s*HWND_BROADCAST\s*=", code, re.MULTILINE) is None,
+    "Do not redeclare HWND_BROADCAST in [Code]; Inno Setup defines it.",
+)
 
 if errors:
     for error in errors:
