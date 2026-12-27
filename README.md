@@ -147,7 +147,7 @@ fn describe(status: Status) -> void {
 fn require_printable<T>(value: T) -> void {
     @compile {
         if (!typeof(value).printable()) {
-            @compile::throw new Error("value is not printable");
+            @compile::panic new Error("value is not printable");
         }
     }(value);
 }
@@ -161,7 +161,7 @@ import std::document::*;
 fn main() -> int32 {
     @compile {
         if (!@compile::is_comptime()) {
-            @compile::throw new Error("expected compile-time evaluation");
+            @compile::panic new Error("expected compile-time evaluation");
         }
         if (@compile::backend() == Backend::Cpp) {
             @compile::print_line("expanding for C++");

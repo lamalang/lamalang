@@ -319,7 +319,7 @@ fn scan_stmts_value_types(stmts: &[Stmt], out: &mut Vec<BaseType>) {
             }
             Stmt::CallStmt(e)
             | Stmt::ExpressionStmt(e)
-            | Stmt::ThrowStmt(e)
+            | Stmt::PanicStmt { value: e, .. }
             | Stmt::GotoStmt(e) => scan_expr_value_types(e, out),
             Stmt::ReassignStmt { target, value, .. } => {
                 scan_expr_value_types(target, out);
@@ -378,15 +378,6 @@ fn scan_stmts_value_types(stmts: &[Stmt], out: &mut Vec<BaseType>) {
                 scan_either_block_value_types(body, out);
             }
             Stmt::DelStmt { target, .. } => scan_expr_value_types(target, out),
-            Stmt::TryCatchStmt { try_block, catches } => {
-                scan_stmts_value_types(try_block, out);
-                for c in catches {
-                    if let Some(pt) = &c.param_type {
-                        push_value_base_type(pt, out);
-                    }
-                    scan_stmts_value_types(&c.body, out);
-                }
-            }
             Stmt::BreakStmt | Stmt::ContinueStmt | Stmt::LeaveStmt | Stmt::UsingStmt(_) => {}
         }
     }
@@ -2205,6 +2196,15 @@ impl CodeGenerator {
                     }
                 }
                 self.emit("return 0;");
+                self.indent_level -= 1;
+                self.emit("} catch (const __LamaExit& __x) {");
+                self.indent_level += 1;
+                self.emit("return __x.code;");
+                self.indent_level -= 1;
+                self.emit("} catch (const __LamaPanic& __p) {");
+                self.indent_level += 1;
+                self.emit("std::fprintf(stderr, \"\\n[Lama Runtime Panic] %s (at %s:%d:%d)\\n\", __p.message ? __p.message : \"\", __p.file ? __p.file : \"\", __p.line, __p.column);");
+                self.emit("return __p.code;");
                 self.indent_level -= 1;
                 self.emit("} catch (const std::exception& __e) {");
                 self.indent_level += 1;

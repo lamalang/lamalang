@@ -284,7 +284,6 @@ impl SemanticAnalyzer {
         self.active_flags.insert(Flag::HasReturn);
         self.active_flags.insert(Flag::HasBreak);
         self.active_flags.insert(Flag::HasContinue);
-        self.active_flags.insert(Flag::HasThrow);
         self.active_return_type = return_type.clone();
 
         self.enter_scope();
@@ -316,7 +315,9 @@ impl SemanticAnalyzer {
                     },
                 );
             }
-            self.visit_statement(s)?;
+            if let Err(__e) = self.visit_statement(s) {
+                self.diagnostics.accumulated_errors.push(__e);
+            }
         }
         self.leave_scope();
         self.active_flags = prev_flags;

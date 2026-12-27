@@ -264,55 +264,10 @@ impl ValueInterpreter {
                         })?;
                     run_counts[state] = run_counts[state].saturating_add(1);
                     if run_counts[state] > limit {
-                        let error_value = Value::Struct {
-                            type_name: "labelLimitError".to_string(),
-                            fields: Rc::new(RefCell::new(IndexMap::from([
-                                ("labelname".to_string(), Value::Str(format!("@{name}"))),
-                                ("limit".to_string(), Value::Int(limit as i128)),
-                                (
-                                    "count".to_string(),
-                                    Value::Int(run_counts[state] as i128),
-                                ),
-                            ]))),
-                        };
-                        let error_handler = function
-                            .handle_block
-                            .iter()
-                            .find(|decl| matches!(decl, Decl::FnDecl { name, .. } if name == "error"));
-                        let Some(mut error_handler) = error_handler.and_then(fn_value) else {
-                            return Err(InterpreterError::new(format!(
-                                "label '@{name}' exceeded its run limit of {limit}"
-                            )));
-                        };
-                        error_handler.closure_env = Some(frame.clone());
-                        self.pending_goto = None;
-                        let receiver = Frame::get(&frame, "this");
-                        let flow = self.invoke_function(error_handler, receiver, vec![error_value])?;
-                        if let Some(target) = self.pending_goto.take() {
-                            state = labels
-                                .iter()
-                                .position(|(label, _, _)| label == &target)
-                                .ok_or_else(|| {
-                                    InterpreterError::new(format!(
-                                        "goto target '@{target}' is not defined in function '{}'",
-                                        function.name
-                                    ))
-                                })?;
-                            continue;
-                        }
-                        match flow {
-                            ControlFlow::Return(value) => {
-                                return Ok(ControlFlow::Return(value));
-                            }
-                            ControlFlow::Throw(value) => {
-                                return Ok(ControlFlow::Throw(value));
-                            }
-                            _ => {
-                                return Ok(ControlFlow::Return(
-                                    self.eval_default(&function.return_type, frame.clone())?,
-                                ));
-                            }
-                        }
+                        return Err(InterpreterError::panic(
+                            format!("Label limit exceeded for '@{name}' (at :0:0)"),
+                            5,
+                        ));
                     }
                 }
 
@@ -864,7 +819,17 @@ impl ValueInterpreter {
             Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) => {
                 Ok(ControlFlow::Normal(self.eval_expr(expr, frame)?))
             }
-            Stmt::ThrowStmt(expr) => Ok(ControlFlow::Throw(self.eval_expr(expr, frame)?)),
+            Stmt::PanicStmt {
+                value: expr,
+                file,
+                line,
+                column,
+            } => {
+                let value = self.eval_expr(expr, frame)?;
+                let (message, code) = self.resolve_panic_payload(&value)?;
+                let message = format!("{} (at {}:{}:{})", message, file, line, column);
+                Err(InterpreterError::panic(message, code))
+            }
             Stmt::DelStmt { target, .. } => {
                 // `del x` runs the pointee's `drop` handle (when the type
                 // declares one) and releases the storage — the interpreter
@@ -1267,35 +1232,6 @@ impl ValueInterpreter {
                     }
                 }
                 Ok(ControlFlow::Normal(Value::Void))
-            }
-            Stmt::TryCatchStmt { try_block, catches } => {
-                match self.eval_block(try_block, Frame::child(&frame))? {
-                    ControlFlow::Throw(exception) => {
-                        let exception_type = match exception.deref() {
-                            Value::Struct { type_name, .. } => Some(type_name),
-                            Value::Enum { enum_name, .. } => Some(enum_name),
-                            Value::Str(_) => Some("str".to_string()),
-                            _ => None,
-                        };
-                        let catch = catches.iter().find(|catch| {
-                            catch.param_type.as_ref().is_none_or(|expected_type| {
-                                matches!(expected_type, BaseType::Unknown)
-                                    || exception_type.as_ref().is_some_and(|exception_type| {
-                                        base_type_name(exception_type)
-                                            == base_type_name(&expected_type.as_str())
-                                    })
-                            })
-                        });
-                        if let Some(catch) = catch {
-                            let catch_frame = Frame::child(&frame);
-                            Frame::define(&catch_frame, &catch.param, exception);
-                            self.eval_block(&catch.body, catch_frame)
-                        } else {
-                            Ok(ControlFlow::Throw(exception))
-                        }
-                    }
-                    flow => Ok(flow),
-                }
             }
             Stmt::SwitchStmt {
                 condition, cases, ..
@@ -2104,6 +2040,25 @@ impl ValueInterpreter {
                 )),
             },
             Expr::Call { callee, args, .. } => {
+                if let Expr::NamespaceAccess { namespace, property } = &**callee
+                    && namespace == "@sys"
+                    && matches!(&**property, Expr::Identifier(name) if name == "exit")
+                {
+                    let code = match args.first() {
+                        Some(arg) => {
+                            let value = self.eval_expr(arg, frame.clone())?;
+                            match value.deref() {
+                                Value::Int(v) => v as i32,
+                                Value::UInt(v) => v as i32,
+                                Value::Bool(b) => b as i32,
+                                Value::Float(v) => v as i32,
+                                _ => 0,
+                            }
+                        }
+                        None => 0,
+                    };
+                    return Err(InterpreterError::exit(code));
+                }
                 if let Expr::IndexAccess { object, indices } = &**callee
                     && let Some(index_expr) = indices.first()
                 {
@@ -2731,6 +2686,43 @@ impl ValueInterpreter {
         })
     }
 
+    /// Resolves a panic operand to `(message, exit_code)`. `Error` and
+    /// other Panicable types go through their `panic()` handle, which must
+    /// return an `Error` value carrying `message` and `code`; strings use
+    /// their contents with exit code `1`.
+    fn resolve_panic_payload(&mut self, value: &Value) -> Result<(String, i32), InterpreterError> {
+        let deref = value.deref();
+        match &deref {
+            Value::Struct { .. } | Value::Enum { .. } => {
+                if let Some(err) = self.try_handle_call(&deref, "panic", Vec::new())? {
+                    let err = err.deref();
+                    if let Value::Struct { fields, .. } = &err {
+                        let borrowed = fields.borrow();
+                        let message = borrowed
+                            .get("message")
+                            .map(|v| v.as_string())
+                            .unwrap_or_default();
+                        let code = borrowed
+                            .get("code")
+                            .map(|v| match v.deref() {
+                                Value::Int(n) => n as i32,
+                                Value::UInt(n) => n as i32,
+                                Value::Bool(b) => b as i32,
+                                _ => 1,
+                            })
+                            .unwrap_or(1);
+                        return Ok((message, code));
+                    }
+                    return Ok((err.as_string(), 1));
+                }
+                let message = self.printable_string(&deref)?;
+                Ok((message, 1))
+            }
+            Value::Str(s) => Ok((s.clone(), 1)),
+            _ => Ok((deref.as_string(), 1)),
+        }
+    }
+
     /// String form of a value for `print`/`println`: struct/enum values
     /// dispatch their `display`/`as_str` handle first (matching the C
     /// backends' printable protocol); everything else uses `as_string`.
@@ -2797,7 +2789,7 @@ impl ValueInterpreter {
             "kind" => Ok(Value::Str(type_name.clone())),
             "copyable" => Ok(Value::Bool(ft.copyable() || has("copy"))),
             "castable" => Ok(Value::Bool(ft.castable())),
-            "throwable" => Ok(Value::Bool(ft.throwable() || has("throw"))),
+            "panicable" => Ok(Value::Bool(ft.panicable() || has("panic"))),
             "shareable" => Ok(Value::Bool(ft.shareable() || has("share"))),
             "defaultable" => Ok(Value::Bool(ft.defaultable() || has("default"))),
             "on_heap" => Ok(Value::Bool(ft.on_heap())),

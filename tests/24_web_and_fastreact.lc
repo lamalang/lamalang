@@ -82,36 +82,36 @@ fn test_casts_and_numberfy() -> void {
     float64 floats[] = original as float64;
     
     if (floats.len != 4) {
-        throw new Error("Floats length mismatch");
+        panic new Error("Floats length mismatch");
     }
     if (floats[0] != 10.0 || floats[1] != 20.0 || floats[2] != 30.0 || floats[3] != 40.0) {
-        throw new Error("Floats values mismatch");
+        panic new Error("Floats values mismatch");
     }
     println("Array cast to float64 passed: " + floats[0] + ", " + floats[3]);
 
     int32 val1 = numberfy("1234");
     if (val1 != 1234) {
-        throw new Error("Failed numberfy positive int");
+        panic new Error("Failed numberfy positive int");
     }
 
     int32 val2 = numberfy("-500");
     if (val2 != -500) {
-        throw new Error("Failed numberfy negative int");
+        panic new Error("Failed numberfy negative int");
     }
 
     float64 val_float = numberfy("3.14");
     if (val_float < 3.13 || val_float > 3.15) {
-        throw new Error("Failed numberfy float");
+        panic new Error("Failed numberfy float");
     }
 
     int32 hex1 = numberfy("0x1F");
     if (hex1 != 31) {
-        throw new Error("Failed numberfy 0x hex");
+        panic new Error("Failed numberfy 0x hex");
     }
 
     int32 hex2 = numberfy("#FF");
     if (hex2 != 255) {
-        throw new Error("Failed numberfy # hex");
+        panic new Error("Failed numberfy # hex");
     }
 
     println("All numberfy tests passed successfully");
@@ -139,7 +139,7 @@ fn test_documents_and_foreign_scopes() -> void {
     };
     str rendered_html = html_page.render();
     if (rendered_html.len == 0) {
-        throw new Error("HTML render failed");
+        panic new Error("HTML render failed");
     }
     println("HTML block passed");
 
@@ -151,7 +151,7 @@ fn test_documents_and_foreign_scopes() -> void {
         }
     };
     if (json_data.as_str().len == 0) {
-        throw new Error("JSON document render failed");
+        panic new Error("JSON document render failed");
     }
     println("JSON block passed: name=Hakim, role=founder");
 
@@ -165,7 +165,7 @@ fn test_documents_and_foreign_scopes() -> void {
         </article>
     };
     if (nested_page.as_str().len == 0) {
-        throw new Error("Nested foreign scope failed");
+        panic new Error("Nested foreign scope failed");
     }
     println("Nested foreign scope passed.");
 }
@@ -198,13 +198,13 @@ fn test_fastreact_directives() -> void {
     str rendered = doc.render();
 
     if (!contains_str(rendered, "hx-post=\"/item/mark_sold\"")) {
-        throw new Error("Expected hx-post translation from onclick");
+        panic new Error("Expected hx-post translation from onclick");
     }
     if (!contains_str(rendered, "hx-target=\"#item-card\"")) {
-        throw new Error("Expected hx-target translation from target");
+        panic new Error("Expected hx-target translation from target");
     }
     if (!contains_str(rendered, "hx-swap=\"outerHTML\"")) {
-        throw new Error("Expected hx-swap translation from swap");
+        panic new Error("Expected hx-swap translation from swap");
     }
     println("onclick, target, and swap translated successfully");
 
@@ -216,10 +216,10 @@ fn test_fastreact_directives() -> void {
     };
     str form_rendered = form_doc.render();
     if (!contains_str(form_rendered, "hx-post=\"/items/add\"")) {
-        throw new Error("Expected onsubmit to translate to hx-post");
+        panic new Error("Expected onsubmit to translate to hx-post");
     }
     if (!contains_str(form_rendered, "hx-swap=\"beforeend\"")) {
-        throw new Error("Expected swap='append' to translate to hx-swap='beforeend'");
+        panic new Error("Expected swap='append' to translate to hx-swap='beforeend'");
     }
     println("onsubmit translated successfully");
 
@@ -228,7 +228,7 @@ fn test_fastreact_directives() -> void {
     };
     str live_rendered = live_doc.render();
     if (!contains_str(live_rendered, "hx-trigger=\"keyup changed delay:300ms\"")) {
-        throw new Error("Expected live='300ms' to translate to hx-trigger");
+        panic new Error("Expected live='300ms' to translate to hx-trigger");
     }
     println("live translated to hx-trigger debounce successfully");
 
@@ -244,7 +244,7 @@ fn test_fastreact_directives() -> void {
     };
     str injected = _inject_fastreact_script(full_page.render());
     if (!contains_str(injected, "<script src=\"https://unpkg.com/htmx.org")) {
-        throw new Error("Expected automatic script injection before </head>");
+        panic new Error("Expected automatic script injection before </head>");
     }
     println("Automatic script injection verified in <head>");
 }
@@ -255,19 +255,19 @@ fn test_http_query_and_route() -> void {
 
     str r_path = req.route_path();
     if (r_path != "/search") {
-        throw new Error("Expected route_path to be /search, got: " + r_path);
+        panic new Error("Expected route_path to be /search, got: " + r_path);
     }
     println("req.route_path matched: " + r_path);
 
     str q_val = req.query("q");
     if (q_val != "calculator") {
-        throw new Error("Expected query 'q' to be calculator, got: " + q_val);
+        panic new Error("Expected query 'q' to be calculator, got: " + q_val);
     }
     println("req.query matched key: " + q_val);
 
     str fac_val = req.query("faculty");
     if (fac_val != "Engineering") {
-        throw new Error("Expected query 'faculty' to be Engineering, got: " + fac_val);
+        panic new Error("Expected query 'faculty' to be Engineering, got: " + fac_val);
     }
     println("req.query matched faculty: " + fac_val);
 }
@@ -279,10 +279,10 @@ fn test_web_action() -> void {
     };
     WebAction act = action("#results", "outerHTML", content);
     if (act.target != "#results") {
-        throw new Error("WebAction target mismatch");
+        panic new Error("WebAction target mismatch");
     }
     if (act.swap != "outerHTML") {
-        throw new Error("WebAction swap mismatch");
+        panic new Error("WebAction swap mismatch");
     }
     println("WebAction action created: target=" + act.target + " swap=" + act.swap);
 }
@@ -313,7 +313,7 @@ fn test_http_server_and_client() -> void {
         thread::sleep(50);
         int32 client_fd = net::connect("127.0.0.1", 19348);
         if (client_fd < 0) {
-            throw new Error("Client failed to connect to HTTP server");
+            panic new Error("Client failed to connect to HTTP server");
         }
         str req = "GET /api/info HTTP/1.1\r\nHost: localhost\r\n\r\n";
         net::write(client_fd, req, req.len);
@@ -321,7 +321,7 @@ fn test_http_server_and_client() -> void {
         char resp_buf[] = new char[](1024);
         int32 n = net::read(client_fd, resp_buf, 1024);
         if (n <= 0) {
-            throw new Error("Client read 0 bytes from HTTP response");
+            panic new Error("Client read 0 bytes from HTTP response");
         }
         net::close(client_fd);
         println("Client successfully received HTTP response");
@@ -330,7 +330,7 @@ fn test_http_server_and_client() -> void {
     http::serve_once(server, fn _(req: HttpRequest, res: HttpResponse) -> void {
         println("Server received request: " + req.http_method + " " + req.path);
         if (req.path != "/api/info") {
-            throw new Error("Unexpected request path: " + req.path);
+            panic new Error("Unexpected request path: " + req.path);
         }
         res.send_json(@json #{
             {"framework": "Lama", "version": 1}

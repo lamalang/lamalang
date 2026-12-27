@@ -1,0 +1,7 @@
+// The removed `handle error` method must be rejected.
+fn main() -> int32 {
+    handle -> {
+        fn error() -> void { } // EXPECT_ERROR: 'error' is not a valid allowed handle method
+    }
+    return 0;
+}

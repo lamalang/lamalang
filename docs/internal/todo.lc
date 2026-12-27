@@ -4044,3 +4044,53 @@ macro _ghost_ &anchor [tks : tokenStream] &[;] -> {}
 
 // TypeType -> Type(Type)
 // ncurses
+// for anyone reading this file, this is a scratchpad for testing new features and ideas.
+// so it is not trusted 
+// it is only a shitty notes for shitty me
+// so for ex :
+// we are going to remove try and catch
+// i think the language will be better without them
+// and the c99 implementation will not use jmp_buf anymore
+// we have already : (result , ok) , Result<T,E> , Option<T> 
+// which will help replace try and catch
+// also we going to add tuple as a type
+// i forgot what we going to add ,f*ck 
+// that is the problem 
+// if the shit i write i uderstand then that is enough
+// ahhhh
+// we ganna add safe and unsafe for the lang
+// i am an educated idiot
+//    _   _
+//  _(+)_(+)_/ 
+// /   |_|
+//    (___)
+//   [ooooo]
+// i love ascii mascot
+// this file is only for me don't read it if you are not me
+// what are you doing here ?
+// go away , am going to sleep now [11:39 PM 26-12-26]
+// at runtime
+fn divide(x : int , y:int) -> (res : int , ok : bool) {
+    if(y == 0) return (0,false);
+    return (x/y , true)
+} 
+// at runtime
+fn divide(x : int , y:int) -> Result<int,char[]> {
+    if(y == 0) return Result::Err("division by zero");
+    return Result::Ok(x/y);
+}
+// at runtime
+fn divide(x : int , y:int) -> Option<int> {
+    if(y == 0) return Option::None;
+    return Option::Some(x/y);
+}
+// at compile time
+fn divide(x : int , y :int) -> int {
+  @compile {
+    if(y == 0){
+        panic("division by zero");
+    }
+  }(y);
+  return x/y;
+}
+MAX

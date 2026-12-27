@@ -744,7 +744,7 @@ impl SemanticAnalyzer {
             has_display,
             has_copy,
             has_cast,
-            has_throw,
+            has_panic,
             has_default,
             has_share,
             handles,
@@ -775,9 +775,9 @@ impl SemanticAnalyzer {
                     .iter()
                     .any(|h| h.as_str() == "cast" || matches!(h, HandleMethods::Cast)),
                 bp.handles.iter().any(|h| {
-                    h.as_str() == "throw"
-                        || h.as_str() == "$throw"
-                        || matches!(h, HandleMethods::Throw)
+                    h.as_str() == "panic"
+                        || h.as_str() == "$panic"
+                        || matches!(h, HandleMethods::Panic)
                 }),
                 bp.handles
                     .iter()
@@ -814,7 +814,7 @@ impl SemanticAnalyzer {
             has_display,
             has_copy,
             has_cast,
-            has_throw,
+            has_panic,
             has_default,
             has_share,
             handles,
@@ -896,7 +896,7 @@ impl SemanticAnalyzer {
             "pointer" => Some(ft.is_pointer()),
             "array" => Some(ft.is_array()),
             "primitive" => Some(ft.is_primitive()),
-            "throwable" => Some(ft.throwable()),
+            "panicable" => Some(ft.panicable()),
             "shareable" => Some(ft.shareable()),
             "copyable" => Some(ft.copyable()),
             "castable" => Some(ft.castable()),

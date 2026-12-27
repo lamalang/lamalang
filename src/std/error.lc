@@ -1,12 +1,12 @@
-// Lama Standard Library: Error Definition & Compile-time Throw Macro
+// Lama Standard Library: Error Definition & Compile-time Panic Macro
 
 public struct Error -> {
     public -> {
         char message[];
-        int32 code = 0;
+        int32 code = 1;
     }
     handle -> {
-        fn throw() -> Error {
+        fn panic() -> Error {
             return this;
         }
         fn display() -> char[] {
@@ -23,7 +23,7 @@ public impl Error -> {
     }
     fn init(msg: char[]) -> Error {
         this.message = msg;
-        this.code = 0;
+        this.code = 1;
         return this;
     }
     fn init(code: int32) -> Error {
@@ -41,7 +41,7 @@ public impl Error -> {
 #[extend(Error)]
 public struct IndexError -> {
     handle -> {
-        fn throw() -> IndexError { return this; }
+        fn panic() -> IndexError { return this; }
     }
 }
 
@@ -61,7 +61,7 @@ public impl IndexError -> {
 #[extend(Error)]
 public struct TypeError -> {
     handle -> {
-        fn throw() -> TypeError { return this; }
+        fn panic() -> TypeError { return this; }
     }
 }
 
@@ -81,7 +81,7 @@ public impl TypeError -> {
 #[extend(Error)]
 public struct KeyError -> {
     handle -> {
-        fn throw() -> KeyError { return this; }
+        fn panic() -> KeyError { return this; }
     }
 }
 
@@ -106,7 +106,7 @@ public struct labelLimitError -> {
         int32 count = 0;
     }
     handle -> {
-        fn throw() -> labelLimitError {
+        fn panic() -> labelLimitError {
             return this;
         }
     }
@@ -124,10 +124,10 @@ public impl labelLimitError -> {
 }
 
 public @compile :: {
-    macro $throw[e: auto] -> {
+    macro $panic[e: auto] -> {
         return in {
                     @compile {
-                        throw e;
+                        panic e;
                     }();
         }
     }

@@ -2,7 +2,7 @@
 
 fn test_validation_fail() -> void {
     @compile {
-       throw new Error("This is a compile-time validation failure");
+       panic new Error("This is a compile-time validation failure");
     }();
 }
 

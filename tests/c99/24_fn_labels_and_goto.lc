@@ -1,5 +1,4 @@
 import std::fmt::*;
-import std::error::*;
 
 fn sequential() -> int32 {
     @first -> {
@@ -18,31 +17,9 @@ fn sequential() -> int32 {
     }
 }
 
-fn recover_limit() -> int32 {
-    @step -> {
-        goto -> @step;
-    } [1];
-    @done -> {
-        println("recovered");
-        return 9;
-    } [1];
-    handle -> {
-        fn error(e: labelLimitError) -> int32 {
-            if (e.labelname == @step) {
-                println("caught label ", e.labelname, " at ", e.count);
-                goto -> @done;
-            }
-            return 0;
-        }
-    }
-}
-
 fn main() -> int32 {
     println("sequential result: ", sequential()); // EXPECT: first
     // EXPECT: cpp label: 7
     // EXPECT: sequential result: 42
-    println("limit result: ", recover_limit()); // EXPECT: caught label step at 2
-    // EXPECT: recovered
-    // EXPECT: limit result: 9
     return 0;
 }

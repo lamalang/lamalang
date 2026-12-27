@@ -174,7 +174,7 @@ bool hasDisplay = typeof(obj).has_handle("display");
 bool hasField = typeof(obj).has_field("val");
 ```
 
-Queries include `primitive()`, `printable()`, `copyable()`, `castable()`, `castable_to(type)`, `throwable()`, `has_handle("name")`, `has_field("name")`, `size()`, `default()`, `undefined()`, `runtime()`, and `comptime()`. The `type<T>` compile-time helper also exposes `add_field`, `prepend_body`, `append_body`, `add_attr`, `remove_attr`, and related mutation methods.
+Queries include `primitive()`, `printable()`, `copyable()`, `castable()`, `castable_to(type)`, `panicable()`, `has_handle("name")`, `has_field("name")`, `size()`, `default()`, `undefined()`, `runtime()`, and `comptime()`. The `type<T>` compile-time helper also exposes `add_field`, `prepend_body`, `append_body`, `add_attr`, `remove_attr`, and related mutation methods.
 
 ## Related pages
 
@@ -184,4 +184,4 @@ Queries include `primitive()`, `printable()`, `copyable()`, `castable()`, `casta
 - [Attributes](attributes.md) — `#[extend]`, `#[override]`, and the rest.
 - [Operators](operators.md) — handle-based operator dispatch.
 - [Memory and Ownership](memory.md) — `new`, `del`, drop, and smart pointers.
-- [Errors](errors.md) — throwable types and `catch`.
+- [Errors](errors.md) — panic-capable types.

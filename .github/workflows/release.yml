@@ -20,6 +20,72 @@ permissions:
 # The publish job writes SHA256SUMS.txt for every artifact above.
 
 jobs:
+  # Tag classification is strictly name-based and runs before publishing:
+  #   vMAJOR.MINOR.PATCH              -> stable GitHub Release (latest)
+  #   vMAJOR.MINOR.PATCH(g|b|a)N      -> GitHub Pre-release (not latest)
+  #   tag containing ns, nf, or nsnf  -> build only, no GitHub Release
+  #   any other format                -> build only, no GitHub Release
+  # A valid tag is also skipped when its annotation or target commit message
+  # contains [skip release].
+  classify:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      make_latest: ${{ steps.release.outputs.make_latest }}
+      kind: ${{ steps.release.outputs.kind }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify tag and decide release type
+        id: release
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          publish=false
+          prerelease=false
+          make_latest=false
+          kind="invalid"
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            kind="stable"
+            publish=true
+            make_latest=true
+            echo "Tag '$TAG' classified as a stable release."
+          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(g|b|a)[0-9]+$ ]]; then
+            kind="prerelease"
+            publish=true
+            prerelease=true
+            make_latest=false
+            echo "Tag '$TAG' classified as a pre-release."
+          elif [[ "$TAG" == *ns* || "$TAG" == *nf* ]]; then
+            kind="unstable"
+            echo "Tag '$TAG' contains ns/nf and is unstable; skipping GitHub Release."
+          else
+            echo "::warning::Tag '$TAG' does not match a supported release format; skipping GitHub Release."
+          fi
+          if [[ "$publish" == "true" ]]; then
+            tag_msg="$(git for-each-ref "refs/tags/$TAG" --format='%(contents)')"
+            commit_msg="$(git log -1 --format='%B' "$TAG^{commit}")"
+            if [[ "${tag_msg,,}" == *"[skip release]"* || "${commit_msg,,}" == *"[skip release]"* ]]; then
+              publish=false
+              prerelease=false
+              make_latest=false
+              kind="skipped"
+              echo "Found [skip release] in tag annotation or target commit message; skipping GitHub Release."
+            fi
+          fi
+          {
+            echo "publish=$publish"
+            echo "prerelease=$prerelease"
+            echo "make_latest=$make_latest"
+            echo "kind=$kind"
+            echo "version=${TAG#v}"
+          } >> "$GITHUB_OUTPUT"
+
   windows-x64:
     runs-on: windows-latest
     steps:
@@ -344,7 +410,9 @@ jobs:
 
   publish:
     runs-on: ubuntu-latest
+    if: needs.classify.outputs.publish == 'true'
     needs:
+      - classify
       - windows-x64
       - windows-x86
       - windows-arm64
@@ -365,12 +433,53 @@ jobs:
           find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' |
             sort | xargs sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Build release body from docs/release-notes.md
+        id: notes
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          notes_file="release-body.md"
+          : > "$notes_file"
+          if [ -f docs/release-notes.md ]; then
+            awk -v tag="$TAG" '
+              function norm(s) {
+                gsub(/[^A-Za-z0-9]/, "", s)
+                s = tolower(s)
+                sub(/^v/, "", s)
+                return s
+              }
+              BEGIN { want = norm(tag); capture = 0; found = 0 }
+              /^## / {
+                if (capture) exit
+                heading = $0
+                sub(/^##[ \t]+/, "", heading)
+                if (norm(heading) == want) { capture = 1; found = 1; next }
+              }
+              capture { print }
+              END { if (!found) exit 2 }
+            ' docs/release-notes.md > "$notes_file" || true
+          fi
+          if [ ! -s "$notes_file" ]; then
+            echo "No matching release-notes section found for tag '$TAG'; using fallback body." >&2
+            printf 'Release %s\n' "$TAG" > "$notes_file"
+          fi
+          if [ -f .github/release-notes.md ]; then
+            {
+              printf '\n---\n\n'
+              cat .github/release-notes.md
+            } >> "$notes_file"
+          fi
+          echo "path=$notes_file" >> "$GITHUB_OUTPUT"
+          cat "$notes_file"
       - uses: softprops/action-gh-release@v2
         with:
           files: |
             installer/dist/lama-*
             installer/dist/SHA256SUMS.txt
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          body_path: .github/release-notes.md
+          prerelease: ${{ needs.classify.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.classify.outputs.make_latest }}
+          body_path: ${{ steps.notes.outputs.path }}
           append_body: true
           generate_release_notes: true

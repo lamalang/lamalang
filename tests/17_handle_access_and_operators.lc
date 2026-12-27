@@ -236,7 +236,7 @@ struct CustomException -> {
     }
 
     handle -> {
-        fn throw() -> CustomException {
+        fn panic() -> CustomException {
             return this;
         }
         fn $display() -> str {

@@ -22,7 +22,7 @@ fn main() -> int32 {
 | Function | Signature | Behavior |
 | --- | --- | --- |
 | `numberfy` | `numberfy(s: char[]) -> number` | Parses signed decimal, `0x`/`0X` hex, `0b`/`0B` binary, and `#`/`#hex` hex strings. Accepts one decimal point. Throws `Error` on empty input, a lone sign, bad digits, or multiple decimal points. |
-| `stringify` | `stringify(value: int32, base: int32, width: int32) -> str` | Converts to base `2`, `10`, or `16`. Other bases throw `Error`. A `width` larger than the output pads with leading `'0'` characters. Negative binary and hex values are normalized to 16-bit two's complement (`value + 65536`); decimal values get a leading `'-'`. |
+| `stringify` | `stringify(value: int32, base: int32, width: int32) -> str` | Converts to base `2`, `10`, or `16`. Other bases panic with `Error`. A `width` larger than the output pads with leading `'0'` characters. Negative binary and hex values are normalized to 16-bit two's complement (`value + 65536`); decimal values get a leading `'-'`. |
 
 `numberfy` returns the `number` type, so assign to `int32`, `int64`, or `float64` as needed.
 

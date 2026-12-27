@@ -17,7 +17,7 @@ The [prelude](stdlib/std.md) loads automatically. A directory module re-exports 
 | Module | Import | Contents |
 | --- | --- | --- |
 | [`std`](stdlib/std.md) | prelude, loaded automatically | `Backend`, `System`, `CompilerFlag`, `cast`, `rand`, `rand_range`, `typeof`, `sizeof`, `deepCopy`, `todo`, `@sys::exit`; re-exports `std::types` and `std::error` |
-| [`std::error`](stdlib/error.md) | `std::error::*` | `Error`, `IndexError`, `TypeError`, `KeyError`, `labelLimitError`, compile-time `$throw` |
+| [`std::error`](stdlib/error.md) | `std::error::*` | `Error`, `IndexError`, `TypeError`, `KeyError`, `labelLimitError`, compile-time `$panic` |
 
 ## Types
 

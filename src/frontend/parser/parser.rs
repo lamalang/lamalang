@@ -306,6 +306,7 @@ impl Parser {
     /// e.g. `let bool flag = ...` where 'flag' is a keyword we registered.
     pub(crate) fn parse_program(&mut self) -> Result<Program, String> {
         let mut statements = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
 
         while !self.is_at_end() {
             let prev_cur = self.current;
@@ -341,11 +342,24 @@ impl Parser {
                 }
 
                 Err(e) => {
-                    return Err(e);
+                    errors.push(e);
+                    // Ensure progress even if parse_statement did not consume a
+                    // token before reporting the error, then synchronize at the
+                    // next statement boundary.
+                    if self.current == prev_cur {
+                        self.advance();
+                    }
+                    if self.is_at_end() {
+                        break;
+                    }
                 }
             }
         }
-        Ok(Program { statements })
+        if errors.is_empty() {
+            Ok(Program { statements })
+        } else {
+            Err(errors.join("\n"))
+        }
     }
 
     pub(crate) fn consume(

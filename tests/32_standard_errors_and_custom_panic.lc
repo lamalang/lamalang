@@ -1,0 +1,31 @@
+// Test Suite 32: Standard Error Types and Custom Panic Capability
+import std;
+import std::fmt::*;
+
+struct CustomMyError -> {
+    public -> {
+        str desc = "custom independent error";
+    }
+    handle -> {
+        fn panic() -> Error {
+            Error e = new Error(this.desc, 77);
+            return e;
+        }
+    }
+}
+
+fn main() -> void {
+    IndexError idx = new IndexError("out of range", 101);
+    println("IndexError code: ", idx.code); // EXPECT: IndexError code: 101
+
+    TypeError terr = new TypeError("mismatched operand", 202);
+    println("TypeError code: ", terr.code); // EXPECT: TypeError code: 202
+
+    Error default_err = new Error("default code");
+    println("Error default code: ", default_err.code); // EXPECT: Error default code: 1
+
+    CustomMyError c_err = new CustomMyError();
+    println("CustomMyError desc: ", c_err.desc); // EXPECT: CustomMyError desc: custom independent error
+    println("CustomMyError panicable: ", typeof(c_err).panicable()); // EXPECT: CustomMyError panicable: true
+    println("All panic-capability tests passed successfully!"); // EXPECT: All panic-capability tests passed successfully!
+}

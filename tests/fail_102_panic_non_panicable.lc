@@ -1,0 +1,12 @@
+// Runtime `panic` rejects a named type without `handle fn panic()`.
+struct Plain -> {
+    public -> {
+        int32 x = 1;
+    }
+}
+
+fn main() -> int32 {
+    Plain p = new Plain();
+    panic p; // EXPECT_ERROR: does not implement 'handle fn panic()'
+    return 0;
+}

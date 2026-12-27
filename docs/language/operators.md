@@ -106,7 +106,7 @@ Handle-based operator behavior includes:
 - `default()` and `copy()` lifecycle helpers;
 - `share()` and `drop()` ownership hooks;
 - `display()` for printable values and `println`;
-- `throw()` for throwable values;
+- `panic()` for panic-capable values;
 - `arrow`, `arrow_assign`, `equal`, `equal_assign`, `property_access`, `handle_access`, `namespace_access`, and `fat_arrow` for access and assignment hooks.
 
 Assignment hooks example:
@@ -156,6 +156,6 @@ See [Handles](handles.md#access-and-assignment-handles) for proxy examples.
 
 - [Handles](handles.md) — full handle catalog with examples.
 - [Objects and Blueprints](objects.md) — handle declarations.
-- [Errors](errors.md) — `throw()` and throwable types.
+- [Errors](errors.md) — `panic()` and panic-capable types.
 - [Memory and Ownership](memory.md) — copy/share/drop hooks.
 - [Collections](collections.md) — `index_access`, iterators, `..`, spread.

@@ -313,7 +313,7 @@ impl Interpreter {
                     "pointer" => Ok(Expr::LiteralBool(ft.is_pointer())),
                     "array" => Ok(Expr::LiteralBool(ft.is_array())),
                     "printable" => Ok(Expr::LiteralBool(ft.printable())),
-                    "throwable" => Ok(Expr::LiteralBool(ft.throwable())),
+                    "panicable" => Ok(Expr::LiteralBool(ft.panicable())),
                     "shareable" => Ok(Expr::LiteralBool(ft.shareable())),
                     "copyable" => Ok(Expr::LiteralBool(ft.copyable())),
                     "castable" => Ok(Expr::LiteralBool(ft.castable())),
@@ -769,7 +769,7 @@ impl Interpreter {
                             "pointer" => return Ok(Expr::LiteralBool(ft.is_pointer())),
                             "array" => return Ok(Expr::LiteralBool(ft.is_array())),
                             "printable" => return Ok(Expr::LiteralBool(ft.printable())),
-                            "throwable" => return Ok(Expr::LiteralBool(ft.throwable())),
+                            "panicable" => return Ok(Expr::LiteralBool(ft.panicable())),
                             "shareable" => return Ok(Expr::LiteralBool(ft.shareable())),
                             "copyable" => return Ok(Expr::LiteralBool(ft.copyable())),
                             "castable" => return Ok(Expr::LiteralBool(ft.castable())),
@@ -1001,7 +1001,7 @@ impl Interpreter {
                         target_type = BaseType::from_str(clean);
                     }
                     if !CompilerIntrinsics::is_numeric_type(&target_type) {
-                        return self.fastlang_throw(&format!(
+                        return self.fastlang_panic(&format!(
                             "@compile::rand only supports numeric types, found '{}'",
                             target_type.as_str()
                         ));
@@ -1188,7 +1188,7 @@ impl Interpreter {
 
                 if target_fn_name == "@compile::access" || target_fn_name == "access" {
                     if args.len() < 2 {
-                        return self.fastlang_throw(
+                        return self.fastlang_panic(
                             "@compile::access requires at least 2 arguments: (target, prop)",
                         );
                     }
@@ -1201,7 +1201,7 @@ impl Interpreter {
 
                     let (prop_name, expected_ty) = self.extract_prop_name_and_type(prop_expr);
                     if prop_name.is_empty() {
-                        return self.fastlang_throw(
+                        return self.fastlang_panic(
                             "@compile::access requires a valid member name in member specification",
                         );
                     }
@@ -1216,7 +1216,7 @@ impl Interpreter {
                             let has_method = bp.methods.get(&prop_name);
                             let has_handle = bp.handle_signatures.get(&prop_name);
                             if has_field.is_none() && has_method.is_none() && has_handle.is_none() {
-                                return self.fastlang_throw(&format!(
+                                return self.fastlang_panic(&format!(
                                     "Member '{}' not found on type '{}'",
                                     prop_name, clean_target
                                 ));
@@ -1230,7 +1230,7 @@ impl Interpreter {
                                     if clean_actual != clean_expected
                                         && field_ty.as_str() != *expected
                                     {
-                                        return self.fastlang_throw(&format!(
+                                        return self.fastlang_panic(&format!(
                                             "Member '{}' on type '{}' has type '{}', but expected '{}'",
                                             prop_name, clean_target, field_ty.as_str(), expected
                                         ));
@@ -1252,7 +1252,7 @@ impl Interpreter {
                 {
                     let clean = target_fn_name.trim_start_matches("@compile::");
                     if !CompilerIntrinsics::is_compile_member(clean) {
-                        return self.fastlang_throw(&format!(
+                        return self.fastlang_panic(&format!(
                             "Unknown compile intrinsic '{}'",
                             target_fn_name
                         ));
@@ -1446,13 +1446,13 @@ impl Interpreter {
                             return Ok(Expr::LiteralVoid);
                         }
                     } else if is_comptime_call {
-                        return self.fastlang_throw(&format!(
+                        return self.fastlang_panic(&format!(
                             "Cannot call runtime or FFI function '{}' inside '@compile' block",
                             target_fn_name
                         ));
                     }
                 } else if is_comptime_call {
-                    return self.fastlang_throw(&format!(
+                    return self.fastlang_panic(&format!(
                         "Cannot call runtime or FFI function '{}' inside '@compile' block",
                         target_fn_name
                     ));

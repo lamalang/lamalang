@@ -47,7 +47,8 @@ OPTIONS:
     -h, --help, -help              Print this help information and exit
     -d, --debug, --verbose         Enable verbose debug and compilation trace output
     -v, --v, --version             Print compiler version and exit
-    --debug-error, --debug-errors  Accumulate and report all semantic errors without generating code
+    --debug-error, --debug-errors, --debug-er
+                                   Accumulate and report all semantic errors without generating code
     --timings                      Print compiler pipeline timings to stderr
     -o, --output <PATH>            Specify output binary or build directory path
     -I, --include <DIR>            Add module search directory
@@ -868,7 +869,10 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
             debug = true;
             verbose = true;
             i += 1;
-        } else if args[i] == "--debug-error" || args[i] == "--debug-errors" {
+        } else if args[i] == "--debug-error"
+            || args[i] == "--debug-errors"
+            || args[i] == "--debug-er"
+        {
             debug_errors = true;
             i += 1;
         } else if args[i] == "--timings" {

@@ -7,6 +7,7 @@ pub struct InterpreterError {
     pub message: String,
     pub span: Option<Span>,
     pub kind: InterpreterErrorKind,
+    pub exit_code: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,7 @@ impl InterpreterError {
             message: message.into(),
             span: None,
             kind: InterpreterErrorKind::Runtime,
+            exit_code: None,
         }
     }
 
@@ -29,6 +31,7 @@ impl InterpreterError {
             message: message.into(),
             span: Some(span),
             kind: InterpreterErrorKind::Runtime,
+            exit_code: None,
         }
     }
 
@@ -37,6 +40,27 @@ impl InterpreterError {
             message: message.into(),
             span: None,
             kind: InterpreterErrorKind::UnsupportedFeature,
+            exit_code: None,
+        }
+    }
+
+    /// Runtime panic: `message` is already formatted with the source location.
+    pub fn panic(message: impl Into<String>, code: i32) -> Self {
+        Self {
+            message: message.into(),
+            span: None,
+            kind: InterpreterErrorKind::Runtime,
+            exit_code: Some(code),
+        }
+    }
+
+    /// `@sys::exit(code)` request; the caller exits with `code` after drops.
+    pub fn exit(code: i32) -> Self {
+        Self {
+            message: String::new(),
+            span: None,
+            kind: InterpreterErrorKind::Runtime,
+            exit_code: Some(code),
         }
     }
 

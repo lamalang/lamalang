@@ -36,7 +36,7 @@ fn main() -> int32 {
 | `map` | `map(transform: lambda<(T) -> T>) -> void` | In place; assigns each result back |
 | `map_indexed` | `map_indexed(transform: lambda<(T, usize) -> void>) -> void` | Calls `transform(value, index)` without assigning |
 | `chain` | `chain(other: T[]) -> T[]` | New array with both parts |
-| `slice` | `slice(start: usize, end: usize) -> T[]` | `end` excluded; throws `Error` when out of range or `start > end` |
+| `slice` | `slice(start: usize, end: usize) -> T[]` | `end` excluded; panics with `Error` when out of range or `start > end` |
 
 ## Handles
 

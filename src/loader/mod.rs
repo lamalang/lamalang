@@ -869,6 +869,11 @@ impl ProjectLoader {
             }
         }
 
+        let normalized_path = cache_path.to_string_lossy().replace('\\', "/");
+        let file_id = crate::frontend::lexer::token::register_source_file(&normalized_path);
+        for tok in &mut tokens {
+            tok.span.file = file_id;
+        }
         let mut parser = Parser::new(tokens)
             .with_macro_patterns_and_ids(self.macro_patterns.clone(), self.macro_decl_ids.clone())
             .with_source_file(Some(cache_path.clone()));
@@ -897,21 +902,36 @@ impl ProjectLoader {
                 } else {
                     err_msg
                 };
-                let (line_opt, col_opt) = extract_line_col_from_msg(&err_msg);
-                let clean_msg = if let Some(line_idx) = err_msg.find("at line ") {
-                    err_msg[..line_idx]
-                        .trim()
-                        .trim_end_matches('(')
-                        .trim()
-                        .to_string()
-                } else {
-                    err_msg.clone()
-                };
-
-                if let Some(l) = line_opt {
-                    report_visual_error(&contents, path, l, col_opt.unwrap_or(1), &clean_msg);
-                } else {
-                    eprintln!("\n\x1b[31;1merror:\x1b[0m {}\n", clean_msg);
+                // The parser may accumulate several syntax errors in one
+                // run (one per line). Report each with its own location.
+                let mut reported = false;
+                for single in err_msg.lines() {
+                    let single = single.trim();
+                    if single.is_empty() {
+                        continue;
+                    }
+                    let (line_opt, col_opt) = extract_line_col_from_msg(single);
+                    let clean_msg = if let Some(line_idx) = single.find("at line ") {
+                        single[..line_idx]
+                            .trim()
+                            .trim_end_matches('(')
+                            .trim()
+                            .to_string()
+                    } else {
+                        single.to_string()
+                    };
+                    if let Some(l) = line_opt {
+                        report_visual_error(&contents, path, l, col_opt.unwrap_or(1), &clean_msg);
+                        reported = true;
+                    } else if !reported {
+                        eprintln!("\n\x1b[31;1merror:\x1b[0m {}\n", clean_msg);
+                        reported = true;
+                    } else {
+                        eprintln!("\n\x1b[31;1merror:\x1b[0m {}\n", clean_msg);
+                    }
+                }
+                if !reported {
+                    eprintln!("\n\x1b[31;1merror:\x1b[0m {}\n", err_msg);
                 }
 
                 Err(err_msg)

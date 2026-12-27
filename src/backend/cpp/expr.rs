@@ -437,6 +437,24 @@ impl CodeGenerator {
                 generics,
                 args,
             } => {
+                // `@sys::exit(code)`: unwind through active scopes so RAII
+                // drop handlers run, then return `code` from main.
+                if let Expr::NamespaceAccess {
+                    namespace,
+                    property,
+                } = &**callee
+                    && namespace == "@sys"
+                    && matches!(&**property, Expr::Identifier(name) if name == "exit")
+                {
+                    let code = args
+                        .first()
+                        .map(|a| self.visit_expression(a))
+                        .unwrap_or_else(|| "0".to_string());
+                    return format!(
+                        "([&]() -> void {{ throw __LamaExit{{ (int)({}) }}; }}())",
+                        code
+                    );
+                }
                 if let Expr::PropertyAccess { object, property } = &**callee
                     && property == "printable"
                     && args.is_empty()

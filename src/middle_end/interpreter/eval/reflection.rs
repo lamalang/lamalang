@@ -25,12 +25,12 @@ impl Interpreter {
                     .handles
                     .iter()
                     .any(|h| h.as_str() == "cast" || matches!(h, HandleMethods::Cast));
-                let has_throw = bp.handles.iter().any(|h| {
-                    h.as_str() == "throw"
-                        || h.as_str() == "$throw"
-                        || matches!(h, HandleMethods::Throw)
-                }) || bp.handle_signatures.contains_key("throw")
-                    || bp.handle_signatures.contains_key("$throw");
+                let has_panic = bp.handles.iter().any(|h| {
+                    h.as_str() == "panic"
+                        || h.as_str() == "$panic"
+                        || matches!(h, HandleMethods::Panic)
+                }) || bp.handle_signatures.contains_key("panic")
+                    || bp.handle_signatures.contains_key("$panic");
                 let has_default = bp
                     .handles
                     .iter()
@@ -60,7 +60,7 @@ impl Interpreter {
                     has_display,
                     has_copy,
                     has_cast,
-                    has_throw,
+                    has_panic,
                     has_default,
                     has_share,
                     handles,

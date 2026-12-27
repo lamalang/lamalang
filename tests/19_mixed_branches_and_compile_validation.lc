@@ -5,14 +5,14 @@ fn i_print_if_printable_only<T>(val: T) -> void {
     if (typeof(val).printable()) {
         println(val);
     } else {
-        @compile::throw new Error("not printable :" + typeof(val).as_str());
+        @compile::panic new Error("not printable :" + typeof(val).as_str());
     }
 }
 
 fn i_print_if_printable_and_have_one_branch<T>(val: T) -> void {
     @compile {
         if (!typeof(val).printable()) {
-            @compile::throw new Error("not printable :" + typeof(val).as_str());
+            @compile::panic new Error("not printable :" + typeof(val).as_str());
         }
     }(val);
     println(val);
@@ -21,7 +21,7 @@ fn i_print_if_printable_and_have_one_branch<T>(val: T) -> void {
 @compile :: {
     fn i_print_on_compile_time_only<T>(val: T) -> void {
         if (!typeof(val).printable()) {
-            @compile::throw new Error("not printable :" + typeof(val).as_str());
+            @compile::panic new Error("not printable :" + typeof(val).as_str());
         } else {
             @compile::print("Comptime print:", val);
         }

@@ -501,17 +501,8 @@ pub fn subst_stmt(stmt: &mut Stmt, map: &HashMap<String, BaseType>) {
             subst_expr(iterable, map);
             subst_stmts(body, map);
         }
-        Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::ThrowStmt(expr) => {
+        Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::PanicStmt { value: expr, .. } => {
             subst_expr(expr, map)
-        }
-        Stmt::TryCatchStmt { try_block, catches } => {
-            subst_stmts(try_block, map);
-            for catch in catches {
-                if let Some(param_type) = &mut catch.param_type {
-                    *param_type = subst_type(param_type, map);
-                }
-                subst_stmts(&mut catch.body, map);
-            }
         }
         Stmt::ReassignStmt { target, value, .. } => {
             subst_expr(target, map);
@@ -1320,14 +1311,8 @@ fn resolve_defaults_in_stmt(
             resolve_defaults_in_expr(iterable, default_handles, namer);
             resolve_defaults_in_stmts(body, default_handles, namer);
         }
-        Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::ThrowStmt(expr) => {
+        Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::PanicStmt { value: expr, .. } => {
             resolve_defaults_in_expr(expr, default_handles, namer)
-        }
-        Stmt::TryCatchStmt { try_block, catches } => {
-            resolve_defaults_in_stmts(try_block, default_handles, namer);
-            for catch in catches {
-                resolve_defaults_in_stmts(&mut catch.body, default_handles, namer);
-            }
         }
         Stmt::ReassignStmt { target, value, .. } => {
             resolve_defaults_in_expr(target, default_handles, namer);
@@ -2018,17 +2003,8 @@ fn scan_stmt_for_uses(stmt: &Stmt, requests: &mut Vec<InstRequest>) {
             scan_expr_for_uses(iterable, requests);
             scan_stmts_for_uses(body, requests);
         }
-        Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::ThrowStmt(expr) => {
+        Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::PanicStmt { value: expr, .. } => {
             scan_expr_for_uses(expr, requests)
-        }
-        Stmt::TryCatchStmt { try_block, catches } => {
-            scan_stmts_for_uses(try_block, requests);
-            for catch in catches {
-                if let Some(param_type) = &catch.param_type {
-                    note_type(param_type, requests);
-                }
-                scan_stmts_for_uses(&catch.body, requests);
-            }
         }
         Stmt::ReassignStmt { target, value, .. } => {
             scan_expr_for_uses(target, requests);
@@ -3461,14 +3437,8 @@ fn mono_scan_stmt_ctx(
             mono_scan_expr_ctx(iterable, env, cx, pending, known, used_c_names);
             mono_scan_stmts_ctx(body, env, cx, pending, known, used_c_names);
         }
-        Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::ThrowStmt(expr) => {
+        Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::PanicStmt { value: expr, .. } => {
             mono_scan_expr_ctx(expr, env, cx, pending, known, used_c_names)
-        }
-        Stmt::TryCatchStmt { try_block, catches } => {
-            mono_scan_stmts_ctx(try_block, env, cx, pending, known, used_c_names);
-            for catch in catches {
-                mono_scan_stmts_ctx(&mut catch.body, env, cx, pending, known, used_c_names);
-            }
         }
         Stmt::ReassignStmt { target, value, .. } => {
             mono_scan_expr_ctx(target, env, cx, pending, known, used_c_names);

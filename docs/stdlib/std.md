@@ -34,7 +34,7 @@ fn main() -> int32 {
 | `rand<T>(min: T, max: T, step: T)` | Random value from `min` to `max` in `step` increments |
 | `rand_range<T>(size: int32) -> T[]` | Array of `size` random values |
 | `deepCopy<T>(val: T) -> T` | Copy that calls the value's `copy` handle |
-| `todo` | Macro: `todo("msg")` or `todo "msg"` throws `Error("TODO: " + msg)` |
+| `todo` | Macro: `todo("msg")` or `todo "msg"` panics with `Error("TODO: " + msg)` |
 | `@sys::exit(code: int32)` | Exit the process with `code` |
 
 `rand` accepts numeric types. For integer types the bounds are inclusive; for floating types the range is half-open. If `min > max`, the bounds are swapped. `step` must be greater than zero.

@@ -15,7 +15,7 @@ import std::error::*;
 fn main() -> int32 {
     @compile {
         if (!@compile::is_comptime()) {
-            @compile::throw new Error("expected compile-time evaluation");
+            @compile::panic new Error("expected compile-time evaluation");
         }
         if (@compile::backend() == Backend::Cpp) {
             @compile::print_line("expanding for C++");
@@ -38,7 +38,7 @@ A validation block checks calls using compile-time values:
 fn validate_range(start: int32, end: int32) -> int32 {
     @compile {
         if (start >= end) {
-            @compile::throw new Error("invalid range");
+            @compile::panic new Error("invalid range");
         }
     }(start, end);
     return start + end;
@@ -51,13 +51,13 @@ The block is evaluated during compilation and is not emitted as runtime code. Pa
 fn require_printable<T>(value: T) -> void {
     @compile {
         if (!typeof(value).printable()) {
-            @compile::throw new Error("value is not printable");
+            @compile::panic new Error("value is not printable");
         }
     }(value);
 }
 ```
 
-`@compile::throw` stops compilation with a language-level diagnostic. `@compile::print` and `@compile::print_line` emit compiler-phase output, separate from runtime stdout.
+`@compile::panic expr;` (and `panic expr;` inside `@compile`) stops compilation immediately with a diagnostic at the call-site file, line, and column. `std::error` also exposes the `$panic` macro, which expands to the same compile-time panic. A runtime `panic` stops the program, prints `[Lama Runtime Panic] <message> (at <file>:<line>:<col>)`, runs `drop` cleanup, and exits with the resolved code. `@compile::print` and `@compile::print_line` emit compiler-phase output, separate from runtime stdout.
 
 ## Compile-time functions and declarations
 
@@ -121,5 +121,5 @@ Compile-time expressions use values available to the compiler and supported comp
 
 - [Macros](macros.md) — syntax templates and `@compile` inside macros.
 - [Objects and Blueprints](objects.md) — `typeof` reflection helpers.
-- [Errors](errors.md) — compile-time throws.
+- [Errors](errors.md) — panics and compile-time panics.
 - [Backends & Known Limitations](../backends.md) — flag and backend gaps.

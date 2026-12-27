@@ -26,7 +26,7 @@ pub fn is_compile_condition(expr: &Expr) -> bool {
                 if property.starts_with("has_")
                     || property.starts_with("is_")
                     || property == "printable"
-                    || property == "throwable"
+                    || property == "panicable"
                     || property == "shareable"
                     || property == "copyable"
                     || property == "castable"
@@ -69,7 +69,7 @@ pub fn is_compile_condition(expr: &Expr) -> bool {
             if property.starts_with("has_")
                 || property.starts_with("is_")
                 || property == "printable"
-                || property == "throwable"
+                || property == "panicable"
                 || property == "shareable"
                 || property == "copyable"
                 || property == "castable"
@@ -435,12 +435,6 @@ fn collect_macro_locals(stmt: &Stmt, locals: &mut HashSet<String>) {
             collect_macro_locals(item, locals);
             collect_block(body, locals);
         }
-        Stmt::TryCatchStmt { try_block, catches } => {
-            collect_list(try_block, locals);
-            for clause in catches {
-                collect_list(&clause.body, locals);
-            }
-        }
         _ => {}
     }
 }
@@ -627,24 +621,16 @@ pub fn substitute_stmt(stmt: &Stmt, param_map: &HashMap<String, Expr>) -> Stmt {
                 Stmt::ExpressionStmt(substitute_expr(e, param_map))
             }
         }
-        Stmt::ThrowStmt(e) => Stmt::ThrowStmt(substitute_expr(e, param_map)),
-        Stmt::TryCatchStmt { try_block, catches } => Stmt::TryCatchStmt {
-            try_block: try_block
-                .iter()
-                .map(|s| substitute_stmt(s, param_map))
-                .collect(),
-            catches: catches
-                .iter()
-                .map(|c| crate::frontend::parser::ast::CatchClause {
-                    param: c.param.clone(),
-                    param_type: c.param_type.clone(),
-                    body: c
-                        .body
-                        .iter()
-                        .map(|s| substitute_stmt(s, param_map))
-                        .collect(),
-                })
-                .collect(),
+        Stmt::PanicStmt {
+            value,
+            file,
+            line,
+            column,
+        } => Stmt::PanicStmt {
+            value: substitute_expr(value, param_map),
+            file: file.clone(),
+            line: *line,
+            column: *column,
         },
         Stmt::ReassignStmt { target, op, value } => Stmt::ReassignStmt {
             target: substitute_expr(target, param_map),
@@ -776,12 +762,6 @@ pub fn collect_declared_names(stmts: &[Stmt], out: &mut std::collections::HashSe
             } => {
                 collect_declared_names(std::slice::from_ref(item_decl.as_ref()), out);
                 collect_declared_names(body, out);
-            }
-            Stmt::TryCatchStmt { try_block, catches } => {
-                collect_declared_names(try_block, out);
-                for c in catches {
-                    collect_declared_names(&c.body, out);
-                }
             }
             Stmt::SwitchStmt { cases, .. } => collect_declared_names(cases, out),
             Stmt::CaseStmt { body, .. } => collect_declared_names(body, out),

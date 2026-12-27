@@ -158,15 +158,11 @@ impl Interpreter {
                 }
                 Ok(None)
             }
-            Stmt::ThrowStmt(expr) => {
-                // When the thrown value's type provides `handle fn throw()`,
-                // invoke it to obtain the canonical throwable/message — this
-                // lets custom non-`Error` throwables work at compile time.
-                // Inside `@compile` blocks, named types without a `throw`
+            Stmt::PanicStmt { value: expr, .. } => {
+                // When the panic value's type provides `handle fn panic()`,
+                // invoke it to obtain the canonical message.
+                // Inside `@compile` blocks, named types without a `panic`
                 // handle are rejected with a clear diagnostic.
-                // Resolve the thrown type from the expression shape: `new T()`
-                // / `T{...}` carry the type name syntactically, while plain
-                // values go through `get_expr_type`.
                 let ty = match expr {
                     Expr::New { type_node, .. } => type_node.as_str(),
                     Expr::Instantiate { target, .. } => match target.as_ref() {
@@ -174,6 +170,10 @@ impl Interpreter {
                         other => self.get_expr_type(other),
                     },
                     Expr::Cast { target_type, .. } => target_type.as_str(),
+                    Expr::Call { callee, .. } => match callee.as_ref() {
+                        Expr::Identifier(id) if self.type_decls.contains_key(id) => id.clone(),
+                        _ => self.get_expr_type(expr),
+                    },
                     Expr::Identifier(id) => self
                         .env
                         .get_type(id)
@@ -181,11 +181,11 @@ impl Interpreter {
                     _ => self.get_expr_type(expr),
                 };
                 let clean_ty = self.extract_clean_blueprint_name(&ty);
-                let throw_key = format!("{}::throw", clean_ty);
-                let has_throw_handle =
-                    !clean_ty.is_empty() && self.functions.contains_key(&throw_key);
+                let panic_key = format!("{}::panic", clean_ty);
+                let has_panic_handle =
+                    !clean_ty.is_empty() && self.functions.contains_key(&panic_key);
                 if self.in_compile_block
-                    && !has_throw_handle
+                    && !has_panic_handle
                     && !matches!(
                         clean_ty.as_str(),
                         "" | "unknown"
@@ -209,17 +209,28 @@ impl Interpreter {
                     )
                 {
                     return Err(format!(
-                        "Compile Error: type '{}' does not implement 'handle fn throw()'",
+                        "Compile Error: type '{}' does not implement 'handle fn panic()'",
                         ty
                     ));
                 }
-                let msg = if has_throw_handle {
-                    let val = self.eval_expr(expr)?;
+                let msg = if has_panic_handle {
+                    let val = if clean_ty.ends_with("Error")
+                        && let Expr::Call { callee, args, .. } = expr
+                        && matches!(callee.as_ref(), Expr::Identifier(_))
+                        && let Some(first) = args.first()
+                    {
+                        // Compile-time construction of a standard error value
+                        // (`IndexError("msg")`): its payload comes from the
+                        // first constructor argument.
+                        self.eval_expr(first)?
+                    } else {
+                        self.eval_expr(expr)?
+                    };
                     self.env.push_scope();
                     self.env.define("this".to_string(), val);
                     let (params, body) = self
                         .functions
-                        .get(&throw_key)
+                        .get(&panic_key)
                         .map(|(_, p, b)| (p.clone(), b.clone()))
                         .unwrap_or_default();
                     let ret = self.eval_method(&body, &params, &[]);
@@ -230,7 +241,7 @@ impl Interpreter {
                     let val = self.eval_expr(expr)?;
                     self.extract_string_from_expr(&val)
                 };
-                self.fastlang_throw(&msg)?;
+                self.fastlang_panic(&msg)?;
                 Ok(None)
             }
             Stmt::ReturnStmt(opt_expr) => {
@@ -372,6 +383,14 @@ impl Interpreter {
                 Ok(None)
             }
             Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) => {
+                if let Some(emitted) = self.try_expand_macro_call(expr)? {
+                    for s in &emitted {
+                        if let Some(ret) = self.eval_stmt(s)? {
+                            return Ok(Some(ret));
+                        }
+                    }
+                    return Ok(None);
+                }
                 self.eval_expr(expr)?;
                 Ok(None)
             }
@@ -714,8 +733,13 @@ impl Interpreter {
         use crate::frontend::lexer::token::Span;
         if call_site != Span::DUMMY || def_site != Span::DUMMY {
             message.push_str(&format!(
-                "\n__FL_EXPANSION__:{}:{}:{}:{}",
-                call_site.lo, call_site.hi, def_site.lo, def_site.hi
+                "\n__FL_EXPANSION__:{}:{}:{}:{}:{}:{}",
+                call_site.lo,
+                call_site.hi,
+                def_site.lo,
+                def_site.hi,
+                call_site.file.0,
+                def_site.file.0
             ));
         }
         message
@@ -873,7 +897,7 @@ impl Interpreter {
                                 .as_ref()
                                 .is_some_and(|eb| has_compile_operations(eb))
                         {
-                            return Err("Compile Error: Dynamic conditions cannot contain @compile blocks or @compile::throw".to_string());
+                            return Err("Compile Error: Dynamic conditions cannot contain @compile blocks or @compile::panic".to_string());
                         }
                         self.evaluate_ast(then_block)?;
                         if let Some(eb) = else_block {
@@ -1064,13 +1088,6 @@ impl Interpreter {
                     self.current_switch_type = prev_switch_type;
                     new_stmts.push(stmt);
                 }
-                Stmt::TryCatchStmt { try_block, catches } => {
-                    self.evaluate_ast(try_block)?;
-                    for c in catches {
-                        self.evaluate_ast(&mut c.body)?;
-                    }
-                    new_stmts.push(stmt);
-                }
                 Stmt::Splice(inner) => {
                     self.evaluate_ast(inner)?;
                     new_stmts.push(stmt);
@@ -1149,7 +1166,11 @@ impl Interpreter {
 
                     new_stmts.push(stmt);
                 }
-                Stmt::ThrowStmt(e) | Stmt::GotoStmt(e) => {
+                Stmt::PanicStmt { value: e, .. } => {
+                    self.fold_expr(e)?;
+                    new_stmts.push(stmt);
+                }
+                Stmt::GotoStmt(e) => {
                     self.fold_expr(e)?;
                     new_stmts.push(stmt);
                 }

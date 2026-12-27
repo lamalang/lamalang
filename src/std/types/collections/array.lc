@@ -16,11 +16,11 @@ public impl array<T> -> {
             @compile{
                 //check index bounds in compile time
                 if (!typeof(idx).runtime() && (idx < 0 || idx >= this.len)) {
-                    throw new Error("Index out of bounds");
+                    panic new Error("Index out of bounds");
                 }
             }(idx);
             if (idx < 0 || idx >= this.len) {
-                throw new Error("Index out of bounds");
+                panic new Error("Index out of bounds");
             }
             return this[idx];
         }
@@ -55,7 +55,7 @@ public impl array<T> -> {
         fn cast<Target>() -> Target[] {
             @compile{
                 if (!T.castable_to(Target)) {
-                    throw new Error("Cannot cast array elements: source element type is not castable to target type [" + Target.as_str() + "]");
+                    panic new Error("Cannot cast array elements: source element type is not castable to target type [" + Target.as_str() + "]");
                 }
             }();
             Target result[] = new Target[](this.len);
@@ -195,12 +195,12 @@ public impl array<T> -> {
         @compile {
             if (!typeof(start).runtime() && !typeof(end).runtime()) {
                 if (start > end) {
-                    throw new Error("start must be less than or equal to end");
+                    panic new Error("start must be less than or equal to end");
                 }
             }
         }(start, end);
         if (start > end || start > this.len || end > this.len) {
-            throw new Error("Slice bounds out of range");
+            panic new Error("Slice bounds out of range");
         }
         if (start == end) {
             return [];

@@ -324,21 +324,13 @@ impl SemanticAnalyzer {
             if let Stmt::Declaration(decl) = stmt
                 && let Err(e) = self.pre_register_decl(decl)
             {
-                if self.diagnostics.debug_errors {
-                    self.diagnostics.accumulated_errors.push(e);
-                } else {
-                    return Err(e);
-                }
+                self.diagnostics.accumulated_errors.push(e);
             }
         }
 
         for stmt in ast {
             if let Err(e) = self.visit_statement(stmt) {
-                if self.diagnostics.debug_errors {
-                    self.diagnostics.accumulated_errors.push(e);
-                } else {
-                    return Err(e);
-                }
+                self.diagnostics.accumulated_errors.push(e);
             }
         }
 
@@ -356,15 +348,11 @@ impl SemanticAnalyzer {
                     "forward declaration `{}` is never implemented in this module",
                     proto.name
                 );
-                if self.diagnostics.debug_errors {
-                    self.diagnostics.accumulated_errors.push(msg);
-                } else {
-                    return Err(msg);
-                }
+                self.diagnostics.accumulated_errors.push(msg);
             }
         }
 
-        if self.diagnostics.debug_errors && !self.diagnostics.accumulated_errors.is_empty() {
+        if !self.diagnostics.accumulated_errors.is_empty() {
             return Err(self.diagnostics.accumulated_errors.join("\n"));
         }
         Ok(())

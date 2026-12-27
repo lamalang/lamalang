@@ -253,9 +253,9 @@ impl Scanner {
                     self.advance();
                 }
                 '\n' => {
+                    self.advance();
                     self.line += 1;
                     self.column = 1;
-                    self.advance();
                 }
                 _ => {
                     break;
@@ -358,9 +358,7 @@ impl Scanner {
             "macro" => Some(TokenKind::TypeMacro),
             "lambda" => Some(TokenKind::TypeLambda),
 
-            "try" => Some(TokenKind::Try),
-            "catch" => Some(TokenKind::Catch),
-            "throw" => Some(TokenKind::Throw),
+            "panic" => Some(TokenKind::Panic),
             "import" => Some(TokenKind::Import),
             "extern" => Some(TokenKind::Extern),
             "undefined" => Some(TokenKind::Undefined),

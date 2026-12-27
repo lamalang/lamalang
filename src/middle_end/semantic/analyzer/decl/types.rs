@@ -142,7 +142,9 @@ impl SemanticAnalyzer {
         self.active_flags.insert(Flag::HasReturn);
         self.enter_scope();
         for s in body {
-            self.visit_statement(s)?;
+            if let Err(__e) = self.visit_statement(s) {
+                self.diagnostics.accumulated_errors.push(__e);
+            }
         }
         self.leave_scope();
         self.active_flags = prev_flags;

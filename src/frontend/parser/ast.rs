@@ -1249,7 +1249,7 @@ pub enum Flag {
     // Traits & Type capabilities (Compile-time and Runtime access)
     Compilable,
     Printable,
-    Throwable,
+    Panicable,
     Shareable,
     Copyable,
     Castable,
@@ -1260,7 +1260,6 @@ pub enum Flag {
     HasYield,
     HasBreak,
     HasContinue,
-    HasThrow,
     HasLeave,
     HasExit,
     HasCall,
@@ -1285,7 +1284,7 @@ impl Flag {
         match s {
             "compilable" => Flag::Compilable,
             "printable" => Flag::Printable,
-            "throwable" => Flag::Throwable,
+            "panicable" => Flag::Panicable,
             "shareable" => Flag::Shareable,
             "copyable" => Flag::Copyable,
             "castable" => Flag::Castable,
@@ -1294,7 +1293,6 @@ impl Flag {
             "has_yield" => Flag::HasYield,
             "has_break" => Flag::HasBreak,
             "has_continue" => Flag::HasContinue,
-            "has_throw" => Flag::HasThrow,
             "has_leave" => Flag::HasLeave,
             "has_exit" => Flag::HasExit,
             "has_call" => Flag::HasCall,
@@ -1315,7 +1313,7 @@ impl Flag {
         match self {
             Flag::Compilable => "compilable".to_string(),
             Flag::Printable => "printable".to_string(),
-            Flag::Throwable => "throwable".to_string(),
+            Flag::Panicable => "panicable".to_string(),
             Flag::Shareable => "shareable".to_string(),
             Flag::Copyable => "copyable".to_string(),
             Flag::Castable => "castable".to_string(),
@@ -1324,7 +1322,6 @@ impl Flag {
             Flag::HasYield => "has_yield".to_string(),
             Flag::HasBreak => "has_break".to_string(),
             Flag::HasContinue => "has_continue".to_string(),
-            Flag::HasThrow => "has_throw".to_string(),
             Flag::HasLeave => "has_leave".to_string(),
             Flag::HasExit => "has_exit".to_string(),
             Flag::HasCall => "has_call".to_string(),
@@ -1451,8 +1448,7 @@ pub enum HandleMethods {
     Break,    // break
     Continue, // continue
     Return,   // return
-    Error,    // handle error(e: Error) (receiver/catcher)
-    Throw,    // handle throw() -> Error (throwable capability)
+    Panic,    // handle panic() -> Error (panic capability)
     //Exit,
     Drop,
     Share,
@@ -1540,8 +1536,7 @@ impl HandleMethods {
             "call" => HandleMethods::Call,
             "leave" | "$leave" => HandleMethods::Leave,
             "yield" | "$yield" => HandleMethods::Yield,
-            "error" => HandleMethods::Error,
-            "throw" | "$throw" => HandleMethods::Throw,
+            "panic" | "$panic" => HandleMethods::Panic,
             "break" | "$break" => HandleMethods::Break,
             "continue" | "$continue" => HandleMethods::Continue,
             "return" | "$return" => HandleMethods::Return,
@@ -1609,8 +1604,7 @@ impl HandleMethods {
             HandleMethods::Continue => "continue",
             HandleMethods::Return => "return",
             HandleMethods::Leave => "leave",
-            HandleMethods::Error => "error",
-            HandleMethods::Throw => "throw",
+            HandleMethods::Panic => "panic",
             HandleMethods::Yield => "yield",
             HandleMethods::Call => "call",
             HandleMethods::Default => "default",
@@ -2350,13 +2344,6 @@ impl Decl {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct CatchClause {
-    pub param: String,
-    pub param_type: Option<BaseType>,
-    pub body: Vec<Stmt>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Splice(Vec<Stmt>),
     Declaration(Decl),
@@ -2390,10 +2377,11 @@ pub enum Stmt {
     CallStmt(Expr),
     ExpressionStmt(Expr),
 
-    ThrowStmt(Expr),
-    TryCatchStmt {
-        try_block: Vec<Stmt>,
-        catches: Vec<CatchClause>,
+    PanicStmt {
+        value: Expr,
+        file: String,
+        line: usize,
+        column: usize,
     },
 
     // ── Control Flow ──────────────────────────────────────────
@@ -2497,16 +2485,6 @@ impl Stmt {
                 .or_else(|| {
                     body.iter()
                         .find_map(|s| s.find_higher_level_decl_inner(allow_block))
-                }),
-            Stmt::TryCatchStmt { try_block, catches } => try_block
-                .iter()
-                .find_map(|s| s.find_higher_level_decl_inner(allow_block))
-                .or_else(|| {
-                    catches.iter().find_map(|c| {
-                        c.body
-                            .iter()
-                            .find_map(|s| s.find_higher_level_decl_inner(allow_block))
-                    })
                 }),
             Stmt::IfStmt {
                 then_block,
@@ -2640,13 +2618,9 @@ impl Stmt {
                 iterable,
                 body,
             } => item_decl.uses_this() || iterable.uses_this() || body.iter().any(Stmt::uses_this),
-            Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::ThrowStmt(expr) => {
-                expr.uses_this()
-            }
-            Stmt::TryCatchStmt { try_block, catches } => {
-                try_block.iter().any(Stmt::uses_this)
-                    || catches.iter().any(|c| c.body.iter().any(Stmt::uses_this))
-            }
+            Stmt::CallStmt(expr)
+            | Stmt::ExpressionStmt(expr)
+            | Stmt::PanicStmt { value: expr, .. } => expr.uses_this(),
             Stmt::ReassignStmt { target, value, .. } => target.uses_this() || value.uses_this(),
             Stmt::AddPropertyStmt { value, .. } => value.uses_this(),
             Stmt::IfStmt {

@@ -33,12 +33,12 @@ for r in 0..10 {
 
 // 3 :
 public @compile :: {
-    macro $throw[e: Error] -> {
-        throw e;
+    macro $panic[e: Error] -> {
+        panic e;
     }
 }
 // usage :
- @compile::throw new Error("An error occurred", 1);
+ @compile::panic new Error("An error occurred", 1);
 
 // what we will implement next :
 // 1 :
@@ -101,7 +101,7 @@ AlienLang xx = ::_:: #{
 // 5 :
 macro _route_ @[router : ident][route : str]#{body /*TokensStream*/} -> {
     @compile {
-        if(!typeof(router).has_method("add")) throw Error("not a valid router");
+        if(!typeof(router).has_method("add")) panic Error("not a valid router");
     }
     return in {
         router.add(route, (res : Response) => {
@@ -153,7 +153,7 @@ macro _html_ @[tag : str]#{body /*TokensStream*/} -> {
 macro _sql_ @[db : ident]&[?] #{query /* : TokensStream */} -> {
     @compile {
         if (!typeof(db).has_method("exec_query")) {
-            throw new Error("Target identifier does not implement 'exec_query'");
+            panic new Error("Target identifier does not implement 'exec_query'");
         }
     }
     return in {
@@ -223,7 +223,7 @@ macro _match_expr_ &match [target : expr] {
 } -> {
     @compile {
         if (pattern.len == 0) {
-            throw new Error("match expression requires at least one arm");
+            panic new Error("match expression requires at least one arm");
         }
     }
     return in {
@@ -247,7 +247,7 @@ macro _json_obj_ &json {
     @compile {
         for v in val {
             if (!typeof(v).printable) {
-                throw new Error("JSON value must be serializable/printable");
+                panic new Error("JSON value must be serializable/printable");
             }
         }
     }
@@ -282,7 +282,7 @@ macro _test_ &test [title : str] [body : block] -> {
 macro _expect_eq_ [actual : expr] &[==!] [expected : expr]&[;] -> {
     return in {
         if (actual != expected) {
-            throw new Error("Assertion failed: actual value did not match expected");
+            panic new Error("Assertion failed: actual value did not match expected");
         }
     };
 }
@@ -299,7 +299,7 @@ test "Range summation check" {
 macro _regex_ &[r]#{pattern /* : TokensStream */} -> {
     @compile {
         if (!regex_is_valid(pattern)) {
-            throw new Error("Invalid compile-time regular expression pattern");
+            panic new Error("Invalid compile-time regular expression pattern");
         }
     }
     return in {
@@ -313,7 +313,7 @@ email_pattern := r#{ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ };
 macro _inline_c_ &c &[!] #{raw_c /* : TokensStream */} -> {
     @compile {
         if (@compile::backend() != Backend::Cpp && @compile::backend() != Backend::C) {
-            throw new Error("@c! inline block requires a C or C++ compilation backend");
+            panic new Error("@c! inline block requires a C or C++ compilation backend");
         }
     }
     return in {
@@ -338,11 +338,11 @@ macro _server_group_ @[server : ident] &group [prefix : str] {
 } -> {
     @compile {
         if (!typeof(server).has_method("register_route")) {
-            throw new Error("Target server does not implement 'register_route'");
+            panic new Error("Target server does not implement 'register_route'");
         }
         for m in method {
             if (m != "GET" && m != "POST" && m != "PUT" && m != "DELETE") {
-                throw new Error("Unsupported HTTP method in server group");
+                panic new Error("Unsupported HTTP method in server group");
             }
         }
     }
@@ -368,7 +368,7 @@ macro _validate_req_ &validate [req : ident] &[->] [schema : ident] {
     @compile {
         for f in field {
             if (!typeof(schema).has_field(f)) {
-                throw new Error("Validation field does not exist on target schema");
+                panic new Error("Validation field does not exist on target schema");
             }
         }
     }
@@ -396,7 +396,7 @@ macro _window_ &window [title : str] &[=>] [width : int32] &x [height : int32] {
 } -> {
     @compile {
         if (width <= 0 || height <= 0) {
-            throw new Error("Window dimensions must be positive integers");
+            panic new Error("Window dimensions must be positive integers");
         }
     }
     return in {
@@ -427,7 +427,7 @@ macro _ui_style_ &style [style_name : ident] {
 } -> {
     @compile {
         if (attr.len == 0) {
-            throw new Error("Style block cannot be empty");
+            panic new Error("Style block cannot be empty");
         }
     }
     return in {
@@ -484,7 +484,7 @@ state click_count : int32 = 0 on_change (new_val) => {
 macro _synchronized_ &sync [lock_obj : expr] [body : block] -> {
     @compile {
         if (!typeof(lock_obj).has_method("lock") || !typeof(lock_obj).has_method("unlock")) {
-            throw new Error("sync requires an object implementing 'lock' and 'unlock'");
+            panic new Error("sync requires an object implementing 'lock' and 'unlock'");
         }
     }
     in {
@@ -506,7 +506,7 @@ sync shared_buffer_mutex {
 macro _event_bus_ @[bus : str] &on [event_name : str] &[->] [payload_type : type] [handler : block] -> {
     @compile {
         if (!typeof(bus).has_method("subscribe")) {
-            throw new Error("Target identifier is not a valid EventBus");
+            panic new Error("Target identifier is not a valid EventBus");
         }
     }
     return in {
@@ -528,7 +528,7 @@ macro _fsm_ &fsm [machine_name : ident] &[start] [initial_state : ident] {
 } -> {
     @compile {
         if (from_state.len == 0) {
-            throw new Error("FSM must define at least one transition rule");
+            panic new Error("FSM must define at least one transition rule");
         }
     }
     return in {
@@ -546,7 +546,7 @@ fsm ConnectionFSM start Disconnected {
 macro _derive_ &derive &[::] [trait_name : ident] &for [target_type : ident] -> {
     @compile {
         if (trait_name != "JsonSerialize" && trait_name != "DebugDisplay") {
-            throw new Error("Unsupported derive target");
+            panic new Error("Unsupported derive target");
         }
     }
     return in {
@@ -693,7 +693,7 @@ public #[sealed]
 macro _sql_ @[db : ident]&[?] #{query : TokenStream} -> {
     @compile {
         if (!typeof(db).has_method("exec_query")) {
-            @compile::throw new Error("Target identifier does not implement 'exec_query'");
+            @compile::panic new Error("Target identifier does not implement 'exec_query'");
         }
     }
     return in {

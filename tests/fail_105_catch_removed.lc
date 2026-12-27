@@ -1,0 +1,7 @@
+// The removed `catch` clause must be rejected.
+fn main() -> int32 {
+    catch (e) {
+        return 0;
+    } // EXPECT_ERROR: Syntax Error
+    return 0;
+}

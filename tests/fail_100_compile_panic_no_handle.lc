@@ -1,0 +1,15 @@
+import std::fmt::*;
+
+// A type without `handle fn panic()` must be rejected at compile time.
+struct Plain -> {
+    public -> {
+        int32 x = 1;
+    }
+}
+
+fn main() -> int32 {
+    @compile {
+        @compile::panic Plain { x = 2 }; // EXPECT_ERROR: does not implement 'handle fn panic()'
+    }();
+    return 0;
+}

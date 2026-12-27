@@ -1,4 +1,4 @@
-// Comprehensive Suite 15: Type Traits, Flags, Printable, Throwable, and Default Reflection
+// Comprehensive Suite 15: Type Traits, Flags, Printable, Panicable, and Default Reflection
 import std;
 import std::fmt::*;
 
@@ -8,7 +8,7 @@ struct CustomError -> {
         str detail = "custom";
     }
     handle -> {
-        fn throw() -> CustomError { return this; }
+        fn panic() -> CustomError { return this; }
     }
 }
 
@@ -29,12 +29,12 @@ struct PrintableData -> {
     }
 }
 
-struct ThrowData -> {
+struct PanicData -> {
     public -> {
         str msg = "";
     }
     handle -> {
-        fn throw() -> Error {
+        fn panic() -> Error {
             Error err = new Error(this.msg);
             return err;
         }
@@ -52,26 +52,26 @@ fn test_primitive_traits() -> void {
     bool is_copy = typeof(num).copyable();
     println("int32 copyable: ", is_copy); // EXPECT: int32 copyable: true
 
-    bool is_throw = typeof(num).throwable();
-    println("int32 throwable: ", is_throw); // EXPECT: int32 throwable: false
+    bool is_panic = typeof(num).panicable();
+    println("int32 panicable: ", is_panic); // EXPECT: int32 panicable: false
 }
 
 fn test_custom_traits() -> void {
     PlainData plain = new PlainData();
     println("PlainData printable: ", typeof(plain).printable()); // EXPECT: PlainData printable: false
     println("PlainData copyable: ", typeof(plain).copyable()); // EXPECT: PlainData copyable: false
-    println("PlainData throwable: ", typeof(plain).throwable()); // EXPECT: PlainData throwable: false
+    println("PlainData panicable: ", typeof(plain).panicable()); // EXPECT: PlainData panicable: false
 
     PrintableData print_obj = new PrintableData();
     println("PrintableData printable: ", typeof(print_obj).printable()); // EXPECT: PrintableData printable: true
-    println("PrintableData throwable: ", typeof(print_obj).throwable()); // EXPECT: PrintableData throwable: false
+    println("PrintableData panicable: ", typeof(print_obj).panicable()); // EXPECT: PrintableData panicable: false
 
-    ThrowData throw_obj = new ThrowData();
-    println("ThrowData throwable: ", typeof(throw_obj).throwable()); // EXPECT: ThrowData throwable: true
-    println("ThrowData printable: ", typeof(throw_obj).printable()); // EXPECT: ThrowData printable: false
+    PanicData panic_obj = new PanicData();
+    println("PanicData panicable: ", typeof(panic_obj).panicable()); // EXPECT: PanicData panicable: true
+    println("PanicData printable: ", typeof(panic_obj).printable()); // EXPECT: PanicData printable: false
 
     CustomError err = new CustomError();
-    println("CustomError throwable: ", typeof(err).throwable()); // EXPECT: CustomError throwable: true
+    println("CustomError panicable: ", typeof(err).panicable()); // EXPECT: CustomError panicable: true
 }
 
 fn test_default_values() -> void {

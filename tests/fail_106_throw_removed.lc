@@ -1,0 +1,8 @@
+// The removed `throw` keyword must be rejected.
+import std;
+import std::fmt::*;
+
+fn main() -> int32 {
+    throw new Error("removed"); // EXPECT_ERROR: Function 'throw' is not defined
+    return 0;
+}

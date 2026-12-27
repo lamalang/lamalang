@@ -253,7 +253,7 @@ int32 raw = a as int32; // -> 10 (cast handle)
 | `deref()` | Dereference behavior for wrapper types such as `ref<T>`. |
 | `call<...Args>(...args)` | Call forwarding for wrapper types such as `ref<T>` and `mutRef<T>`. |
 | `share()` / `$share()` | Ownership counter hook. |
-| `throw()` / `$throw()` | Marks a type as throwable and returns the error value. |
+| `panic()` / `$panic()` | Marks a type as `Panicable`. Must return `Error` (or an `Error` subtype); `panic` prints its `.message` and exits with its `.code`. |
 | `is_done()` | Completion flag used by `go`/task-like types. |
 
 ```rust
@@ -262,8 +262,9 @@ struct CustomException -> {
         str detail = "";
     }
     handle -> {
-        fn throw() -> CustomException {
-            return this;
+        fn panic() -> Error {
+            Error e = new Error(this.detail, 42);
+            return e;
         }
         fn $display() -> str {
             return this.detail;
@@ -349,7 +350,6 @@ println(it-.next());         // -> 10
 
 | Handle | Used by |
 | --- | --- |
-| `error(e)` | Function state-machine label-limit error handler (`e: labelLimitError`). |
 | `leave` / `$leave` | `leave;` inside a state-machine label block. |
 | `yield` / `$yield` | Yield-style constructs. |
 | `break` / `$break`, `continue` / `$continue`, `return` / `$return` | Reserved control-handle names; ordinary loop and function control does not require declaring them. |
@@ -363,9 +363,6 @@ fn steps() -> int32 {
     handle -> {
         fn leave() -> int32 {
             return 42;
-        }
-        fn error(e: labelLimitError) -> int32 {
-            return -1;
         }
     }
 }
@@ -381,7 +378,7 @@ See [State Machines](state-machines.md) for `goto`, `continue;`, and label limit
 - `iter`/`next`/`is_done_iter` power `for ... in ...`.
 - Handle access `-.` works on values of any type with a matching handle, including arrays (`nums-.iter()`), wrappers (`ref<T>`), and standard-library types.
 - Direct calls to handle functions use `-.`; regular methods from `impl` use `.`. Calling a handle with `.` is rejected on the built-in dispatch path.
-- `$` sigil aliases exist for `$display`, `$copy`, `$share`, `$leave`, `$yield`, `$throw`, `$break`, `$continue`, and `$return`.
+- `$` sigil aliases exist for `$display`, `$copy`, `$share`, `$leave`, `$yield`, `$panic`, `$break`, `$continue`, and `$return`.
 
 ## Related pages
 
@@ -389,5 +386,5 @@ See [State Machines](state-machines.md) for `goto`, `continue;`, and label limit
 - [Structs & Objects](objects.md) — declaring structs, `impl`, and `handle` blocks.
 - [Blueprints & Impl](blueprints.md) — blueprint handles and `impl` blocks.
 - [Memory and Ownership](memory.md) — `drop`, `copy`, `share`, `unique<T>`.
-- [State Machines](state-machines.md) — `leave` and `error` handles.
-- [Errors](errors.md) — `throw` and `Option`/`Result`.
+- [State Machines](state-machines.md) — `leave` and label run limits.
+- [Panics & Result](errors.md) — `panic` and `Option`/`Result`.

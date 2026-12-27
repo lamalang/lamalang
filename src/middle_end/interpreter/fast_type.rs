@@ -81,7 +81,7 @@ impl FastType {
             flags.insert(Flag::Castable);
         }
         if has_throw {
-            flags.insert(Flag::Throwable);
+            flags.insert(Flag::Panicable);
         }
         if has_default {
             flags.insert(Flag::Defaultable);
@@ -125,7 +125,7 @@ impl FastType {
             flags.insert(Flag::Castable);
         }
         if has_throw {
-            flags.insert(Flag::Throwable);
+            flags.insert(Flag::Panicable);
         }
         if has_default {
             flags.insert(Flag::Defaultable);
@@ -172,7 +172,7 @@ impl FastType {
             flags.insert(Flag::Castable);
         }
         if has_throw {
-            flags.insert(Flag::Throwable);
+            flags.insert(Flag::Panicable);
         }
         if has_default {
             flags.insert(Flag::Defaultable);
@@ -240,7 +240,7 @@ impl FastType {
             || (clean == "display" && self.flags.contains(&Flag::Printable))
             || (clean == "copy" && self.flags.contains(&Flag::Copyable))
             || (clean == "cast" && self.flags.contains(&Flag::Castable))
-            || ((clean == "throw" || clean == "$throw") && self.flags.contains(&Flag::Throwable))
+            || ((clean == "panic" || clean == "$panic") && self.flags.contains(&Flag::Panicable))
             || (clean == "default" && self.flags.contains(&Flag::Defaultable))
             || (clean == "share" && self.flags.contains(&Flag::Shareable))
     }
@@ -360,8 +360,8 @@ impl FastType {
         self.is_primitive() || self.flags.contains(&Flag::Printable)
     }
 
-    pub fn throwable(&self) -> bool {
-        self.flags.contains(&Flag::Throwable)
+    pub fn panicable(&self) -> bool {
+        self.flags.contains(&Flag::Panicable)
     }
 
     pub fn shareable(&self) -> bool {

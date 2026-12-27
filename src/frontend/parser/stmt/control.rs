@@ -193,11 +193,27 @@ impl Parser {
         })
     }
 
-    pub(crate) fn parse_throw_stmt(&mut self) -> Result<Stmt, String> {
-        self.advance(); // 'throw'
+    pub(crate) fn parse_panic_stmt(&mut self) -> Result<Stmt, String> {
+        let token = self.advance().clone(); // 'panic'
         let expr = self.parse_expression()?;
-        self.consume(TokenKind::SemiColon, "Expected ';' after throw statement")?;
-        Ok(Stmt::ThrowStmt(expr))
+        self.consume(TokenKind::SemiColon, "Expected ';' after panic statement")?;
+        let file = self
+            .current_source_file
+            .as_ref()
+            .map(|path| {
+                let normalized = path.to_string_lossy().replace('\\', "/");
+                normalized
+                    .strip_prefix("//?/")
+                    .unwrap_or(&normalized)
+                    .to_string()
+            })
+            .unwrap_or_default();
+        Ok(Stmt::PanicStmt {
+            value: expr,
+            file,
+            line: token.line,
+            column: token.column,
+        })
     }
 
     pub(crate) fn parse_goto_stmt(&mut self) -> Result<Stmt, String> {
@@ -556,57 +572,4 @@ impl Parser {
         Ok(base_stmt)
     }
 
-    pub(crate) fn parse_try_catch_stmt(&mut self) -> Result<Stmt, String> {
-        self.advance(); // 'try'
-        if self.peek().kind == TokenKind::Arrow {
-            self.advance(); // consume '->'
-        }
-        self.consume(TokenKind::LBrace, "Expected '{' to open try block")?;
-        let try_block = self.parse_block("try".to_string())?;
-        self.consume(TokenKind::RBrace, "Expected '}' to close try block")?;
-
-        let mut catches = Vec::new();
-        while self.peek().kind == TokenKind::Catch {
-            self.advance(); // consume 'catch'
-            self.consume(TokenKind::LParen, "Expected '(' after 'catch'")?;
-
-            let catch_param: String = if let TokenKind::Identifier(n) = &self.peek().kind.clone() {
-                let n = n.to_string();
-                self.advance();
-                n
-            } else {
-                return Err(format!(
-                    "Expected parameter name in catch block at line {}",
-                    self.peek().line
-                ));
-            };
-
-            let param_type = if self.peek().kind == TokenKind::Colon {
-                self.advance(); // consume ':'
-                Some(self.parse_type()?)
-            } else {
-                None
-            };
-
-            self.consume(TokenKind::RParen, "Expected ')' after catch parameter")?;
-            if self.peek().kind == TokenKind::Arrow {
-                self.advance(); // consume '->'
-            }
-            self.consume(TokenKind::LBrace, "Expected '{' to open catch block")?;
-            let catch_block = self.parse_block("catch".to_string())?;
-            self.consume(TokenKind::RBrace, "Expected '}' to close catch block")?;
-
-            catches.push(CatchClause {
-                param: catch_param,
-                param_type,
-                body: catch_block,
-            });
-        }
-
-        if catches.is_empty() {
-            return Err("Expected at least one 'catch' block after 'try'".to_string());
-        }
-
-        Ok(Stmt::TryCatchStmt { try_block, catches })
-    }
 }

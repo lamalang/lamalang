@@ -477,18 +477,22 @@ pub fn locate_semantic_error_in_source(source: &str, err_msg: &str) -> (usize, u
     (1, 1)
 }
 
+/// Converts a scanner offset to `(line, column)`. Scanner spans count
+/// Unicode scalar values (`Vec<char>` positions), not UTF-8 bytes, so this
+/// must iterate `chars()` rather than `char_indices()` or diagnostics drift
+/// on any non-ASCII line.
 pub fn line_col_from_byte_offset(source: &str, offset: u32) -> (usize, usize) {
     let target = offset as usize;
     let mut line = 1usize;
     let mut col = 1usize;
-    for (index, ch) in source.char_indices() {
+    for (index, ch) in source.chars().enumerate() {
         if index >= target {
             break;
         }
         if ch == '\n' {
             line += 1;
             col = 1;
-        } else {
+        } else if ch != '\r' {
             col += 1;
         }
     }
@@ -507,11 +511,41 @@ pub fn report_eval_error(file: &str, source: &str, err_msg: &str) {
             .collect();
         if nums.len() >= 4 {
             let (call_line, call_col) = line_col_from_byte_offset(source, nums[0]);
-            let (def_line, def_col) = line_col_from_byte_offset(source, nums[2]);
-            report_visual_error(source, file, call_line, call_col, clean);
+            let call_file_id = nums.get(4).copied().unwrap_or(0);
+            let def_file_id = nums.get(5).copied().unwrap_or(0);
+            let call_file = crate::frontend::lexer::token::source_file_path(
+                crate::frontend::lexer::token::FileId(call_file_id),
+            );
+            let display_call_file = if call_file_id != 0 {
+                call_file.as_deref().unwrap_or(file)
+            } else {
+                file
+            };
+            report_visual_error(source, display_call_file, call_line, call_col, clean);
+            let def_path = if def_file_id != 0 {
+                crate::frontend::lexer::token::source_file_path(
+                    crate::frontend::lexer::token::FileId(def_file_id),
+                )
+            } else {
+                None
+            };
+            let def_file_display = def_path.as_deref().unwrap_or(display_call_file);
+            let (def_line, def_col) = if def_file_id != 0 && def_file_id != call_file_id {
+                def_path
+                    .as_deref()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map(|src| line_col_from_byte_offset(&src, nums[2]))
+                    .unwrap_or_else(|| line_col_from_byte_offset(source, nums[2]))
+            } else {
+                line_col_from_byte_offset(source, nums[2])
+            };
             eprintln!(
                 "  \x1b[36;1mnote:\x1b[0m expanded from macro defined at {}:{}:{}",
-                file, def_line, def_col
+                def_file_display, def_line, def_col
+            );
+            eprintln!(
+                "  \x1b[36;1mnote:\x1b[0m call span {}..{}",
+                nums[0], nums[1]
             );
             return;
         }
@@ -2342,6 +2376,12 @@ fn main() {
                         }
                     }
                 }
+                if let Some(code) = error.exit_code {
+                    if !error.message.is_empty() {
+                        eprintln!("\n[Lama Runtime Panic] {}", error.message);
+                    }
+                    std::process::exit(code);
+                }
                 eprintln!("Interpreter execution failed: {}", error.with_expansion());
                 std::process::exit(1);
             }
@@ -3297,9 +3337,14 @@ fn main() {
     }
 
     let mut final_cpp = String::new();
-    final_cpp.push_str("#include <cstddef>\n#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <exception>\n#include <new>\n#include <utility>\n#include <initializer_list>\n#include <type_traits>\n");
+    final_cpp.push_str("#include <cstddef>\n#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <exception>\n#include <new>\n#include <utility>\n#include <initializer_list>\n#include <type_traits>\nstruct __LamaPanic { const char* message; const char* file; int line; int column; int code; };\nstruct __LamaExit { int code; };\n");
     if !runtime_helpers.is_empty() {
         final_cpp.push_str(&format!("#include <lib/{}>\n", runtime_header_name));
+    }
+    if runtime_helpers.contains(&CppRuntimeHelper::ArrayString) {
+        final_cpp.push_str(
+            "template <typename T, typename = void> struct __lama_has_panic : std::false_type {};\ntemplate <typename T> struct __lama_has_panic<T, std::void_t<decltype(std::declval<std::decay_t<T>&>().panic())>> : std::true_type {};\ntemplate <typename T>\ninline __LamaPanic __lama_make_panic(const T& val, const char* file, int line, int column) {\n    using D = std::decay_t<T>;\n    if constexpr (__lama_has_panic<D>::value) {\n        auto __err = const_cast<D&>(val).panic();\n        const char* __msg = (const char*)(__err.message);\n        return __LamaPanic{ __msg ? __msg : \"\", file, line, column, (int)(__err.code) };\n    } else {\n        return __LamaPanic{ fastlang_as_str(val), file, line, column, 1 };\n    }\n}\n",
+        );
     }
 
     if needs_std_modules {

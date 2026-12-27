@@ -61,7 +61,7 @@ public impl list_iter<T> -> {
         fn next() -> T {
             (c, ok) := this.current.get();
             if (!ok) {
-                throw new Error("Cannot advance an exhausted list iterator");
+                panic new Error("Cannot advance an exhausted list iterator");
             }
             T val = (*c.ptr).get_value();
             this.current = (*c.ptr).get_next();
@@ -203,7 +203,7 @@ public struct list<T> -> {
         for (usize i = 0; i < this.length; i++) -> {
           (popped, ok) := this.pop().get();
           if (!ok) {
-            throw new Error("List changed while converting to an array");
+            panic new Error("List changed while converting to an array");
           }
           arr[i] = popped;
         }

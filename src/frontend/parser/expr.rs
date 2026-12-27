@@ -1669,6 +1669,11 @@ impl Parser {
 
             // --- Function Call: lhs(arg1, arg2, ...) ---
             TokenKind::LParen => {
+                let call_span = self
+                    .tokens
+                    .get(self.current.saturating_sub(1))
+                    .map(|t| t.span)
+                    .unwrap_or_else(|| self.peek().span);
                 self.advance(); // consume '('
                 let mut args = Vec::new();
 
@@ -1685,6 +1690,17 @@ impl Parser {
                     TokenKind::RParen,
                     "Expected ')' to close function call argument list",
                 )?;
+                // Function-style macro call: preserve the real call-site
+                // span so expansion diagnostics point at the source call.
+                if let Expr::Identifier(name) = &lhs
+                    && self.macro_call_signature(name).is_some()
+                {
+                    return Ok(Expr::MacroCall {
+                        callee: Box::new(lhs),
+                        args,
+                        span: call_span,
+                    });
+                }
                 Ok(Expr::Call {
                     callee: Box::new(lhs),
                     generics: Vec::new(),

@@ -55,6 +55,39 @@ struct HygieneTables {
     contexts: Vec<Vec<ExpnId>>,
 }
 
+static SOURCE_FILES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+
+/// Registers a source path and returns its stable `FileId`. Used by macro
+/// expansion diagnostics so definition sites can point at the file that
+/// actually contains the macro (including imported modules).
+#[allow(dead_code)]
+pub fn register_source_file(path: &str) -> FileId {
+    let mut normalized = path.replace('\\', "/");
+    if let Some(stripped) = normalized.strip_prefix("//?/") {
+        normalized = stripped.to_string();
+    }
+    let mut files = SOURCE_FILES
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .expect("source file table lock poisoned");
+    if let Some(idx) = files.iter().position(|existing| existing == &normalized) {
+        return FileId((idx + 1) as u32);
+    }
+    files.push(normalized);
+    FileId(files.len() as u32)
+}
+
+pub fn source_file_path(id: FileId) -> Option<String> {
+    if id.0 == 0 {
+        return None;
+    }
+    let files = SOURCE_FILES
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .ok()?;
+    files.get((id.0 - 1) as usize).cloned()
+}
+
 static HYGIENE: OnceLock<Mutex<HygieneTables>> = OnceLock::new();
 
 fn hygiene() -> &'static Mutex<HygieneTables> {
@@ -247,9 +280,7 @@ pub enum TokenKind {
     This,   // this
     Global, // global
 
-    Try,   // try
-    Catch, // catch
-    Throw, // throw
+    Panic, // panic
 
     //new meta
     Leave,                    // leave
@@ -409,9 +440,7 @@ impl TokenKind {
             TokenKind::New => "new",
             TokenKind::This => "this",
             TokenKind::Global => "global",
-            TokenKind::Try => "try",
-            TokenKind::Catch => "catch",
-            TokenKind::Throw => "throw",
+            TokenKind::Panic => "panic",
             TokenKind::Leave => "leave",
             TokenKind::Yield => "yield",
             TokenKind::Goto => "goto",

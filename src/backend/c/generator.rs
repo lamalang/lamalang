@@ -311,10 +311,7 @@ pub struct C99Generator {
     /// Resolved alias wrappers to emit as real C functions forwarding to
     /// their target: `(alias c_name, return type, params, target c_name)`.
     fn_alias_wrappers: Vec<(String, BaseType, Vec<(String, BaseType)>, String)>,
-    /// Current try/catch nesting depth (for control-flow exits).
-    pub try_depth: usize,
     /// Stack of active try indices (for popping on return/break/continue).
-    pub try_indices: Vec<String>,
     /// Safe name of the module currently being collected/emitted ("" = main).
     pub current_module: String,
     /// Header of the `extern @c "..."` block currently being collected
@@ -771,17 +768,8 @@ fn collect_body_type_names(stmts: &[Stmt], out: &mut std::collections::HashSet<S
                 collect_expr(iterable, out);
                 collect_body_type_names(body, out);
             }
-            Stmt::CallStmt(e) | Stmt::ExpressionStmt(e) | Stmt::ThrowStmt(e) => {
+            Stmt::CallStmt(e) | Stmt::ExpressionStmt(e) | Stmt::PanicStmt { value: e, .. } => {
                 collect_expr(e, out)
-            }
-            Stmt::TryCatchStmt { try_block, catches } => {
-                collect_body_type_names(try_block, out);
-                for c in catches {
-                    if let Some(pt) = &c.param_type {
-                        collect_ty(pt, out);
-                    }
-                    collect_body_type_names(&c.body, out);
-                }
             }
             Stmt::ReassignStmt { target, value, .. } => {
                 collect_expr(target, out);
@@ -895,8 +883,6 @@ impl C99Generator {
             fn_alias_wrappers: Vec::new(),
             fn_call_edges: HashMap::new(),
             variadic_module_edges: BTreeSet::new(),
-            try_depth: 0,
-            try_indices: Vec::new(),
             current_module: String::new(),
             header_inline_only: false,
             fn_label_states: None,
@@ -1216,22 +1202,10 @@ impl C99Generator {
             let header = std::mem::take(&mut self.output);
             lib_files.push((format!("{}.h", safe), header));
 
-            // Source: own header, standard includes (+ exception runtime
-            // only when this TU uses try/catch/throw), static prototypes
-            // for private helpers, then definitions (inline bodies live
-            // in the header).
+            // Source: own header, standard includes, static prototypes for
+            // private helpers, then definitions (inline bodies live in the
+            // header).
             self.emit_line(&format!("#include \"{}.h\"", safe));
-            let uses_exc = {
-                let saved_ns = self.ns_prefix.clone();
-                self.ns_prefix = format!("{}__", safe);
-                let used = self.module_uses_exceptions(&module.ast);
-                self.ns_prefix = saved_ns;
-                used
-            };
-            if uses_exc {
-                self.runtime_helpers
-                    .insert(crate::backend::c::runtime::C99RuntimeHelper::Exception);
-            }
             self.emit_static_prototypes_for(&safe);
             self.current_module = safe.clone();
             let saved_ns = self.ns_prefix.clone();
@@ -1252,11 +1226,6 @@ impl C99Generator {
         // Main translation unit: used module headers, then main-file
         // declarations. Standard includes are demand-driven and prepended
         // after all code is emitted.
-        let main_uses_exc = self.module_uses_exceptions(main_ast);
-        if main_uses_exc {
-            self.runtime_helpers
-                .insert(crate::backend::c::runtime::C99RuntimeHelper::Exception);
-        }
         for dep in &used_modules {
             self.emit_line(&format!("#include \"{}.h\"", dep));
         }
@@ -3828,163 +3797,6 @@ impl C99Generator {
         }
     }
 
-    /// Whether any needed function body in `ast` uses try/catch or throw
-    /// (drives per-TU `<setjmp.h>` + exception-runtime emission).
-    fn module_uses_exceptions(&self, ast: &[Stmt]) -> bool {
-        fn walk_stmts(stmts: &[Stmt]) -> bool {
-            stmts.iter().any(|stmt| match stmt {
-                Stmt::TryCatchStmt { .. } | Stmt::ThrowStmt(_) => true,
-                Stmt::Splice(s) | Stmt::Block(s) | Stmt::ThisBlock(s) => walk_stmts(s),
-                Stmt::Declaration(Decl::FnDecl {
-                    body,
-                    labels,
-                    handle_block,
-                    ..
-                }) => {
-                    walk_stmts(body)
-                        || !labels.is_empty()
-                        || labels.iter().any(|label| {
-                            matches!(
-                                label,
-                                Decl::LabelDecl {
-                                    max_runs: Some(_),
-                                    ..
-                                }
-                            )
-                        })
-                        || handle_block.iter().any(
-                            |decl| matches!(decl, Decl::FnDecl { name, .. } if name == "error"),
-                        )
-                }
-                Stmt::Declaration(Decl::BlockDecl { statements, .. }) => walk_stmts(statements),
-                Stmt::Declaration(Decl::ImplDecl {
-                    methods,
-                    handle_block,
-                    static_block,
-                    ..
-                }) => {
-                    methods
-                        .iter()
-                        .chain(handle_block)
-                        .chain(static_block)
-                        .any(|decl| match decl {
-                            Decl::FnDecl { body, .. } => walk_stmts(body),
-                            _ => false,
-                        })
-                }
-                Stmt::Declaration(Decl::StructDecl {
-                    public_block,
-                    private_block,
-                    protected_block,
-                    handle_block,
-                    static_block,
-                    ..
-                }) => [
-                    public_block,
-                    private_block,
-                    protected_block,
-                    handle_block,
-                    static_block,
-                ]
-                .iter()
-                .flat_map(|block| block.iter())
-                .any(|decl| match decl {
-                    Decl::FnDecl { body, .. } => walk_stmts(body),
-                    _ => false,
-                }),
-                Stmt::IfStmt {
-                    then_block,
-                    else_block,
-                    ..
-                } => walk_stmts(then_block) || else_block.as_deref().is_some_and(walk_stmts),
-                Stmt::WhileStmt { body, .. }
-                | Stmt::LoopStmt { body, .. }
-                | Stmt::DoWhileStmt { body, .. }
-                | Stmt::ForStmt { body, .. }
-                | Stmt::ForInStmt { body, .. } => match body {
-                    EitherBlock::Inline(s) => walk_stmts(s),
-                    EitherBlock::External(_) => false,
-                },
-                Stmt::ForIn { body, .. } => walk_stmts(body),
-                Stmt::SwitchStmt { cases, .. } => walk_stmts(cases),
-                Stmt::CaseStmt { body, .. } => walk_stmts(body),
-                Stmt::CompileValidation { body, .. } => walk_stmts(body),
-                Stmt::ExpressionStmt(e) | Stmt::CallStmt(e) | Stmt::ReturnStmt(Some(e)) => {
-                    walk_expr(e)
-                }
-                _ => false,
-            })
-        }
-        fn walk_expr(expr: &Expr) -> bool {
-            match expr {
-                Expr::BlockExpr {
-                    statements,
-                    final_expr,
-                } => walk_stmts(statements) || final_expr.as_deref().is_some_and(walk_expr),
-                Expr::Lambda { body, .. } => walk_stmts(body),
-                Expr::ObjectLiteral(stmts) => walk_stmts(stmts),
-                Expr::InPlaceBlock { body } => walk_stmts(body),
-                _ => false,
-            }
-        }
-        let mut bodies = Vec::new();
-        self.collect_fn_bodies(ast, &mut bodies, self.ns_prefix.as_str());
-        fn declaration_has_labels(decl: &Decl) -> bool {
-            match decl {
-                Decl::FnDecl {
-                    labels,
-                    body,
-                    handle_block,
-                    ..
-                } => {
-                    !labels.is_empty()
-                        || statements_have_labels(body)
-                        || handle_block.iter().any(declaration_has_labels)
-                }
-                Decl::NamespaceDecl { decls, .. } => decls.iter().any(declaration_has_labels),
-                Decl::ImplDecl {
-                    methods,
-                    handle_block,
-                    static_block,
-                    ..
-                } => methods
-                    .iter()
-                    .chain(handle_block)
-                    .chain(static_block)
-                    .any(declaration_has_labels),
-                Decl::StructDecl {
-                    public_block,
-                    private_block,
-                    protected_block,
-                    handle_block,
-                    static_block,
-                    ..
-                } => public_block
-                    .iter()
-                    .chain(private_block)
-                    .chain(protected_block)
-                    .chain(handle_block)
-                    .chain(static_block)
-                    .any(declaration_has_labels),
-                _ => false,
-            }
-        }
-        fn statements_have_labels(stmts: &[Stmt]) -> bool {
-            stmts.iter().any(|stmt| match stmt {
-                Stmt::Declaration(decl) => declaration_has_labels(decl),
-                Stmt::Splice(inner) | Stmt::Block(inner) | Stmt::ThisBlock(inner) => {
-                    statements_have_labels(inner)
-                }
-                _ => false,
-            })
-        }
-        bodies
-            .iter()
-            .filter(|(c_name, _)| self.needed_fns.contains(c_name))
-            .any(|(_, body)| walk_stmts(body))
-            || statements_have_labels(ast)
-    }
-
     /// Retargets module-owned functions whose signature references
     /// main-file types (`module == ""`) to the main TU: those types have no
     /// definition in any module header, so the function's prototype and
@@ -5350,14 +5162,19 @@ impl C99Generator {
                     }
                 }
             }
-            Stmt::ThrowStmt(e) => self.scan_expr_for_calls(e, calls),
-            Stmt::TryCatchStmt { try_block, catches } => {
-                for s in try_block {
-                    self.scan_stmt_for_calls(s, calls);
-                }
-                for c in catches {
-                    for s in &c.body {
-                        self.scan_stmt_for_calls(s, calls);
+            Stmt::PanicStmt { value: e, .. } => {
+                self.scan_expr_for_calls(e, calls);
+                // Panic lowering formats a string directly, and resolves
+                // `Error`/custom Panicable values through their `panic`
+                // handle (`display` remains a fallback). The receiver type
+                // is resolved later in codegen, so mark all such handle
+                // methods as speculative.
+                for f in &self.fns {
+                    if f.is_method
+                        && f.params.first().map(|p| p.0.as_str()) == Some("this")
+                        && matches!(f.base_name.as_str(), "display" | "panic" | "$panic")
+                    {
+                        self.speculative_scan_calls.push(f.c_name.clone());
                     }
                 }
             }
@@ -6010,12 +5827,6 @@ impl C99Generator {
             Decl::FnDecl { name, body, .. } if name == "leave" => Some(body.clone()),
             _ => None,
         });
-        let error_handler = handles.iter().find_map(|decl| match decl {
-            Decl::FnDecl {
-                name, params, body, ..
-            } if name == "error" => Some((params.first().cloned(), body.clone())),
-            _ => None,
-        });
         self.fn_label_leave_body = leave_body.clone();
         for decl in labels {
             if let Decl::LabelDecl {
@@ -6033,20 +5844,6 @@ impl C99Generator {
         self.emit_line("size_t __target_state = 1;");
         self.emit_line("for (;;) {");
         self.indent_level_inc();
-        self.emit_line("int __label_exc_idx = __fast_exc_push();");
-        self.emit_line("if (__label_exc_idx < 0) {");
-        self.indent_level_inc();
-        self.emit_line("__fast_exc_uncaught(\"labelLimitError\", NULL);");
-        if ret == "void" {
-            self.emit_line("return;");
-        } else {
-            self.emit_line(&format!("return ({}){{0}};", ret));
-        }
-        self.indent_level_dec();
-        self.emit_line("}");
-        self.emit_line("if (setjmp(__fast_exc_bufs[__label_exc_idx]) == 0) {");
-        self.indent_level_inc();
-        self.try_depth += 1;
         self.emit_line("switch (__target_state) {");
         self.indent_level_inc();
         for (index, decl) in labels.iter().enumerate() {
@@ -6071,22 +5868,13 @@ impl C99Generator {
                 let value = self.visit_expr(limit)?;
                 self.emit_line(&format!("if (++__run_count_{} > {}) {{", clean, value));
                 self.indent_level_inc();
-                let escaped = clean.replace('\\', "\\\\").replace('"', "\\\"");
+                let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+                self.emit_pending_drops(0, None)?;
                 self.emit_line(&format!(
-                    "__fast_label_limit_errors[__label_exc_idx].labelname = \"{}\";",
+                    "fprintf(stderr, \"\\n[Lama Runtime Panic] Label limit exceeded for '{}' (at %s:0:0)\\n\", __FILE__);",
                     escaped
                 ));
-                self.emit_line(&format!(
-                    "__fast_label_limit_errors[__label_exc_idx].limit = (int32_t)({});",
-                    value
-                ));
-                self.emit_line(&format!(
-                    "__fast_label_limit_errors[__label_exc_idx].count = (int32_t)__run_count_{};",
-                    clean
-                ));
-                self.emit_line("__fast_exc_vals[__label_exc_idx] = (void*)&__fast_label_limit_errors[__label_exc_idx];");
-                self.emit_line("__fast_exc_types[__label_exc_idx] = \"labelLimitError\";");
-                self.emit_line("longjmp(__fast_exc_bufs[__label_exc_idx], 1);");
+                self.emit_line("exit(5);");
                 self.indent_level_dec();
                 self.emit_line("}");
             }
@@ -6098,7 +5886,6 @@ impl C99Generator {
                     self.visit_stmt(statement)?;
                 }
             }
-            self.emit_try_pops();
             if ret == "void" {
                 self.emit_line("return;");
             } else {
@@ -6110,64 +5897,11 @@ impl C99Generator {
         self.emit_line("default: break;");
         self.indent_level_dec();
         self.emit_line("}");
-        self.try_depth -= 1;
-        self.emit_line("__fast_exc_pop();");
         if ret == "void" {
             self.emit_line("return;");
         } else {
             self.emit_line(&format!("return ({}){{0}};", ret));
         }
-        self.indent_level_dec();
-        self.emit_line("} else {");
-        self.indent_level_inc();
-        self.emit_line("__fast_exc_pop();");
-        if let Some((param, handler_body)) = error_handler {
-            if let Some(param) = param {
-                self.emit_line(&format!(
-                    "__fast_label_limit_error {} = __fast_label_limit_errors[__label_exc_idx];",
-                    param.name
-                ));
-                let fields = HashMap::from([
-                    (
-                        "labelname".to_string(),
-                        BaseType::Array {
-                            base_type: Box::new(BaseType::Char),
-                            size: Box::new(None),
-                        },
-                    ),
-                    ("limit".to_string(), BaseType::Int(Size::S32)),
-                    ("count".to_string(), BaseType::Int(Size::S32)),
-                ]);
-                self.var_types.insert(
-                    param.name,
-                    BaseType::Struct {
-                        name: "labelLimitError".to_string(),
-                        fields: Box::new(fields),
-                        methods: Box::default(),
-                        generics: Vec::new(),
-                    },
-                );
-            }
-            self.fn_label_states = Some(states);
-            self.fn_label_next = None;
-            for statement in &handler_body {
-                self.visit_stmt(statement)?;
-            }
-            if ret == "void" {
-                self.emit_line("return;");
-            } else {
-                self.emit_line(&format!("return ({}){{0}};", ret));
-            }
-        } else {
-            self.emit_line("__fast_exc_uncaught(__fast_exc_types[__label_exc_idx], __fast_exc_vals[__label_exc_idx]);");
-            if ret == "void" {
-                self.emit_line("return;");
-            } else {
-                self.emit_line(&format!("return ({}){{0}};", ret));
-            }
-        }
-        self.indent_level_dec();
-        self.emit_line("}");
         self.indent_level_dec();
         self.emit_line("}");
         self.fn_label_states = None;
@@ -6771,17 +6505,6 @@ pub(crate) fn fold_backend_conditionals(stmts: &[Stmt]) -> Vec<Stmt> {
                 iterable: iterable.clone(),
                 body: fold_backend_conditionals(body),
             }),
-            Stmt::TryCatchStmt { try_block, catches } => out.push(Stmt::TryCatchStmt {
-                try_block: fold_backend_conditionals(try_block),
-                catches: catches
-                    .iter()
-                    .map(|c| CatchClause {
-                        param: c.param.clone(),
-                        param_type: c.param_type.clone(),
-                        body: fold_backend_conditionals(&c.body),
-                    })
-                    .collect(),
-            }),
             Stmt::LoopStmt { count, body } => out.push(Stmt::LoopStmt {
                 count: count.clone(),
                 body: fold_either_block(body),
@@ -6997,9 +6720,6 @@ fn stmts_contain_yield(stmts: &[Stmt]) -> bool {
         } => {
             stmts_contain_yield(std::slice::from_ref(item_decl.as_ref()))
                 || stmts_contain_yield(body)
-        }
-        Stmt::TryCatchStmt { try_block, catches } => {
-            stmts_contain_yield(try_block) || catches.iter().any(|c| stmts_contain_yield(&c.body))
         }
         Stmt::IfStmt {
             then_block,

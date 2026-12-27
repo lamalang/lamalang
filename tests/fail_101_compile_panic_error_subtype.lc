@@ -3,7 +3,7 @@ import std::fmt::*;
 
 fn main() -> int32 {
     @compile {
-        @compile::throw IndexError("index subtype boom"); // EXPECT_ERROR: index subtype boom
+        @compile::panic IndexError("index subtype boom"); // EXPECT_ERROR: index subtype boom
     }();
     return 0;
 }

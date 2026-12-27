@@ -2,7 +2,7 @@
 
 ## Types
 
-- `struct` (inline or block member visibility), `enum`, `impl` blocks, `handle` blocks (operator/behaviour hooks: `display`, `copy`, `throw`, `share`, `default`, ...), `blueprint` (experimental).
+- `struct` (inline or block member visibility), `enum`, `impl` blocks, `handle` blocks (operator/behaviour hooks: `display`, `copy`, `panic`, `share`, `default`, ...), `blueprint` (experimental).
 - `class`, `extends`, `abstract`, and `virtual` are not Lama keywords; use `struct`, `#[extend(...)]`, and `#[abstract]` instead.
 
 ## Functions in an `impl`
@@ -31,7 +31,7 @@
 
 ## Errors
 
-- Error types are `struct`s (using `#[extend(Error)]`). `catch` dispatches via the `throw` handle rather than class hierarchies.
+- Error types are `struct`s (using `#[extend(Error)]`). `panic` dispatches via the `panic` handle rather than class hierarchies.
 
 ## Results and Tuples
 

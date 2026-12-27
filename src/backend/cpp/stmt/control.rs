@@ -911,95 +911,25 @@ impl CodeGenerator {
                     self.emit("continue;");
                 }
             }
-            Stmt::ThrowStmt(expr) => {
-                let expr_code = self.visit_expression(expr);
-                if expr_code.starts_with("new ") {
-                    self.emit(&format!("throw *({});", expr_code));
+            Stmt::PanicStmt {
+                value,
+                file,
+                line,
+                column,
+            } => {
+                self.runtime_helpers
+                    .insert(crate::backend::cpp::runtime::CppRuntimeHelper::ArrayString);
+                let expr_code = self.visit_expression(value);
+                let msg_expr = if expr_code.starts_with("new ") {
+                    format!("*({})", expr_code)
                 } else {
-                    self.emit(&format!("throw {};", expr_code));
-                }
-            }
-            Stmt::TryCatchStmt { try_block, catches } => {
-                self.emit("try {");
-                self.indent_level += 1;
-                for s in try_block {
-                    self.visit_statement(s);
-                }
-                self.indent_level -= 1;
-
-                let mut has_catch_all = false;
-                for c in catches {
-                    if let Some(ref pt) = c.param_type {
-                        let cpp_t = type_to_cpp(pt);
-                        self.emit(&format!("}} catch (const {}& {}) {{", cpp_t, c.param));
-                        self.indent_level += 1;
-                        for s in &c.body {
-                            self.visit_statement(s);
-                        }
-                        self.indent_level -= 1;
-                        self.emit(&format!("}} catch (const {}* __{}_ptr) {{", cpp_t, c.param));
-                        self.indent_level += 1;
-                        self.emit(&format!(
-                            "const {}& {} = *__{}_ptr;",
-                            cpp_t, c.param, c.param
-                        ));
-                        for s in &c.body {
-                            self.visit_statement(s);
-                        }
-                        self.indent_level -= 1;
-                    } else {
-                        has_catch_all = true;
-                        self.emit(&format!("}} catch (const fast_std::Error& {}) {{", c.param));
-                        self.indent_level += 1;
-                        for s in &c.body {
-                            self.visit_statement(s);
-                        }
-                        self.indent_level -= 1;
-                        self.emit(&format!(
-                            "}} catch (const fast_std::Error* __{}_ptr) {{",
-                            c.param
-                        ));
-                        self.indent_level += 1;
-                        self.emit(&format!(
-                            "const fast_std::Error& {} = *__{}_ptr;",
-                            c.param, c.param
-                        ));
-                        for s in &c.body {
-                            self.visit_statement(s);
-                        }
-                        self.indent_level -= 1;
-                        self.emit(&format!(
-                            "}} catch (const std::exception& __{}_ex) {{",
-                            c.param
-                        ));
-                        self.indent_level += 1;
-                        self.emit(&format!(
-                            "fast_std::Error {} = fast_std::Error(fastlang_string_create_from_ptr(__{}_ex.what()));",
-                            c.param, c.param
-                        ));
-                        for s in &c.body {
-                            self.visit_statement(s);
-                        }
-                        self.indent_level -= 1;
-                        self.emit("} catch (...) {");
-                        self.indent_level += 1;
-                        self.emit(&format!(
-                            "fast_std::Error {} = fast_std::Error(fastlang_string_create_from_ptr(\"Unknown runtime exception\"));",
-                            c.param
-                        ));
-                        for s in &c.body {
-                            self.visit_statement(s);
-                        }
-                        self.indent_level -= 1;
-                    }
-                }
-                if !has_catch_all {
-                    self.emit("} catch (...) {");
-                    self.indent_level += 1;
-                    self.emit("// Fallback for unhandled exception in typed catch");
-                    self.indent_level -= 1;
-                }
-                self.emit("}");
+                    expr_code
+                };
+                let escaped_file = file.replace('\\', "\\\\").replace('"', "\\\"");
+                self.emit(&format!(
+                    "throw __lama_make_panic({}, \"{}\", {}, {});",
+                    msg_expr, escaped_file, line, column
+                ));
             }
             _ => {
                 self.emit(&format!(

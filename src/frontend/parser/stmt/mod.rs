@@ -673,8 +673,7 @@ impl Parser {
                 Ok(Stmt::ReturnStmt(ret_val))
             }
 
-            TokenKind::Throw => self.parse_throw_stmt(),
-            TokenKind::Try => self.parse_try_catch_stmt(),
+            TokenKind::Panic => self.parse_panic_stmt(),
 
             // `@c::fn(...)` / `@cpp::fn(...)` ABI-namespace calls are
             // expressions; the same spellings are also legal user label
@@ -930,9 +929,9 @@ impl Parser {
                 self.advance();
                 Ok("yield".to_string())
             }
-            TokenKind::Throw => {
+            TokenKind::Panic => {
                 self.advance();
-                Ok("throw".to_string())
+                Ok("panic".to_string())
             }
             TokenKind::Share => {
                 self.advance();

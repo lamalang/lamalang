@@ -41,6 +41,8 @@ public @compile :: {
     fn monotonic_ns() -> int64;
     fn sleep_ms(ms: int64) -> void;
     impl type<T> -> {
+    //  const MAX -> T;
+    //  const MIN -> T;
         fn printable() -> bool;
         fn as_str() -> str; 
         fn pointer() -> bool;
@@ -59,7 +61,7 @@ public @compile :: {
         fn has_field(field: type) -> bool;
         fn has_field(field: char[], ty: type) -> bool;
         fn primitive() -> bool;
-        fn throwable() -> bool;
+        fn panicable() -> bool;
         fn shareable() -> bool;
         fn copyable() -> bool;
         fn defaultable() -> bool;
@@ -94,15 +96,15 @@ public @compile :: {
     */
     fn cast<Target, Source>(val: Source) -> Target {
         if (!Source.primitive()) {
-            throw new Error("casting not supported for non primitive types");
+            panic new Error("casting not supported for non primitive types");
         }
         if (!Target.primitive()) {
-            throw new Error("target type is not a primitive type");
+            panic new Error("target type is not a primitive type");
         }
         if (Source.castable_to(Target)) {
             return val as Target;
         } else {
-            throw new Error("Type " + Source.as_str() + " cannot be casted to " + Target.as_str());
+            panic new Error("Type " + Source.as_str() + " cannot be casted to " + Target.as_str());
         }
     }
     fn rand_range<T>(size: int32) -> T[] {
@@ -116,7 +118,7 @@ public @compile :: {
 }
 public macro todo *[msg: str] -> void {
     return in {
-        throw new Error("TODO: " + msg);
+        panic new Error("TODO: " + msg);
     };
 }
 

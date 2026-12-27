@@ -1,6 +1,6 @@
 // Test 22: Inline Try Operator '?' (Error Propagation and Handling)
-// Note: Option/Result::get() now returns (value, ok) flags instead of
-// throwing, so `?` is exercised via explicit flag checks + throw.
+// Note: Option/Result::get() returns (value, ok) flags instead of panicking,
+// so `?` is exercised via explicit flag checks and Result values.
 import std::fmt::*;
 
 fn compute_ok() -> Result<int32> {

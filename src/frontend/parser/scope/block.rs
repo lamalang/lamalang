@@ -273,7 +273,7 @@ impl Parser {
                 allowed_handle.push(HandleMethods::IterDone);
 
                 allowed_handle.push(HandleMethods::Display);
-                allowed_handle.push(HandleMethods::Throw);
+                allowed_handle.push(HandleMethods::Panic);
 
                 allowed_handle.push(HandleMethods::Drop);
                 allowed_handle.push(HandleMethods::Share);
@@ -291,9 +291,7 @@ impl Parser {
 
                 allowed_handle.push(HandleMethods::Display);
 
-                allowed_handle.push(HandleMethods::Throw);
-
-                allowed_handle.push(HandleMethods::Error);
+                allowed_handle.push(HandleMethods::Panic);
 
                 allowed_handle.push(HandleMethods::Leave);
                 allowed_handle.push(HandleMethods::Yield);

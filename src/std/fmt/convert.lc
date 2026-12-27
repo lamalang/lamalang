@@ -3,7 +3,7 @@ import std::error::*;
 
 public fn numberfy = (s: char[]) -> number {
     if (s.len == 0) {
-        throw new Error("Cannot numberfy empty string");
+        panic new Error("Cannot numberfy empty string");
     }
     usize idx = 0;
     float64 sign = 1.0;
@@ -15,7 +15,7 @@ public fn numberfy = (s: char[]) -> number {
     }
 
     if (idx >= s.len) {
-        throw new Error("Invalid number: string contains only sign");
+        panic new Error("Invalid number: string contains only sign");
     }
 
     // Check hexadecimal and binary prefixes: 0x/0X, 0b/0B, #, #hex
@@ -37,7 +37,7 @@ public fn numberfy = (s: char[]) -> number {
 
     if (is_hex) {
         if (idx >= s.len) {
-            throw new Error("Invalid hex number in numberfy");
+            panic new Error("Invalid hex number in numberfy");
         }
         float64 hex_val = 0.0;
         for (usize i = idx; i < s.len; i = i + 1) {
@@ -50,7 +50,7 @@ public fn numberfy = (s: char[]) -> number {
             } else if (c >= 'A' && c <= 'F') {
                 digit = ((c - 'A' + 10) as int32) as float64;
             } else {
-                throw new Error("Invalid hex character in numberfy");
+                panic new Error("Invalid hex character in numberfy");
             }
             hex_val = hex_val * 16.0 + digit;
         }
@@ -59,13 +59,13 @@ public fn numberfy = (s: char[]) -> number {
 
     if (is_binary) {
         if (idx >= s.len) {
-            throw new Error("Invalid binary number in numberfy");
+            panic new Error("Invalid binary number in numberfy");
         }
         float64 binary_val = 0.0;
         for (usize i = idx; i < s.len; i = i + 1) {
             char c = s[i];
             if (c != '0' && c != '1') {
-                throw new Error("Invalid binary character in numberfy");
+                panic new Error("Invalid binary character in numberfy");
             }
             binary_val = binary_val * 2.0 + ((c - '0') as int32) as float64;
         }
@@ -83,13 +83,13 @@ public fn numberfy = (s: char[]) -> number {
         char c = s[i];
         if (c == '.') {
             if (has_dot) {
-                throw new Error("Multiple decimal points in numberfy");
+                panic new Error("Multiple decimal points in numberfy");
             }
             has_dot = true;
             continue;
         }
         if (c < '0' || c > '9') {
-            throw new Error("Invalid character in numberfy");
+            panic new Error("Invalid character in numberfy");
         }
         digits_seen = digits_seen + 1;
         float64 digit = ((c - '0') as int32) as float64;
@@ -102,7 +102,7 @@ public fn numberfy = (s: char[]) -> number {
     }
 
     if (digits_seen == 0) {
-        throw new Error("No digits found in numberfy");
+        panic new Error("No digits found in numberfy");
     }
 
     return (int_part + frac_part) * sign;
@@ -112,7 +112,7 @@ public fn numberfy = (s: char[]) -> number {
 // A positive width pads with zeroes; binary and hexadecimal use 16-bit values.
 public fn stringify(value: int32, base: int32, width: int32) -> str {
     if (base != 2 && base != 10 && base != 16) {
-        throw new Error("stringify supports bases 2, 10, and 16");
+        panic new Error("stringify supports bases 2, 10, and 16");
     }
 
     int32 normalized = value;

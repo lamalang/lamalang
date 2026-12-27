@@ -73,7 +73,7 @@ Blueprint with field `current: Option<mutRef<node<T>>> = None`.
 | Handle | Signature |
 | --- | --- |
 | `is_done_iter` | `is_done_iter() -> bool` |
-| `next` | `next() -> T` — throws `Error("Cannot advance an exhausted list iterator")` when done |
+| `next` | `next() -> T` — panics with `Error("Cannot advance an exhausted list iterator")` when done |
 
 ## Related
 

@@ -310,7 +310,9 @@ impl SemanticAnalyzer {
                             self.visit_expression(value)?;
                         }
                         _ => {
-                            self.visit_statement(s)?;
+                            if let Err(__e) = self.visit_statement(s) {
+                                self.diagnostics.accumulated_errors.push(__e);
+                            }
                         }
                     }
                 }
@@ -344,7 +346,7 @@ impl SemanticAnalyzer {
                         | "has_error"
                         | "compilable"
                         | "printable"
-                        | "throwable"
+                        | "panicable"
                         | "shareable"
                 ) {
                     return Ok("bool".to_string());
@@ -2487,7 +2489,9 @@ impl SemanticAnalyzer {
                     if let Stmt::ReturnStmt(Some(ret_expr)) = s {
                         inferred_return = Some(self.visit_expression(ret_expr)?);
                     } else {
-                        self.visit_statement(s)?;
+                        if let Err(__e) = self.visit_statement(s) {
+                            self.diagnostics.accumulated_errors.push(__e);
+                        }
                     }
                 }
                 self.leave_scope();
@@ -2688,7 +2692,9 @@ impl SemanticAnalyzer {
                         }
                         ForeignChunk::Statements(stmts) => {
                             for s in stmts {
-                                self.visit_statement(s)?;
+                                if let Err(__e) = self.visit_statement(s) {
+                                    self.diagnostics.accumulated_errors.push(__e);
+                                }
                             }
                         }
                     }

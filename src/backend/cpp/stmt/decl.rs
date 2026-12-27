@@ -25,22 +25,6 @@ impl CodeGenerator {
             _ => None,
         });
         self.fn_label_leave_body = leave_body.clone();
-        let error_handler = handles.iter().find_map(|handle| match handle {
-            Decl::FnDecl {
-                name, params, body, ..
-            } if name == "error" => Some((
-                params
-                    .first()
-                    .map(|param| type_to_cpp(&param.type_node))
-                    .unwrap_or_else(|| "fast_std::Error".to_string()),
-                params
-                    .first()
-                    .map(|param| param.name.clone())
-                    .unwrap_or_else(|| "__label_error".to_string()),
-                body.as_slice(),
-            )),
-            _ => None,
-        });
         for label in labels {
             if let Decl::LabelDecl {
                 name,
@@ -76,7 +60,10 @@ impl CodeGenerator {
             self.indent_level += 1;
             if let Some(limit) = max_runs {
                 let limit_expr = self.visit_expression(limit);
-                self.emit(&format!("if (++__run_count_{} > {}) throw fast_std::labelLimitError(fastlang_string_create_from_ptr(\"{}\"), {}, __run_count_{});", clean, limit_expr, name, limit_expr, clean));
+                let limit_msg = format!("Label limit exceeded for '{}'", name)
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"");
+                self.emit(&format!("if (++__run_count_{} > {}) throw __LamaPanic{{ fastlang_string_create_from_ptr(\"{}\"), \"\", 0, 0, 5 }};", clean, limit_expr, limit_msg));
             }
             self.fn_label_states = Some(states.clone());
             self.fn_label_next = Some(if index + 1 < labels.len() {
@@ -109,89 +96,13 @@ impl CodeGenerator {
         self.indent_level -= 1;
         self.emit("}");
         self.indent_level -= 1;
-        if let Some((error_type, error_name, error_body)) = error_handler {
-            let catch_type = if error_type == "Error" {
-                "fast_std::Error".to_string()
-            } else {
-                error_type
-            };
-            self.emit(&format!(
-                "}} catch (const {}& {}) {{",
-                catch_type, error_name
-            ));
-            self.indent_level += 1;
-            self.fn_label_states = Some(states.clone());
-            self.fn_label_return_type = Some(ret_cpp.clone());
-            for statement in error_body {
-                self.emit_error_handler_stmt(statement, labels);
-            }
-            self.indent_level -= 1;
-            self.emit("}");
-        } else {
-            self.emit("} catch (...) { throw; }");
-        }
+        self.emit("} catch (...) { throw; }");
         self.fn_label_states = None;
         self.fn_label_next = None;
         self.fn_label_return_type = None;
         self.fn_label_leave_body = None;
         self.indent_level -= 1;
         self.emit("}");
-    }
-
-    pub(crate) fn emit_error_handler_stmt(&mut self, stmt: &Stmt, labels: &[Decl]) {
-        match stmt {
-            Stmt::GotoStmt(expr) => {
-                let raw_name = match expr {
-                    Expr::Label(name) | Expr::Identifier(name) => name.clone(),
-                    _ => self.visit_expression(expr),
-                };
-                let clean = raw_name.replace(['@', '\"'], "");
-                let state_id = labels
-                    .iter()
-                    .position(|label| {
-                        matches!(label, Decl::LabelDecl { name, .. } if name.trim_start_matches('@') == clean)
-                    })
-                    .map(|index| index + 1);
-                if let Some(state) = state_id {
-                    self.emit(&format!("__target_state = {};", state));
-                    self.emit("continue;");
-                } else {
-                    self.emit(&format!("goto {};", clean));
-                }
-            }
-            Stmt::IfStmt {
-                condition,
-                then_block,
-                else_block,
-            } => {
-                let condition = self.visit_expression(condition);
-                self.emit(&format!("if ({}) {{", condition));
-                self.indent_level += 1;
-                for statement in then_block {
-                    self.emit_error_handler_stmt(statement, labels);
-                }
-                self.indent_level -= 1;
-                if let Some(else_block) = else_block {
-                    self.emit("} else {");
-                    self.indent_level += 1;
-                    for statement in else_block {
-                        self.emit_error_handler_stmt(statement, labels);
-                    }
-                    self.indent_level -= 1;
-                }
-                self.emit("}");
-            }
-            Stmt::Block(statements) => {
-                self.emit("{");
-                self.indent_level += 1;
-                for statement in statements {
-                    self.emit_error_handler_stmt(statement, labels);
-                }
-                self.indent_level -= 1;
-                self.emit("}");
-            }
-            _ => self.visit_statement(stmt),
-        }
     }
 
     pub(crate) fn visit_declaration(&mut self, decl: &Decl) {
@@ -768,118 +679,71 @@ impl CodeGenerator {
                     }
                 }
 
-                let error_handle = if let Some(handle) = handle_block
-                    .iter()
-                    .find(|decl| matches!(decl, Decl::FnDecl { name, .. } if name == "error"))
-                {
-                    Some(handle.clone())
-                } else if let Some(handles) = self.function_handles.get(name) {
-                    handles
-                        .iter()
-                        .find(|h| {
-                            if let Decl::FnDecl { name: h_name, .. } = h {
-                                h_name == "error" || h_name == "throw" || h_name == "has_error"
-                            } else {
-                                false
-                            }
-                        })
-                        .cloned()
-                } else {
-                    None
-                };
-
                 if !labels.is_empty() {
                     self.emit_fn_state_machine(labels, handle_block, return_type);
-                } else if let Some(Decl::FnDecl {
-                    params: err_params,
-                    body: err_body,
-                    ..
-                }) = error_handle
-                {
+                } else if safe_name == "main" {
                     self.emit("try {");
                     self.indent_level += 1;
+                    if params.len() == 1 {
+                        let p_name = &params[0].name;
+                        let cpp_p_type = type_to_cpp(&params[0].type_node);
+                        self.emit(&format!(
+                            "size_t __argc_count = (fl_argc > 1) ? (size_t)(fl_argc - 1) : 0;\n{} {} = fastlang_array_alloc<fast_std::array<char>>(__argc_count);\nfor (size_t __i = 1; __i < (size_t)fl_argc; ++__i) {{\n    {}[__i - 1] = fastlang_string_create_from_ptr(fl_argv[__i]);\n}}",
+                            cpp_p_type, p_name, p_name
+                        ));
+                    } else if params.len() == 2 {
+                        let p0_name = &params[0].name;
+                        let p1_name = &params[1].name;
+                        let cpp_p1_type = type_to_cpp(&params[1].type_node);
+                        self.emit(&format!(
+                            "int32_t {} = fl_argc;\nsize_t __argc_count = (fl_argc > 0) ? (size_t)fl_argc : 0;\n{} {} = fastlang_array_alloc<fast_std::array<char>>(__argc_count);\nfor (size_t __i = 0; __i < (size_t)fl_argc; ++__i) {{\n    {}[__i] = fastlang_string_create_from_ptr(fl_argv[__i]);\n}}",
+                            p0_name, cpp_p1_type, p1_name, p1_name
+                        ));
+                    }
                     for s in body {
                         self.visit_statement(s);
                     }
-                    self.indent_level -= 1;
-                    let catch_type = if !err_params.is_empty() {
-                        let p_type = type_to_cpp(&err_params[0].type_node);
-                        if p_type == "Error" || p_type == "fast_std::Error" {
-                            "const fast_std::Error&".to_string()
-                        } else {
-                            format!("const {}&", p_type)
-                        }
-                    } else {
-                        "const fast_std::Error&".to_string()
-                    };
-                    let catch_param = if !err_params.is_empty() {
-                        err_params[0].name.clone()
-                    } else {
-                        "__e".to_string()
-                    };
-                    self.emit(&format!("}} catch ({} {}) {{", catch_type, catch_param));
-                    self.indent_level += 1;
-                    for s in &err_body {
-                        self.visit_statement(s);
+                    if !body
+                        .last()
+                        .map(|s| matches!(s, Stmt::ReturnStmt(_)))
+                        .unwrap_or(false)
+                    {
+                        self.emit("return 0;");
                     }
+                    self.indent_level -= 1;
+                    self.emit("} catch (const __LamaExit& __x) {");
+                    self.indent_level += 1;
+                    self.emit("return __x.code;");
+                    self.indent_level -= 1;
+                    self.emit("} catch (const __LamaPanic& __p) {");
+                    self.indent_level += 1;
+                    self.emit("std::fprintf(stderr, \"\\n[Lama Runtime Panic] %s (at %s:%d:%d)\\n\", __p.message ? __p.message : \"\", __p.file ? __p.file : \"\", __p.line, __p.column);");
+                    self.emit("return __p.code;");
+                    self.indent_level -= 1;
+                    self.emit("} catch (const std::exception& __e) {");
+                    self.indent_level += 1;
+                    self.emit("std::fprintf(stderr, \"\\n[Lama Runtime Panic] Fatal Exception: %s\\n\", __e.what());");
+                    self.emit("return 1;");
+                    self.indent_level -= 1;
+                    self.emit("} catch (...) {");
+                    self.indent_level += 1;
+                    self.emit(
+                        "std::fprintf(stderr, \"\\n[Lama Runtime Panic] Uncaught Error\\n\");",
+                    );
+                    self.emit("return 1;");
                     self.indent_level -= 1;
                     self.emit("}");
                 } else {
-                    if safe_name == "main" {
-                        self.emit("try {");
-                        self.indent_level += 1;
-                        if params.len() == 1 {
-                            let p_name = &params[0].name;
-                            let cpp_p_type = type_to_cpp(&params[0].type_node);
-                            self.emit(&format!(
-                                "size_t __argc_count = (fl_argc > 1) ? (size_t)(fl_argc - 1) : 0;\n{} {} = fastlang_array_alloc<fast_std::array<char>>(__argc_count);\nfor (size_t __i = 1; __i < (size_t)fl_argc; ++__i) {{\n    {}[__i - 1] = fastlang_string_create_from_ptr(fl_argv[__i]);\n}}",
-                                cpp_p_type, p_name, p_name
-                            ));
-                        } else if params.len() == 2 {
-                            let p0_name = &params[0].name;
-                            let p1_name = &params[1].name;
-                            let cpp_p1_type = type_to_cpp(&params[1].type_node);
-                            self.emit(&format!(
-                                "int32_t {} = fl_argc;\nsize_t __argc_count = (fl_argc > 0) ? (size_t)fl_argc : 0;\n{} {} = fastlang_array_alloc<fast_std::array<char>>(__argc_count);\nfor (size_t __i = 0; __i < (size_t)fl_argc; ++__i) {{\n    {}[__i] = fastlang_string_create_from_ptr(fl_argv[__i]);\n}}",
-                                p0_name, cpp_p1_type, p1_name, p1_name
-                            ));
-                        }
-                        for s in body {
-                            self.visit_statement(s);
-                        }
-                        if !body
+                    for s in body {
+                        self.visit_statement(s);
+                    }
+                    if ret_type_str != "void"
+                        && !body
                             .last()
                             .map(|s| matches!(s, Stmt::ReturnStmt(_)))
                             .unwrap_or(false)
-                        {
-                            self.emit("return 0;");
-                        }
-                        self.indent_level -= 1;
-                        self.emit("} catch (const std::exception& __e) {");
-                        self.indent_level += 1;
-                        self.emit("std::fprintf(stderr, \"\\n[Lama Runtime Panic] Fatal Exception: %s\\n\", __e.what());");
-                        self.emit("return 1;");
-                        self.indent_level -= 1;
-                        self.emit("} catch (...) {");
-                        self.indent_level += 1;
-                        self.emit(
-                            "std::fprintf(stderr, \"\\n[Lama Runtime Panic] Uncaught Error\\n\");",
-                        );
-                        self.emit("return 1;");
-                        self.indent_level -= 1;
-                        self.emit("}");
-                    } else {
-                        for s in body {
-                            self.visit_statement(s);
-                        }
-                        if ret_type_str != "void"
-                            && !body
-                                .last()
-                                .map(|s| matches!(s, Stmt::ReturnStmt(_)))
-                                .unwrap_or(false)
-                        {
-                            self.emit("return {};");
-                        }
+                    {
+                        self.emit("return {};");
                     }
                 }
                 self.indent_level -= 1;

@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 pub enum C99RuntimeHelper {
     StrEq,
     AsStr,
-    Exception,
     Array,
     StrConcat,
     Heap,
@@ -271,43 +270,6 @@ static uint32_t* __fl_ustr_from_codepoint(uint32_t cp) {
 }
 "#
             }
-            Self::Exception => {
-                r#"/* Exception runtime (setjmp/longjmp based try/catch/throw) */
-#define FAST_EXC_MAX_DEPTH 32
-static jmp_buf __fast_exc_bufs[FAST_EXC_MAX_DEPTH];
-static int __fast_exc_depth = 0;
-static void* __fast_exc_vals[FAST_EXC_MAX_DEPTH];
-static const char* __fast_exc_types[FAST_EXC_MAX_DEPTH];
-typedef struct {
-    const char* labelname;
-    int32_t limit;
-    int32_t count;
-} __fast_label_limit_error;
-static __fast_label_limit_error __fast_label_limit_errors[FAST_EXC_MAX_DEPTH];
-
-static int __fast_exc_push(void) {
-    (void)__fast_label_limit_errors;
-    if (__fast_exc_depth >= FAST_EXC_MAX_DEPTH) return -1;
-    return __fast_exc_depth++;
-}
-static void __fast_exc_pop(void) {
-    if (__fast_exc_depth > 0) __fast_exc_depth--;
-}
-static void __fast_exc_uncaught(const char* type_name, void* val) {
-    (void)type_name;
-    (void)val;
-    fprintf(stderr, "\n[Lama Runtime Panic] Uncaught Error\n");
-    exit(1);
-}
-/* Thrown aggregate values must outlive the throwing frame (longjmp
- * unwinds it), so they are boxed on the heap before being stored. */
-static void* __fl_exc_box(const void* src, size_t n) {
-    void* p = malloc(n != 0 ? n : 1);
-    if (p != NULL && src != NULL) memcpy(p, src, n);
-    return p;
-}
-"#
-            }
         }
     }
 
@@ -315,7 +277,6 @@ static void* __fl_exc_box(const void* src, size_t n) {
         match self {
             Self::StrEq | Self::AsStr | Self::Array | Self::StrConcat | Self::Heap => &[],
             Self::Ustr => &[Self::Array],
-            Self::Exception => &[],
         }
     }
 
@@ -327,13 +288,6 @@ static void* __fl_exc_box(const void* src, size_t n) {
             Self::StrConcat => &["<stddef.h>", "<stdlib.h>", "<string.h>"],
             Self::Heap => &["<stddef.h>", "<stdlib.h>", "<string.h>"],
             Self::Ustr => &["<stddef.h>", "<stdint.h>", "<stdlib.h>", "<string.h>"],
-            Self::Exception => &[
-                "<stdint.h>",
-                "<stdio.h>",
-                "<stdlib.h>",
-                "<string.h>",
-                "<setjmp.h>",
-            ],
         }
     }
 }

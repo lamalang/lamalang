@@ -237,7 +237,7 @@ pub fn has_compile_directive(stmts: &[Stmt]) -> bool {
                     return true;
                 }
             }
-            Stmt::ThrowStmt(e) => {
+            Stmt::PanicStmt { value: e, .. } => {
                 if has_compile_directive_expr(e) {
                     return true;
                 }

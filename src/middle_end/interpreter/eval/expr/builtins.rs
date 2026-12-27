@@ -16,7 +16,7 @@ impl Interpreter {
         BaseType::from_str(&t).size()
     }
 
-    pub fn fastlang_throw(&mut self, msg: &str) -> Result<Expr, String> {
+    pub fn fastlang_panic(&mut self, msg: &str) -> Result<Expr, String> {
         Err(format!("{}: {}", "Compile Error".red().bold(), msg))
     }
 
@@ -126,11 +126,11 @@ impl Interpreter {
                     let max = self.expr_to_f64(&args[1])?;
                     let step = self.expr_to_f64(&args[2])?;
                     if step <= 0.0 {
-                        return self.fastlang_throw("rand step must be greater than 0");
+                        return self.fastlang_panic("rand step must be greater than 0");
                     }
                     (min, max, Some(step))
                 }
-                _ => return self.fastlang_throw("rand takes at most 3 arguments (min, max, step)"),
+                _ => return self.fastlang_panic("rand takes at most 3 arguments (min, max, step)"),
             };
 
             let (min, max) = if min > max { (max, min) } else { (min, max) };
@@ -160,11 +160,11 @@ impl Interpreter {
                     let max = self.expr_to_i128(&args[1])?;
                     let step = self.expr_to_i128(&args[2])?;
                     if step <= 0 {
-                        return self.fastlang_throw("rand step must be greater than 0");
+                        return self.fastlang_panic("rand step must be greater than 0");
                     }
                     (min, max, Some(step))
                 }
-                _ => return self.fastlang_throw("rand takes at most 3 arguments (min, max, step)"),
+                _ => return self.fastlang_panic("rand takes at most 3 arguments (min, max, step)"),
             };
 
             let (min, max) = if min > max { (max, min) } else { (min, max) };
@@ -822,7 +822,7 @@ impl Interpreter {
                             || target_bp.handle_signatures.contains_key(prop_name);
                         if !has_member {
                             return self
-                                .fastlang_throw(&format!(
+                                .fastlang_panic(&format!(
                                     "Member '{}' not found on type '{}'",
                                     prop_name, clean_target
                                 ))

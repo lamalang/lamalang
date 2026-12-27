@@ -364,7 +364,7 @@ impl Interpreter {
                         "pointer" => *expr = Expr::LiteralBool(ft.is_pointer()),
                         "array" => *expr = Expr::LiteralBool(ft.is_array()),
                         "printable" => *expr = Expr::LiteralBool(ft.printable()),
-                        "throwable" => *expr = Expr::LiteralBool(ft.throwable()),
+                        "panicable" => *expr = Expr::LiteralBool(ft.panicable()),
                         "shareable" => *expr = Expr::LiteralBool(ft.shareable()),
                         "copyable" => *expr = Expr::LiteralBool(ft.copyable()),
                         "castable" => *expr = Expr::LiteralBool(ft.castable()),
@@ -485,21 +485,6 @@ impl Interpreter {
                             return Ok(());
                         }
                         let ret_expr = body.iter().find_map(|s| match s {
-                            Stmt::ReturnStmt(Some(Expr::BlockExpr {
-                                statements,
-                                final_expr,
-                            })) => {
-                                if let Some(fe) = final_expr {
-                                    Some((**fe).clone())
-                                } else {
-                                    statements.iter().find_map(|st| match st {
-                                        Stmt::ReturnStmt(Some(e))
-                                        | Stmt::ExpressionStmt(e)
-                                        | Stmt::CallStmt(e) => Some(e.clone()),
-                                        _ => None,
-                                    })
-                                }
-                            }
                             Stmt::ReturnStmt(Some(e)) => Some(e.clone()),
                             Stmt::ExpressionStmt(e) | Stmt::CallStmt(e) => Some(e.clone()),
                             _ => None,
@@ -735,8 +720,8 @@ impl Interpreter {
                                 *expr = Expr::LiteralBool(ft.printable());
                                 return Ok(());
                             }
-                            "throwable" => {
-                                *expr = Expr::LiteralBool(ft.throwable());
+                            "panicable" => {
+                                *expr = Expr::LiteralBool(ft.panicable());
                                 return Ok(());
                             }
                             "shareable" => {

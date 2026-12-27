@@ -18,7 +18,7 @@ fn CounterMachine() -> int32 {
             goto -> @finish;
         }
         goto -> @step1;
-    } [2];
+    } [];
 
     @step2 -> {
         counter_count = counter_count + 1;
@@ -35,14 +35,6 @@ fn CounterMachine() -> int32 {
     handle -> {
         fn leave() -> int32 {
             return counter_count;
-        }
-        fn error(e: labelLimitError) -> int32 {
-            println("Handled limit error on label: ", e.labelname);
-            if (e.labelname == @step1) {
-                goto -> @step2;
-            } else {
-                goto -> @finish;
-            }
         }
     }
 }

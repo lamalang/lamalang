@@ -175,6 +175,275 @@ fn run_interpreter_parity_tests() {
     let skip_web = std::env::var("LAMA_RUN_WEB_TESTS").is_err();
     run_directory_tests_with_options(Path::new("tests"), "i", 1, skip_web, Duration::from_secs(3));
 }
+
+fn run_panic_contract_program(name: &str, backend: &str, source: &str) -> (Output, String) {
+    let root = Path::new("target/test_panic_contract").join(backend);
+    let _ = fs::create_dir_all(&root);
+    let fixture_path = format!("target/test_panic_contract/{}/{}.lc", backend, name);
+    fs::write(&fixture_path, source).unwrap();
+    let output_path = root.join(if cfg!(windows) {
+        format!("{}.exe", name)
+    } else {
+        name.to_string()
+    });
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lama"));
+    if backend == "i" {
+        cmd.arg("run")
+            .arg(&fixture_path)
+            .arg("--backend")
+            .arg("interpreter");
+    } else {
+        cmd.arg(&fixture_path).arg("-o").arg(&output_path);
+        if backend == "c99" {
+            cmd.arg("--backend").arg("c99");
+        }
+    }
+    let (compile_output, compile_timed_out) =
+        run_fixture_with_timeout(cmd, None, Duration::from_secs(40))
+            .expect("failed to execute compiler");
+    assert!(
+        !compile_timed_out,
+        "contract program {} timed out on {}",
+        name,
+        backend
+    );
+    let canonical_raw = fs::canonicalize(&fixture_path)
+        .unwrap_or_else(|_| Path::new(&fixture_path).to_path_buf())
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let canonical_path = canonical_raw
+        .strip_prefix("//?/")
+        .unwrap_or(&canonical_raw)
+        .to_string();
+    if backend == "i" {
+        return (compile_output, canonical_path);
+    }
+    assert!(
+        compile_output.status.success(),
+        "contract program {} failed to compile on {}:\nstdout: {}\nstderr: {}",
+        name,
+        backend,
+        String::from_utf8_lossy(&compile_output.stdout),
+        String::from_utf8_lossy(&compile_output.stderr)
+    );
+    let (output, run_timed_out) =
+        run_fixture_with_timeout(Command::new(&output_path), None, Duration::from_secs(20))
+            .expect("failed to execute compiled program");
+    assert!(
+        !run_timed_out,
+        "contract program {} timed out on {}",
+        name,
+        backend
+    );
+    (output, canonical_path)
+}
+
+fn source_location(source: &str, needle: &str) -> (usize, usize) {
+    let line_index = source
+        .lines()
+        .position(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("missing `{needle}` in contract source"));
+    let column = source
+        .lines()
+        .nth(line_index)
+        .and_then(|line| line.find(needle))
+        .unwrap()
+        + 1;
+    (line_index + 1, column)
+}
+
+const PANIC_GUARD_SOURCE: &str = "import std;\nimport std::fmt::*;\nstruct Guard -> {\n    public -> {\n        str name = \"\";\n    }\n    handle -> {\n        fn drop() -> void {\n            println(\"drop: \", this.name);\n        }\n    }\n}\nimpl Guard -> {\n    fn init(n: str) -> Guard {\n        this.name = n;\n        return this;\n    }\n}\nfn inner() -> void {\n    Guard g = new Guard(\"inner\");\n%PANIC%\n}\nfn outer() -> void {\n    Guard o = new Guard(\"outer\");\n    inner();\n}\nfn main() -> int32 {\n    Guard m = new Guard(\"main\");\n    outer();\n    return 0;\n}\n";
+
+#[test]
+fn panic_contract_runtime_all_backends() {
+    let backends = ["cpp", "c99", "i"];
+
+    // 1. `panic str` prints the string, exits with 1, and runs drops.
+    let str_source = PANIC_GUARD_SOURCE.replace("%PANIC%", "    panic \"plain boom\";");
+    let (str_line, str_col) = source_location(&str_source, "panic \"plain boom\"");
+    for backend in backends {
+        let (output, path) =
+            run_panic_contract_program("panic_str", backend, &str_source);
+        assert_eq!(output.status.code(), Some(1), "str panic exit code on {}", backend);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected = format!(
+            "[Lama Runtime Panic] plain boom (at {}:{}:{})",
+            path, str_line, str_col
+        );
+        assert!(
+            stderr.contains(&expected),
+            "str panic message/location on {}: expected `{}` in `{}`",
+            backend,
+            expected,
+            stderr
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("drop: inner"),
+            "str panic did not drop inner scope on {}: {}",
+            backend,
+            stdout
+        );
+        if backend != "c99" {
+            assert!(
+                stdout.contains("drop: outer") && stdout.contains("drop: main"),
+                "str panic did not drop caller frames on {}: {}",
+                backend,
+                stdout
+            );
+            let inner_pos = stdout.find("drop: inner").unwrap();
+            let outer_pos = stdout.find("drop: outer").unwrap();
+            let main_pos = stdout.find("drop: main").unwrap();
+            assert!(
+                inner_pos < outer_pos && outer_pos < main_pos,
+                "str panic drop order is not LIFO on {}: {}",
+                backend,
+                stdout
+            );
+        }
+    }
+
+    // 2. `panic Error` uses `.message` and `.code`.
+    let error_source = PANIC_GUARD_SOURCE.replace(
+        "%PANIC%",
+        "    Error e = new Error(\"bad news\", 9);\n    panic e;",
+    );
+    let (err_line, err_col) = source_location(&error_source, "panic e;");
+    for backend in backends {
+        let (output, path) = run_panic_contract_program("panic_error", backend, &error_source);
+        assert_eq!(output.status.code(), Some(9), "Error panic exit code on {}", backend);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected = format!(
+            "[Lama Runtime Panic] bad news (at {}:{}:{})",
+            path, err_line, err_col
+        );
+        assert!(
+            stderr.contains(&expected),
+            "Error panic message/location on {}: expected `{}` in `{}`",
+            backend,
+            expected,
+            stderr
+        );
+    }
+
+    // 3. Default-constructed `Error` uses code 1.
+    let default_source = PANIC_GUARD_SOURCE.replace(
+        "%PANIC%",
+        "    panic new Error(\"default code\");",
+    );
+    for backend in backends {
+        let (output, _) =
+            run_panic_contract_program("panic_default_error", backend, &default_source);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "default Error panic exit code on {}",
+            backend
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("default code"),
+            "default Error panic message missing on {}",
+            backend
+        );
+    }
+
+    // 4. Custom Panicable: `fn panic()` returns Error with message and code.
+    let custom_source = PANIC_GUARD_SOURCE
+        .replace(
+            "    handle -> {\n        fn drop() -> void {",
+            "    handle -> {\n        fn panic() -> Error {\n            Error e = new Error(\"custom boom\", 42);\n            return e;\n        }\n        fn drop() -> void {",
+        )
+        .replace("%PANIC%", "    panic g;");
+    let (custom_line, custom_col) = source_location(&custom_source, "panic g;");
+    for backend in backends {
+        let (output, path) =
+            run_panic_contract_program("panic_custom", backend, &custom_source);
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "custom Panicable exit code on {}",
+            backend
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected = format!(
+            "[Lama Runtime Panic] custom boom (at {}:{}:{})",
+            path, custom_line, custom_col
+        );
+        assert!(
+            stderr.contains(&expected),
+            "custom Panicable message/location on {}: expected `{}` in `{}`",
+            backend,
+            expected,
+            stderr
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("drop: inner"),
+            "custom Panicable did not drop inner scope on {}: {}",
+            backend,
+            stdout
+        );
+        if backend != "c99" {
+            assert!(
+                stdout.contains("drop: outer") && stdout.contains("drop: main"),
+                "custom Panicable did not drop caller frames on {}: {}",
+                backend,
+                stdout
+            );
+        }
+    }
+
+    // 5. `@sys::exit(code)` runs drops, exits with code, and prints no panic.
+    let exit_source = PANIC_GUARD_SOURCE.replace("%PANIC%", "    @sys::exit(7);");
+    for backend in backends {
+        let (output, _) = run_panic_contract_program("exit_sys", backend, &exit_source);
+        assert_eq!(output.status.code(), Some(7), "@sys::exit code on {}", backend);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("Lama Runtime Panic"),
+            "@sys::exit printed panic text on {}: {}",
+            backend,
+            stderr
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("drop: inner"),
+            "@sys::exit did not drop inner scope on {}: {}",
+            backend,
+            stdout
+        );
+        if backend != "c99" {
+            assert!(
+                stdout.contains("drop: outer") && stdout.contains("drop: main"),
+                "@sys::exit did not drop caller frames on {}: {}",
+                backend,
+                stdout
+            );
+        }
+    }
+}
+
+#[test]
+fn label_limit_panics_all_backends() {
+    let source = "import std::fmt::*;\nfn spin() -> int32 {\n    @again -> {\n        goto -> @again;\n    } [2];\n    handle -> {\n        fn leave() -> int32 { return 0; }\n    }\n}\nfn main() -> int32 {\n    spin();\n    return 0;\n}\n";
+    for backend in ["cpp", "c99", "i"] {
+        let (output, _) = run_panic_contract_program("label_limit", backend, source);
+        assert_eq!(
+            output.status.code(),
+            Some(5),
+            "label limit exit code on {}",
+            backend
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("[Lama Runtime Panic] Label limit exceeded for '@again'"),
+            "label limit panic message on {}: {}",
+            backend,
+            stderr
+        );
+    }
+}
 #[test]
 fn run_cranelift_aot_tests() {
     run_directory_tests(Path::new("tests"), "cranelift");
@@ -608,6 +877,8 @@ fn run_directory_fixture(path: &Path, backend: &str, timeout: Duration) -> Fixtu
     let base_name = filename.strip_suffix(".lc").unwrap_or(&filename);
     let build_dir = parent.join("build").join(if backend == "c99" {
         format!("c99_parity_{}", base_name)
+    } else if backend == "cranelift" || backend == "native" {
+        format!("cranelift_{}", base_name)
     } else {
         format!("test_{}", base_name)
     });
@@ -978,6 +1249,8 @@ fn run_directory_tests_with_options(
                     .unwrap_or(&filename);
                 let build_dir = parent.join("build").join(if backend == "c99" {
                     format!("c99_parity_{}", base_name)
+                } else if backend == "cranelift" || backend == "native" {
+                    format!("cranelift_{}", base_name)
                 } else {
                     format!("test_{}", base_name)
                 });

@@ -1,0 +1,15 @@
+// A `panic()` handle must return `Error` (or an `Error` subtype).
+struct BadPanic -> {
+    public -> {
+        str desc = "bad";
+    }
+    handle -> {
+        fn panic() -> str { return this.desc; }
+    }
+}
+
+fn main() -> int32 {
+    BadPanic b = new BadPanic();
+    panic b; // EXPECT_ERROR: must return 'Error'
+    return 0;
+}

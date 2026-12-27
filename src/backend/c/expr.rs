@@ -4784,7 +4784,11 @@ impl C99Generator {
     /// Used for spread-expanded variadic arguments where the original
     /// `Expr` is no longer available; the receiver is `&code` for plain
     /// identifiers and a compound-literal copy otherwise.
-    fn display_print_value(&mut self, code: &str, ty: &BaseType) -> Option<(String, BaseType)> {
+    pub(crate) fn display_print_value(
+        &mut self,
+        code: &str,
+        ty: &BaseType,
+    ) -> Option<(String, BaseType)> {
         let mut printable_ty = (ty).clone();
         while let BaseType::Type(inner) = &printable_ty {
             printable_ty = (**inner).clone();

@@ -8,7 +8,7 @@ macro test_micro_in_compile = ()-> {
 public fn validate_range(start: int32, end: int32) -> int32 {
     @compile {
         if (start >= end) {
-            @compile::throw new Error("invalid range");
+            @compile::panic new Error("invalid range");
         }
     }(start, end);
     return start + end;

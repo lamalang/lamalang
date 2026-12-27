@@ -1031,7 +1031,7 @@ fn rewrite_super_stmt(
         Stmt::ReturnStmt(Some(expr))
         | Stmt::CallStmt(expr)
         | Stmt::ExpressionStmt(expr)
-        | Stmt::ThrowStmt(expr) => rewrite_super_calls(expr, parent, helpers),
+        | Stmt::PanicStmt { value: expr, .. } => rewrite_super_calls(expr, parent, helpers),
         Stmt::ReassignStmt { target, value, .. } => {
             rewrite_super_calls(target, parent, helpers);
             rewrite_super_calls(value, parent, helpers);
@@ -1388,9 +1388,9 @@ fn warn_stmt_calls(
             }
             warn_expr_calls(expr, deprecated);
         }
-        Stmt::ReturnStmt(Some(expr)) | Stmt::ThrowStmt(expr) | Stmt::YieldStmt(Some(expr)) => {
-            warn_expr_calls(expr, deprecated)
-        }
+        Stmt::ReturnStmt(Some(expr))
+        | Stmt::PanicStmt { value: expr, .. }
+        | Stmt::YieldStmt(Some(expr)) => warn_expr_calls(expr, deprecated),
         Stmt::ReassignStmt { target, value, .. } => {
             warn_expr_calls(target, deprecated);
             warn_expr_calls(value, deprecated);
@@ -1442,16 +1442,6 @@ fn warn_stmt_calls(
             warn_expr_calls(iterable, deprecated);
             for item in body {
                 warn_stmt_calls(item, deprecated, must_use);
-            }
-        }
-        Stmt::TryCatchStmt { try_block, catches } => {
-            for item in try_block {
-                warn_stmt_calls(item, deprecated, must_use);
-            }
-            for catch in catches {
-                for item in &catch.body {
-                    warn_stmt_calls(item, deprecated, must_use);
-                }
             }
         }
         Stmt::IfStmt {

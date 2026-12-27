@@ -94,10 +94,9 @@ impl CompilerIntrinsics {
             return_type: "uint32",
             description: "Compile-time type size in bytes",
         },
-        // cast and throw are not built-in intrinsics, they are handled by the compiler directly
-        // only as is translated into fastlang_cast
-        // and throw keyword is translated into fastlang_throw in the interpreter
-        // see the std.lc file for the actual implementation of these intrinsics (throw and cast)
+        // cast is not a built-in intrinsic; it is handled by the compiler directly
+        // and lowered to fastlang_cast. `panic` is a keyword statement handled by
+        // the compiler and evaluated through fastlang_panic at compile time.
         IntrinsicSignature {
             name: "print",
             min_args: 1,
@@ -287,7 +286,7 @@ impl CompilerIntrinsics {
         "pointer",
         "array",
         "primitive",
-        "throwable",
+        "panicable",
         "shareable",
         "copyable",
         "as_str",

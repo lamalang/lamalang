@@ -116,22 +116,6 @@ pub(crate) fn warn_unprefixed_template_locals(stmts: &[Stmt], params: &[Param]) 
                         scan(body, parameter_names, in_emitted_scope, has_hygiene_prefix);
                     }
                 }
-                Stmt::TryCatchStmt { try_block, catches } => {
-                    scan(
-                        try_block,
-                        parameter_names,
-                        in_emitted_scope,
-                        has_hygiene_prefix,
-                    );
-                    for catch in catches {
-                        scan(
-                            &catch.body,
-                            parameter_names,
-                            in_emitted_scope,
-                            has_hygiene_prefix,
-                        );
-                    }
-                }
                 Stmt::SwitchStmt { cases, .. } => {
                     scan(cases, parameter_names, in_emitted_scope, has_hygiene_prefix)
                 }

@@ -11,7 +11,7 @@ sqlite3 = "3.36.0"
 fn main() -> int32 {
     @compile {
         if (!@compile::is_comptime()) {
-            @compile::throw new Error("is_comptime must be true inside @compile");
+            @compile::panic new Error("is_comptime must be true inside @compile");
         }
         if (@compile::backend() == Backend::Cpp) {
             @compile::print_line("COMPTIME_CONTEXT: Cpp");

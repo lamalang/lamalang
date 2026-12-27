@@ -1,28 +1,33 @@
-# Errors and Results
+# Panics and Results
 
-Lama has two error styles: **thrown errors** with `throw`/`try`/`catch`, and **non-throwing** `Option<T>` / `Result<T, E>` values returned by functions.
+Lama has two error styles: **unrecoverable panics** with `panic`, and **non-throwing** `Option<T>` / `Result<T, E>` values returned by functions.
 
-## Throwing and catching
+## Panic
+
+`panic expr;` is a statement (keyword), not a function call. It stops the program immediately and cannot be caught by Lama code. The runtime resolves the message and exit code, runs `drop` cleanup for active scopes in last-in, first-out order, prints `[Lama Runtime Panic] <message> (at <file>:<line>:<col>)` to stderr, and exits with the resolved code.
 
 ```rust
 import std::error::*;
+import std::fmt::*;
 
-try {
-    TypeError err = new TypeError("mismatched operand", 202);
-    throw err;
-} catch (e: IndexError) -> {
-    println("index error: ", e.code);
-} catch (e: TypeError) -> {
-    println("type error: ", e.code); // -> type error: 202
-} catch (e) -> {
-    println("other error");
+fn check_index(i: int32) -> void {
+    if (i < 0) {
+        panic new IndexError("negative index", 101);
+    }
+    println("index: ", i);
 }
 ```
 
-- `try { ... }` starts a protected block.
-- Catch clauses are typed: `catch (e: Type) -> { ... }`, followed by an optional generic `catch (e) -> { ... }`.
-- `throw expr;` raises a throwable value.
-- `e.message` and `e.code` are available on standard error values.
+Accepted operand types:
+
+- An `Error` value (or a standard error that extends `Error`): prints `.message` and exits with `.code`.
+- A `str`: prints the string and exits with code `1`.
+- Any `Panicable` type whose `panic()` handle returns `Error` (or an `Error` subtype): the handle supplies both `.message` and `.code`. A handle with any other return type is rejected at compile time.
+- Primitive values other than `str` are printed as text and exit with code `1`.
+
+Default-constructed `Error` values have `code == 1`; pass an explicit code such as `new Error("msg", 7)` or `new Error("msg", 0)` to choose the exit code. Recoverable failures should return `Option<T>` or `Result<T, E>` instead.
+
+`drop` cleanup order matches stack unwinding: C++ runs RAII destructors across all active caller frames, and the interpreter runs block-frame drops as an error propagates through callers. The C99 backend runs `drop` calls for all active scopes of the current function, then calls `exit(code)`; C99 does not unwind caller function frames (architectural limitation).
 
 ### Standard errors
 
@@ -30,7 +35,7 @@ try {
 
 | Type | Default `code` |
 | --- | --- |
-| `Error` | `0` |
+| `Error` | `1` |
 | `IndexError` | `1` |
 | `TypeError` | `2` |
 | `KeyError` | `3` |
@@ -38,23 +43,37 @@ try {
 
 `Error` has constructors for `Error(err)`, `Error(msg)`, `Error(code)`, and `Error(msg, code)`.
 
-### Custom errors
+### Custom panic values
 
-Extend `Error` and supply a `throw()` handle:
+Provide a `panic()` handle that returns `Error`:
 
 ```rust
-#[extend(Error)]
 struct CustomError -> {
     public -> {
         str detail = "custom";
     }
     handle -> {
-        fn throw() -> CustomError { return this; }
+        fn panic() -> Error {
+            Error e = new Error(this.detail, 42);
+            return e;
+        }
     }
 }
 ```
 
-Any type with a `throw()` handle is throwable. A custom type that does not extend `Error` still catches in a generic `catch (e)` block.
+Any type with a valid `panic()` handle is panic-capable (`typeof(x).panicable() == true`).
+
+## Exit
+
+`@sys::exit(code)` ends the program with status `code` after running `drop` cleanup for all active scopes, matching the cleanup behavior of `panic` (C++ and interpreter unwind all caller frames; C99 cleans the current function's active scopes).
+
+## `leave` vs `panic` vs `@sys::exit`
+
+| Construct | Scope | Behavior |
+| --- | --- | --- |
+| `leave;` | Current state-machine function | Exits the parent label scope, runs its `leave` handle, and returns to the caller. |
+| `@sys::exit(code)` | Whole program | Runs `drop` cleanup, then exits with `code` and no panic message. |
+| `panic expr;` | Whole program | Prints the panic message and source location, runs `drop` cleanup, then exits with the resolved code. |
 
 ## Option and Result
 
@@ -73,7 +92,7 @@ Result<int32, int32> custom_err = Err(404);
 
 ### Extraction and checks
 
-Accessors return values and flags instead of throwing:
+Accessors return values and flags:
 
 ```rust
 (v, ok) := some_val.get();       // v = 42, ok = true
@@ -109,8 +128,8 @@ match (some_val) {
 
 ## `?` is the ternary operator
 
-`?` is the conditional operator (`condition ? a : b`). There is no `expr?` propagation operator for `Result`. To propagate errors, check the returned flag and `throw` or return an `Err` explicitly.
+`?` is the conditional operator (`condition ? a : b`). There is no `expr?` propagation operator for `Result`. To propagate errors, check the returned flag and return an `Err` explicitly.
 
-## Compile-time throws
+## Compile-time panics
 
-Inside `@compile` blocks, `throw` reports a compile-time error. `std::error` also exposes the compile-time `$throw` macro. See [Compile-Time Execution](compile-time.md).
+Inside `@compile` blocks, `panic` reports a compile-time error. `@compile::panic expr;` and the `std::error` `$panic` macro stop compilation immediately with a diagnostic at the call site (source file, line, and column). See [Compile-Time Execution](compile-time.md).

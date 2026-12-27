@@ -14,7 +14,7 @@ public fn print<...T>(...args: ...T) -> void {
     @compile {
         for arg in args {
             if (!typeof(arg).printable()) {
-                throw new Error("Argument type is not printable");
+                panic new Error("Argument type is not printable");
             }
         }
     }(args);
@@ -29,7 +29,7 @@ public fn println<...T>(...args: ...T) -> void {
     @compile {
         for arg in args {
             if (!typeof(arg).printable()) {
-                throw new Error("Argument type is not printable: " + typeof(arg).as_str());
+                panic new Error("Argument type is not printable: " + typeof(arg).as_str());
             }
         }
     }(args);
@@ -44,7 +44,7 @@ public fn eprint<...T>(...args: ...T) -> void {
     @compile {
         for arg in args {
             if (!typeof(arg).printable()) {
-                throw new Error("Argument type is not printable");
+                panic new Error("Argument type is not printable");
             }
         }
     }(args);
@@ -59,7 +59,7 @@ public fn eprintln<...T>(...args: ...T) -> void {
     @compile {
         for arg in args {
             if (!typeof(arg).printable()) {
-                throw new Error("Argument type is not printable: " + typeof(arg).as_str());
+                panic new Error("Argument type is not printable: " + typeof(arg).as_str());
             }
         }
     }(args);

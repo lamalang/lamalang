@@ -5,14 +5,18 @@ impl SemanticAnalyzer {
         match stmt {
             Stmt::Splice(stmts) => {
                 for s in stmts {
-                    self.visit_statement(s)?;
+                    if let Err(__e) = self.visit_statement(s) {
+                        self.diagnostics.accumulated_errors.push(__e);
+                    }
                 }
             }
 
             Stmt::Block(stmts) | Stmt::ThisBlock(stmts) => {
                 self.enter_scope();
                 for s in stmts {
-                    self.visit_statement(s)?;
+                    if let Err(__e) = self.visit_statement(s) {
+                        self.diagnostics.accumulated_errors.push(__e);
+                    }
                 }
                 self.leave_scope();
             }
@@ -35,7 +39,9 @@ impl SemanticAnalyzer {
                 }
                 self.enter_scope();
                 for s in body {
-                    self.visit_statement(s)?;
+                    if let Err(__e) = self.visit_statement(s) {
+                        self.diagnostics.accumulated_errors.push(__e);
+                    }
                 }
                 self.leave_scope();
             }
@@ -107,7 +113,9 @@ impl SemanticAnalyzer {
                     }
                 }
                 for s in body {
-                    self.visit_statement(s)?;
+                    if let Err(__e) = self.visit_statement(s) {
+                        self.diagnostics.accumulated_errors.push(__e);
+                    }
                 }
                 self.leave_scope();
             }
@@ -128,7 +136,9 @@ impl SemanticAnalyzer {
                 if let Some(true) = static_val {
                     self.enter_scope();
                     for s in then_block {
-                        self.visit_statement(s)?;
+                        if let Err(__e) = self.visit_statement(s) {
+                            self.diagnostics.accumulated_errors.push(__e);
+                        }
                     }
                     self.leave_scope();
                     // Dead branch elimination: else branch is eliminated, do not analyze or throw!
@@ -137,7 +147,9 @@ impl SemanticAnalyzer {
                     if let Some(eb) = else_block {
                         self.enter_scope();
                         for s in eb {
-                            self.visit_statement(s)?;
+                            if let Err(__e) = self.visit_statement(s) {
+                                self.diagnostics.accumulated_errors.push(__e);
+                            }
                         }
                         self.leave_scope();
                     }
@@ -148,13 +160,17 @@ impl SemanticAnalyzer {
                 self.scope.in_generic_template = true;
                 self.enter_scope();
                 for s in then_block {
-                    self.visit_statement(s)?;
+                    if let Err(__e) = self.visit_statement(s) {
+                        self.diagnostics.accumulated_errors.push(__e);
+                    }
                 }
                 self.leave_scope();
                 if let Some(eb) = else_block {
                     self.enter_scope();
                     for s in eb {
-                        self.visit_statement(s)?;
+                        if let Err(__e) = self.visit_statement(s) {
+                            self.diagnostics.accumulated_errors.push(__e);
+                        }
                     }
                     self.leave_scope();
                 }
@@ -532,7 +548,9 @@ impl SemanticAnalyzer {
                         let was_break = self.active_flags.contains(&Flag::HasBreak);
                         self.active_flags.insert(Flag::HasBreak);
                         for s in stmts {
-                            self.visit_statement(s)?;
+                            if let Err(__e) = self.visit_statement(s) {
+                                self.diagnostics.accumulated_errors.push(__e);
+                            }
                         }
                         if !was_break {
                             self.active_flags.remove(&Flag::HasBreak);
@@ -556,7 +574,9 @@ impl SemanticAnalyzer {
                         let was_break = self.active_flags.contains(&Flag::HasBreak);
                         self.active_flags.insert(Flag::HasBreak);
                         for s in stmts {
-                            self.visit_statement(s)?;
+                            if let Err(__e) = self.visit_statement(s) {
+                                self.diagnostics.accumulated_errors.push(__e);
+                            }
                         }
                         if !was_break {
                             self.active_flags.remove(&Flag::HasBreak);
@@ -580,7 +600,9 @@ impl SemanticAnalyzer {
                         let was_break = self.active_flags.contains(&Flag::HasBreak);
                         self.active_flags.insert(Flag::HasBreak);
                         for s in stmts {
-                            self.visit_statement(s)?;
+                            if let Err(__e) = self.visit_statement(s) {
+                                self.diagnostics.accumulated_errors.push(__e);
+                            }
                         }
                         if !was_break {
                             self.active_flags.remove(&Flag::HasBreak);
@@ -609,7 +631,9 @@ impl SemanticAnalyzer {
                         let was_break = self.active_flags.contains(&Flag::HasBreak);
                         self.active_flags.insert(Flag::HasBreak);
                         for s in stmts {
-                            self.visit_statement(s)?;
+                            if let Err(__e) = self.visit_statement(s) {
+                                self.diagnostics.accumulated_errors.push(__e);
+                            }
                         }
                         if !was_break {
                             self.active_flags.remove(&Flag::HasBreak);
@@ -633,7 +657,9 @@ impl SemanticAnalyzer {
                     if let Stmt::CaseStmt { option, .. } = s {
                         Self::validate_match_pattern(option)?;
                     }
-                    self.visit_statement(s)?;
+                    if let Err(__e) = self.visit_statement(s) {
+                        self.diagnostics.accumulated_errors.push(__e);
+                    }
                 }
                 if !was_break {
                     self.active_flags.remove(&Flag::HasBreak);
@@ -742,7 +768,9 @@ impl SemanticAnalyzer {
                         let was_break = self.active_flags.contains(&Flag::HasBreak);
                         self.active_flags.insert(Flag::HasBreak);
                         for s in stmts {
-                            self.visit_statement(s)?;
+                            if let Err(__e) = self.visit_statement(s) {
+                                self.diagnostics.accumulated_errors.push(__e);
+                            }
                         }
                         if !was_break {
                             self.active_flags.remove(&Flag::HasBreak);
@@ -804,79 +832,78 @@ impl SemanticAnalyzer {
                 }
             }
 
-            Stmt::ThrowStmt(expr) => {
-                if !self.active_flags.contains(&Flag::HasThrow) {
-                    return Err(
-                        "Semantic Error: Throw statement is not allowed here. The scope must have 'has_throw' enabled (e.g. inside try block or custom scope with error handle).".to_string()
-                    );
-                }
-                let thrown_type = self.visit_expression(expr)?;
-                if thrown_type != "unknown" {
-                    let thrown_base = BaseType::from_str(&thrown_type);
-                    let bp_name = thrown_base.blueprint_name().unwrap_or(&thrown_type);
-                    let is_throwable =
-                        if let Some(bp) = self.current_env.borrow().lookup_blueprint(bp_name) {
-                            bp.handles.contains(&HandleMethods::Throw)
-                                || bp.handle_signatures.contains_key("throw")
-                                || bp.handle_signatures.contains_key("$throw")
-                        } else if let Some(meta) = self.global_metadata.get(bp_name) {
-                            meta.handles.contains(&HandleMethods::Throw)
-                                || meta.handle_signatures.contains_key("throw")
-                                || meta.handle_signatures.contains_key("$throw")
-                        } else {
-                            false
-                        };
-                    if !is_throwable {
+            Stmt::PanicStmt { value: expr, .. } => {
+                let panic_type = self.visit_expression(expr)?;
+                if panic_type != "unknown"
+                    && !matches!(
+                        panic_type.as_str(),
+                        "int32"
+                            | "int64"
+                            | "int16"
+                            | "int8"
+                            | "uint32"
+                            | "uint64"
+                            | "uint16"
+                            | "uint8"
+                            | "usize"
+                            | "isize"
+                            | "float32"
+                            | "float64"
+                            | "bool"
+                            | "char"
+                            | "str"
+                            | "ustr"
+                            | "void"
+                    )
+                {
+                    let panic_base = BaseType::from_str(&panic_type);
+                    let bp_name = panic_base.blueprint_name().unwrap_or(&panic_type);
+                    let mut panic_ret: Option<String> = None;
+                    let mut is_panic_capable = false;
+                    if let Some(bp) = self.current_env.borrow().lookup_blueprint(bp_name) {
+                        let sig = bp
+                            .handle_signatures
+                            .get("panic")
+                            .or_else(|| bp.handle_signatures.get("$panic"));
+                        if bp.handles.contains(&HandleMethods::Panic) || sig.is_some() {
+                            is_panic_capable = true;
+                            panic_ret = sig.map(|s| s.return_type.as_str());
+                        }
+                    } else if let Some(meta) = self.global_metadata.get(bp_name) {
+                        let sig = meta
+                            .handle_signatures
+                            .get("panic")
+                            .or_else(|| meta.handle_signatures.get("$panic"));
+                        if meta.handles.contains(&HandleMethods::Panic) || sig.is_some() {
+                            is_panic_capable = true;
+                            panic_ret = sig.map(|s| s.return_type.as_str());
+                        }
+                    }
+                    if !is_panic_capable {
                         return Err(format!(
-                            "Semantic Error: Type '{}' is not throwable. Only types implementing a 'throw' handle can be thrown.",
-                            thrown_type
+                            "Semantic Error: type '{}' does not implement 'handle fn panic()'",
+                            panic_type
                         ));
                     }
-                }
-            }
-
-            Stmt::TryCatchStmt { try_block, catches } => {
-                self.enter_scope();
-                self.active_flags.insert(Flag::HasThrow);
-                for s in try_block {
-                    self.visit_statement(s)?;
-                }
-                self.active_flags.remove(&Flag::HasThrow);
-                self.leave_scope();
-
-                for catch_clause in catches {
-                    self.enter_scope();
-                    let catch_type =
-                        catch_clause
-                            .param_type
-                            .as_ref()
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                self.record_dependency("Error".to_string());
-                                BaseType::from_str("Error")
-                            });
-                    let resolved_type = self.resolve_type(&catch_type);
-                    let info = SymbolInfo {
-                        name: catch_clause.param.clone(),
-                        kind: SymbolKind::Variable {
-                            type_node: resolved_type,
-                            editability: Editability::NotEditable,
-                            is_array: false,
-                        },
-                        visibility: Visibility::Private,
-                        dependencies: vec![],
-                        is_used: false,
-                        is_param: true,
-                        is_uninitialized: false,
-                        is_compilable: false,
-                    };
-                    self.current_env
-                        .borrow_mut()
-                        .define(catch_clause.param.clone(), info)?;
-                    for s in &catch_clause.body {
-                        self.visit_statement(s)?;
+                    if let Some(ret) = panic_ret {
+                        let ret_base = BaseType::from_str(&ret);
+                        let ret_name = ret_base.blueprint_name().unwrap_or(&ret).to_string();
+                        let mut current = Some(ret_name.as_str());
+                        let mut returns_error = false;
+                        while let Some(name) = current {
+                            if name == "Error" {
+                                returns_error = true;
+                                break;
+                            }
+                            current = self.type_hierarchy.get(name).map(String::as_str);
+                        }
+                        if !returns_error {
+                            return Err(format!(
+                                "Semantic Error: handle 'panic' on type '{}' must return 'Error', found '{}'",
+                                panic_type, ret
+                            ));
+                        }
                     }
-                    self.leave_scope();
                 }
             }
 
@@ -1306,7 +1333,7 @@ impl SemanticAnalyzer {
     pub(crate) fn stmt_always_terminates(&self, stmt: &Stmt) -> bool {
         match stmt {
             Stmt::ReturnStmt(_)
-            | Stmt::ThrowStmt(_)
+            | Stmt::PanicStmt { .. }
             | Stmt::LeaveStmt
             | Stmt::YieldStmt(_)
             | Stmt::GotoStmt(_)
@@ -1318,13 +1345,6 @@ impl SemanticAnalyzer {
                 ..
             } => self.block_always_terminates(then_block) && self.block_always_terminates(eb),
             Stmt::IfStmt { .. } => false,
-            Stmt::TryCatchStmt { try_block, catches } => {
-                self.block_always_terminates(try_block)
-                    && !catches.is_empty()
-                    && catches
-                        .iter()
-                        .all(|c| self.block_always_terminates(&c.body))
-            }
             Stmt::DoWhileStmt { body, .. } => match body {
                 EitherBlock::Inline(stmts) => self.block_always_terminates(stmts),
                 EitherBlock::External(_) => false,

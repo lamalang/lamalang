@@ -48,12 +48,6 @@ fn collect_goto_targets(stmts: &[Stmt], targets: &mut Vec<String>) {
             } => collect_goto_targets(inner, targets),
             Stmt::SwitchStmt { cases, .. } => collect_goto_targets(cases, targets),
             Stmt::CaseStmt { body, .. } => collect_goto_targets(body, targets),
-            Stmt::TryCatchStmt { try_block, catches } => {
-                collect_goto_targets(try_block, targets);
-                for catch in catches {
-                    collect_goto_targets(&catch.body, targets);
-                }
-            }
             _ => {}
         }
     }
@@ -377,7 +371,6 @@ impl SemanticAnalyzer {
             .insert(ctx_name.clone());
 
         self.active_flags.insert(Flag::HasReturn);
-        self.active_flags.insert(Flag::HasThrow);
         self.active_flags.insert(Flag::HasYield);
         self.active_flags.insert(Flag::HasLeave);
         self.active_return_type = Some(return_type.clone());
@@ -488,7 +481,9 @@ impl SemanticAnalyzer {
 
         self.record_type_dependencies(&resolved_fn_return);
         for s in body {
-            self.visit_statement(s)?;
+            if let Err(__e) = self.visit_statement(s) {
+                self.diagnostics.accumulated_errors.push(__e);
+            }
         }
 
         {

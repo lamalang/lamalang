@@ -18,19 +18,19 @@ fn main() -> void {
 
     int32 create_rc = db.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, score REAL);");
     if (create_rc != 0) {
-        throw new Error("Failed to create table: rc = " + create_rc);
+        panic new Error("Failed to create table: rc = " + create_rc);
     }
     fmt::println("CREATE TABLE rc = " + create_rc);
 
     int32 ins1 = db.exec("INSERT INTO users (name, score) VALUES ('Hakim', 99.5);");
     int32 ins2 = db.exec("INSERT INTO users (name, score) VALUES ('trezone', 100.0);");
     if (ins1 != 0 || ins2 != 0) {
-        throw new Error("Failed to insert rows into users table");
+        panic new Error("Failed to insert rows into users table");
     }
 
     int32 last_changes = db.changes();
     if (last_changes != 1) {
-        throw new Error("Expected 1 row change for ins2, got: " + last_changes);
+        panic new Error("Expected 1 row change for ins2, got: " + last_changes);
     }
     fmt::println("Inserted rows: last statement changes = " + last_changes);
 
@@ -45,12 +45,12 @@ fn main() -> void {
         float64 score = stmt.get_float(2);
         if (row_count == 1) {
             if (id != 1 || name != "Hakim" || score < 99.4 || score > 99.6) {
-                throw new Error("Row 1 data verification failed");
+                panic new Error("Row 1 data verification failed");
             }
         }
         if (row_count == 2) {
             if (id != 2 || name != "trezone" || score < 99.9 || score > 100.1) {
-                throw new Error("Row 2 data verification failed");
+                panic new Error("Row 2 data verification failed");
             }
         }
 
@@ -58,7 +58,7 @@ fn main() -> void {
     }
 
     if (row_count != 2) {
-        throw new Error("Expected 2 query results, found: " + row_count);
+        panic new Error("Expected 2 query results, found: " + row_count);
     }
 
     stmt.finalize();

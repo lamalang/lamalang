@@ -1,0 +1,20 @@
+// Test 93: Mixed branch calling compile-time panic branch
+import std::fmt::*;
+
+blueprint NonPrintable = {
+    int32 x;
+}
+
+fn i_print_if_printable_only<T>(val: T) -> void {
+    if (typeof(val).printable()) {
+        println(val);
+    } else {
+        @compile::panic new Error("not printable :" + typeof(val).as_str());
+    }
+}
+
+fn main() -> int32 {
+    NonPrintable np = NonPrintable { x: 1 };
+    i_print_if_printable_only(np);
+    return 0;
+}

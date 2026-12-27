@@ -116,8 +116,6 @@ impl C99Generator {
                 Ok(())
             }
             Stmt::ReturnStmt(expr) => {
-                // Pop try buffers before returning (control-flow exit).
-                self.emit_try_pops();
                 // A returned-by-value binding keeps its resources (move
                 // semantics): skip its `drop`. Share-blueprint values are
                 // exempt — the return path share-copies (counter bump), so
@@ -531,8 +529,6 @@ impl C99Generator {
                 Ok(())
             }
             Stmt::BreakStmt => {
-                // Pop try buffers before breaking (control-flow exit).
-                self.emit_try_pops();
                 // Scope-local drops must run before leaving the loop body.
                 let from = self.loop_frame_marks.last().copied().unwrap_or(0);
                 self.emit_pending_drops(from, None)?;
@@ -540,7 +536,6 @@ impl C99Generator {
                 Ok(())
             }
             Stmt::ContinueStmt => {
-                self.emit_try_pops();
                 let from = self.loop_frame_marks.last().copied().unwrap_or(0);
                 self.emit_pending_drops(from, None)?;
                 if let Some(next) = self.fn_label_next {
@@ -579,7 +574,6 @@ impl C99Generator {
                     .and_then(|states| states.get(&target).copied())
                 {
                     Some(state) => {
-                        self.emit_try_pops();
                         self.emit_line(&format!("__target_state = {};", state));
                         self.emit_line("continue;");
                         Ok(())
@@ -595,7 +589,6 @@ impl C99Generator {
                 }
             }
             Stmt::LeaveStmt => {
-                self.emit_try_pops();
                 if let Some(body) = self.fn_label_leave_body.clone() {
                     for statement in body {
                         self.visit_stmt(&statement)?;
@@ -611,12 +604,25 @@ impl C99Generator {
                 }
                 Ok(())
             }
-            Stmt::ExpressionStmt(e) => {
-                let code = self.visit_expr(e)?;
-                self.emit_line(&format!("{};", code));
-                Ok(())
-            }
-            Stmt::CallStmt(e) => {
+            Stmt::ExpressionStmt(e) | Stmt::CallStmt(e) => {
+                if let Expr::Call { callee, args, .. } = e
+                    && let Expr::NamespaceAccess {
+                        namespace,
+                        property,
+                    } = &**callee
+                    && namespace == "@sys"
+                    && matches!(&**property, Expr::Identifier(name) if name == "exit")
+                {
+                    // Run every active scope's `drop` handlers before leaving.
+                    let code = if let Some(arg) = args.first() {
+                        self.visit_expr(arg)?
+                    } else {
+                        "0".to_string()
+                    };
+                    self.emit_pending_drops(0, None)?;
+                    self.emit_line(&format!("exit((int)({}));", code));
+                    return Ok(());
+                }
                 let code = self.visit_expr(e)?;
                 self.emit_line(&format!("{};", code));
                 Ok(())
@@ -725,52 +731,115 @@ impl C99Generator {
                 Ok(())
             }
             Stmt::UsingStmt(_) => Ok(()),
-            Stmt::ThrowStmt(expr) => {
-                self.runtime_helpers
-                    .insert(crate::backend::c::runtime::C99RuntimeHelper::Exception);
-                let val = self.visit_expr(expr)?;
-                let ty_name = self.expr_type_name(expr);
-                // Store the thrown value and its type, then unwind to the
-                // nearest enclosing try via longjmp. Pointer-sized values
-                // (strings, pointers) are stored directly; integers go
-                // through intptr_t to avoid truncation.
-                let is_ptr = self
-                    .expr_type(expr)
-                    .map(|bt| {
-                        types::is_string(&bt)
-                            || matches!(bt, BaseType::RawPointer(_) | BaseType::Address(_))
-                    })
-                    .unwrap_or(false);
-                let is_struct = self
-                    .expr_type(expr)
-                    .map(|bt| matches!(bt, BaseType::Struct { .. } | BaseType::Blueprint { .. }))
-                    .unwrap_or(false);
-                let store_val = if is_struct {
-                    // Struct values are boxed on the heap: the throwing
-                    // frame is unwound by longjmp, so a pointer into it
-                    // would dangle in the catch handler.
-                    let ct = self
-                        .expr_type(expr)
-                        .and_then(|ty| types::c_type(&ty).ok())
-                        .unwrap_or_else(|| "void*".to_string());
-                    format!(
-                        "(void*)__fl_exc_box(&(({}[]){{{}}})[0], sizeof({}))",
-                        ct, val, ct
+            Stmt::PanicStmt {
+                value,
+                file,
+                line,
+                column,
+            } => {
+                self.label_counter += 1;
+                let n = self.label_counter;
+                let msg_var = format!("__fl_panic_msg_{}", n);
+                let code_var = format!("__fl_panic_code_{}", n);
+                let err_var = format!("__fl_panic_err_{}", n);
+                let buf_var = format!("__fl_panic_buf_{}", n);
+                let ty = self.expr_type(value);
+                let is_str = self.expr_str_like(value)
+                    || ty.as_ref().is_some_and(types::is_string);
+                let (msg_decl, code_expr) = if is_str {
+                    let val = self.visit_expr(value)?;
+                    (
+                        format!(
+                            "const char* {} = (const char*)({}); int {} = 1;",
+                            msg_var, val, code_var
+                        ),
+                        code_var,
                     )
-                } else if is_ptr {
-                    format!("(void*)({})", val)
+                } else if let Some(bt) = ty.clone()
+                    && matches!(
+                        bt,
+                        BaseType::Struct { .. }
+                            | BaseType::Enum { .. }
+                            | BaseType::Blueprint { .. }
+                    )
+                    && let Some(sig) = self.find_handle_sig(&bt, "panic").cloned()
+                {
+                    let ret_ct = types::c_type(&sig.ret)?;
+                    let call = self.visit_handle_call(value, "panic", &[])?;
+                    let access = if ret_ct.trim_end().ends_with('*') {
+                        "->"
+                    } else {
+                        "."
+                    };
+                    (
+                        format!(
+                            "{} {} = {}; const char* {} = (const char*)({}{}message); int {} = (int)({}{}code);",
+                            ret_ct, err_var, call, msg_var, err_var, access, code_var, err_var, access
+                        ),
+                        code_var,
+                    )
+                } else if let Some(bt) = ty.clone()
+                    && matches!(
+                        bt,
+                        BaseType::Struct { .. }
+                            | BaseType::Enum { .. }
+                            | BaseType::Blueprint { .. }
+                    )
+                {
+                    let val = self.visit_expr(value)?;
+                    let display_decl = if let Some((display_code, _)) =
+                        self.display_print_value(&val, &bt)
+                    {
+                        format!(
+                            "const char* {} = (const char*)({}); int {} = 1;",
+                            msg_var, display_code, code_var
+                        )
+                    } else {
+                        format!(
+                            "const char* {} = \"panic\"; int {} = 1;",
+                            msg_var, code_var
+                        )
+                    };
+                    (display_decl, code_var)
                 } else {
-                    format!("(void*)(intptr_t)({})", val)
+                    let val = self.visit_expr(value)?;
+                    let decl = match ty.clone() {
+                        Some(BaseType::Float(_)) => format!(
+                            "char {}[64]; snprintf({}, sizeof {}, \"%g\", (double)({})); const char* {} = {}; int {} = 1;",
+                            buf_var, buf_var, buf_var, val, msg_var, buf_var, code_var
+                        ),
+                        Some(BaseType::Bool) => format!(
+                            "const char* {} = ({} ) ? \"true\" : \"false\"; int {} = 1;",
+                            msg_var, val, code_var
+                        ),
+                        Some(BaseType::Char | BaseType::UChar) => format!(
+                            "char {}[8]; snprintf({}, sizeof {}, \"%c\", (int)({})); const char* {} = {}; int {} = 1;",
+                            buf_var, buf_var, buf_var, val, msg_var, buf_var, code_var
+                        ),
+                        Some(BaseType::Void) => format!(
+                            "const char* {} = \"panic\"; (void)({}); int {} = 1;",
+                            msg_var, val, code_var
+                        ),
+                        Some(_) => format!(
+                            "char {}[64]; snprintf({}, sizeof {}, \"%lld\", (long long)({})); const char* {} = {}; int {} = 1;",
+                            buf_var, buf_var, buf_var, val, msg_var, buf_var, code_var
+                        ),
+                        None => format!(
+                            "const char* {} = (const char*)({}); int {} = 1;",
+                            msg_var, val, code_var
+                        ),
+                    };
+                    (decl, code_var)
                 };
+                self.emit_line(&msg_decl);
+                // Unwind every active scope in this function so `drop` handlers run before exit.
+                self.emit_pending_drops(0, None)?;
+                let escaped_file = file.replace('\\', "\\\\").replace('"', "\\\"");
                 self.emit_line(&format!(
-                    "__fast_exc_vals[__fast_exc_depth - 1] = {};",
-                    store_val
+                    "fprintf(stderr, \"\\n[Lama Runtime Panic] %s (at %s:%d:%d)\\n\", {}, \"{}\", {}, {});",
+                    msg_var, escaped_file, line, column
                 ));
-                self.emit_line(&format!(
-                    "__fast_exc_types[__fast_exc_depth - 1] = \"{}\";",
-                    ty_name
-                ));
-                self.emit_line("longjmp(__fast_exc_bufs[__fast_exc_depth - 1], 1);");
+                self.emit_line(&format!("exit({});", code_expr));
                 Ok(())
             }
             Stmt::SwitchStmt {
@@ -979,7 +1048,6 @@ impl C99Generator {
                 self.emit_line("}");
                 Ok(())
             }
-            Stmt::TryCatchStmt { try_block, catches } => self.emit_try_catch(try_block, catches),
             // Compile-time validation blocks are evaluated (or skipped) by the
             // middle-end; backends treat them as no-ops, matching the C++
             // backend.
@@ -1978,117 +2046,6 @@ impl C99Generator {
             Ok(Some(format!("{}({}, {})", c_name, this_arg, v)))
         } else {
             Ok(Some(format!("{} = {}({}, {})", t, c_name, this_arg, v)))
-        }
-    }
-
-    /// Emits `__fast_exc_pop()` for each active try block (for control-flow exits).
-    pub(crate) fn emit_try_pops(&mut self) {
-        for _ in 0..self.try_depth {
-            self.emit_line("__fast_exc_pop();");
-        }
-    }
-
-    /// Emits a try/catch statement using setjmp/longjmp.
-    ///
-    /// Design:
-    /// - `throw` stores value/type at current depth, then longjmps to that depth's jmp_buf.
-    /// - The catch block pops the buffer BEFORE executing, so `throw` inside catch
-    ///   propagates to the OUTER try (depth already decremented).
-    /// - Locals modified in try body and read in catch are declared `volatile`.
-    /// - Uncaught exceptions call `__fast_exc_uncaught` and exit(1).
-    fn emit_try_catch(
-        &mut self,
-        try_block: &[Stmt],
-        catches: &[CatchClause],
-    ) -> Result<(), String> {
-        self.label_counter += 1;
-        let idx_var = format!("__exc_idx_{}", self.label_counter);
-        self.emit_line(&format!("int {} = __fast_exc_push();", idx_var));
-        self.emit_line(&format!(
-            "if ({} >= 0 && setjmp(__fast_exc_bufs[{}]) == 0) {{",
-            idx_var, idx_var
-        ));
-        self.indent_level_inc();
-        // Track try depth and index for control-flow exits.
-        self.try_depth += 1;
-        self.try_indices.push(idx_var.clone());
-        self.visit_scoped_stmts(try_block)?;
-        self.try_indices.pop();
-        self.try_depth -= 1;
-        self.indent_level_dec();
-        self.emit_line("__fast_exc_pop(); } else {");
-        self.indent_level_inc();
-        // Bind the thrown value to each catch parameter with type dispatch.
-        // Pop the buffer BEFORE executing catch body so throw inside catch
-        // propagates to outer try.
-        for (i, c) in catches.iter().enumerate() {
-            let is_last = i == catches.len() - 1;
-            let cond = match &c.param_type {
-                Some(pt) => {
-                    let ct = types::c_type(pt)?;
-                    format!(
-                        "__fast_exc_types[{}] != NULL && strcmp(__fast_exc_types[{}], \"{}\") == 0",
-                        idx_var, idx_var, ct
-                    )
-                }
-                None => "1".to_string(),
-            };
-            if i == 0 {
-                self.emit_line(&format!("if ({}) {{", cond));
-            } else {
-                self.emit_line(&format!("}} else if ({}) {{", cond));
-            }
-            self.indent_level_inc();
-            // Declare and bind the catch parameter.
-            if let Some(pt) = &c.param_type {
-                let ct = types::c_type(pt)?;
-                let is_ptr = types::is_string(pt)
-                    || matches!(pt, BaseType::RawPointer(_) | BaseType::Address(_));
-                let is_struct = matches!(pt, BaseType::Struct { .. } | BaseType::Blueprint { .. });
-                let bind_val = if is_struct {
-                    // Struct values were stored by pointer; dereference.
-                    format!("(*({}*)__fast_exc_vals[{}])", ct, idx_var)
-                } else if is_ptr {
-                    format!("({})__fast_exc_vals[{}]", ct, idx_var)
-                } else {
-                    format!("({})(intptr_t)__fast_exc_vals[{}]", ct, idx_var)
-                };
-                self.emit_line(&format!("{} {} = {};", ct, c.param, bind_val));
-                self.var_types.insert(c.param.clone(), pt.clone());
-                self.emit_line(&format!("(void){};", c.param));
-            } else {
-                self.emit_line(&format!(
-                    "void* {} = __fast_exc_vals[{}];",
-                    c.param, idx_var
-                ));
-                self.emit_line(&format!("(void){};", c.param));
-            }
-            // Pop BEFORE catch body so throw inside catch uses outer depth.
-            self.emit_line("__fast_exc_pop();");
-            self.visit_scoped_stmts(&c.body)?;
-            self.indent_level_dec();
-            if is_last {
-                self.emit_line("} else {");
-                self.indent_level_inc();
-                self.emit_line(&format!(
-                    "__fast_exc_uncaught(__fast_exc_types[{}], __fast_exc_vals[{}]);",
-                    idx_var, idx_var
-                ));
-                self.indent_level_dec();
-                self.emit_line("}");
-            }
-        }
-        self.indent_level_dec();
-        self.emit_line("}");
-        Ok(())
-    }
-
-    /// Returns a C type name string for an expression (for exception type tags).
-    fn expr_type_name(&self, expr: &Expr) -> String {
-        if let Some(bt) = self.expr_type(expr) {
-            types::c_type(&bt).unwrap_or_else(|_| "int".to_string())
-        } else {
-            "int".to_string()
         }
     }
 

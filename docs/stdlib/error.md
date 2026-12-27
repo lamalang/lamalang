@@ -1,6 +1,6 @@
 # std::error
 
-Error types and the compile-time `$throw` macro.
+Error types and the compile-time `$panic` macro.
 
 ```rust
 import std::error::*;
@@ -18,11 +18,11 @@ fn main() -> int32 {
 
 ## Types
 
-All errors have public fields `message: char[]` and `code: int32`, and each type provides a `throw()` handle.
+All errors have public fields `message: char[]` and `code: int32`, and each type provides a `panic()` handle that returns an `Error` subtype.
 
 | Type | Constructors | Default `code` | Extra fields |
 | --- | --- | --- | --- |
-| `Error` | `Error(err: Error)`, `Error(msg: char[])`, `Error(code: int32)`, `Error(msg: char[], code: int32)` | `0` | — |
+| `Error` | `Error(err: Error)`, `Error(msg: char[])`, `Error(code: int32)`, `Error(msg: char[], code: int32)` | `1` | — |
 | `IndexError` | `IndexError(msg: char[])`, `IndexError(msg: char[], code: int32)` | `1` | — |
 | `TypeError` | `TypeError(msg: char[])`, `TypeError(msg: char[], code: int32)` | `2` | — |
 | `KeyError` | `KeyError(msg: char[])`, `KeyError(msg: char[], code: int32)` | `3` | — |
@@ -33,13 +33,13 @@ All errors have public fields `message: char[]` and `code: int32`, and each type
 - `Error(code)` sets `message` to `"Error happened with code"` and stores `code`.
 - `labelLimitError(labelname, limit, count)` sets `message` to `"Label limit exceeded for '<labelname>'"` and `code` to `5`.
 
-## Compile-time `$throw`
+## Compile-time `$panic`
 
-`std::error` declares `$throw` inside `@compile`:
+`std::error` declares `$panic` inside `@compile`:
 
 ```rust
 public @compile :: {
-    macro $throw[e: auto] -> { ... }
+    macro $panic[e: auto] -> { ... }
 }
 ```
 
@@ -47,5 +47,5 @@ Use it inside a compile-time block to abort compilation with an error value.
 
 ## Related
 
-- [Errors & Result](../language/errors.md) — `try`/`catch`, `throw`, and `Result`.
+- [Panics & Result](../language/errors.md) — `panic`, `@sys::exit`, and `Result`.
 - [std::types::error](types/error.md) — re-export under `std::types`.

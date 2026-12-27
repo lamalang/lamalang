@@ -1,0 +1,23 @@
+import std::fmt::*;
+
+// Custom Panicable value: `handle fn panic()` supplies the Error message and code.
+struct MyBoom -> {
+    public -> {
+        str desc = "custom boom";
+    }
+    handle -> {
+        fn panic() -> Error {
+            Error e = new Error(this.desc, 3);
+            return e;
+        }
+    }
+}
+
+fn main() -> int32 {
+    @compile {
+        @compile {
+            @compile::panic MyBoom { desc = "literal boom" }; // EXPECT_ERROR: literal boom
+        }();
+    }();
+    return 0;
+}

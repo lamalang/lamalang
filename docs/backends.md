@@ -56,7 +56,7 @@ The split avoids passing a constructor argument whose FFI result is a struct by 
 - Automatic drop and borrow rules are still being refined. Explicit `del`, handle `drop()`, and tested scope cleanup exist; full compile-time borrow checking is not implemented.
 - Tuples are not supported as function parameters. See [Functions](language/functions.md#return-tuples-and-destructuring).
 - macOS has no installer script or release artifact. Windows x64 and Linux x64 are the packaged release targets.
-- There is no self-update subcommand. Update by installing a newer release or rebuilding from source.
+- `lama update` checks GitHub Releases and updates the installation; you can also update by installing a newer release or rebuilding from source.
 - Legacy `.fast`/`.fs` source files, `Fast.toml`/`fast.toml`, and legacy configuration paths are accepted with deprecation warnings.
 
 ## Fallback behavior

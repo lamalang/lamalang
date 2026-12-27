@@ -84,15 +84,9 @@ fn sweep_stmt(stmt: &mut Stmt) {
             sweep_expr(iterable);
             sweep_compile_time_nodes(body);
         }
-        Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::ThrowStmt(expr) => {
-            sweep_expr(expr)
-        }
-        Stmt::TryCatchStmt { try_block, catches } => {
-            sweep_compile_time_nodes(try_block);
-            for catch in catches.iter_mut() {
-                sweep_compile_time_nodes(&mut catch.body);
-            }
-        }
+        Stmt::CallStmt(expr)
+        | Stmt::ExpressionStmt(expr)
+        | Stmt::PanicStmt { value: expr, .. } => sweep_expr(expr),
         Stmt::ReassignStmt { target, value, .. } => {
             sweep_expr(target);
             sweep_expr(value);
@@ -423,16 +417,9 @@ fn check_stmt(stmt: &Stmt, in_function_body: bool, generic: bool) -> Result<(), 
             check_expr(iterable, generic)?;
             check_stmts(body, in_function_body, generic)
         }
-        Stmt::CallStmt(expr) | Stmt::ExpressionStmt(expr) | Stmt::ThrowStmt(expr) => {
-            check_expr(expr, generic)
-        }
-        Stmt::TryCatchStmt { try_block, catches } => {
-            check_stmts(try_block, in_function_body, generic)?;
-            for catch in catches {
-                check_stmts(&catch.body, in_function_body, generic)?;
-            }
-            Ok(())
-        }
+        Stmt::CallStmt(expr)
+        | Stmt::ExpressionStmt(expr)
+        | Stmt::PanicStmt { value: expr, .. } => check_expr(expr, generic),
         Stmt::ReassignStmt { target, value, .. } => {
             check_expr(target, generic)?;
             check_expr(value, generic)
