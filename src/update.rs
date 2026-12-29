@@ -21,51 +21,168 @@ const REPO: &str = "lamalang/lamalang";
 const RELEASES_URL: &str = "https://api.github.com/repos/lamalang/lamalang/releases?per_page=100";
 const INSTALLED_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct SemVer {
     major: u64,
     minor: u64,
     patch: u64,
     pre: Vec<String>,
+    pre_text: String,
+}
+
+impl PartialEq for SemVer {
+    fn eq(&self, other: &Self) -> bool {
+        self.major == other.major
+            && self.minor == other.minor
+            && self.patch == other.patch
+            && self.pre == other.pre
+    }
+}
+
+impl Eq for SemVer {}
+
+/// Split one prerelease identifier into comparison parts.
+///
+/// Stage tags such as `g1`, `g1nf`, `a2nsnf`, or `s4nsnf` become `[stage, number,
+/// optional suffix]` so numeric comparison works for multi-digit stage numbers.
+/// Other identifiers (for example `alpha` or numeric-only parts) stay as-is.
+fn push_prerelease_identifier(part: &str, out: &mut Vec<String>) {
+    let bytes = part.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && bytes[index].is_ascii_alphabetic() {
+        index += 1;
+    }
+    let letters = &part[..index];
+    let digit_start = index;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+    }
+    let digits = &part[digit_start..index];
+    let tail = &part[index..];
+    let tail_is_suffix = tail.is_empty() || tail == "ns" || tail == "nf" || tail == "nsnf";
+    if !letters.is_empty() && !digits.is_empty() && tail_is_suffix {
+        out.push(letters.to_ascii_lowercase());
+        out.push(digits.to_string());
+        if !tail.is_empty() {
+            out.push(tail.to_string());
+        }
+    } else {
+        out.push(part.to_string());
+    }
+}
+
+/// Compact stage tags have the form `stage` + number + optional `ns`/`nf` suffix
+/// (for example `g1`, `g1nf`, `a2nsnf`) with no `-` separator.
+fn is_compact_stage_text(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && bytes[index].is_ascii_alphabetic() {
+        index += 1;
+    }
+    if index == 0 {
+        return false;
+    }
+    let digit_start = index;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+    }
+    if index == digit_start {
+        return false;
+    }
+    matches!(&text[index..], "" | "ns" | "nf" | "nsnf")
+}
+
+fn parse_prerelease_text(value: &str, text: &str) -> Result<Vec<String>, String> {
+    if text.is_empty() {
+        return Err(format!("Invalid version '{value}': empty prerelease part"));
+    }
+    let mut pre = Vec::new();
+    for part in text.split('.') {
+        if part.is_empty() {
+            return Err(format!("Invalid version '{value}': empty prerelease part"));
+        }
+        if !part
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err(format!(
+                "Invalid version '{value}': bad prerelease part '{part}'"
+            ));
+        }
+        push_prerelease_identifier(part, &mut pre);
+    }
+    Ok(pre)
 }
 
 impl SemVer {
     fn parse(value: &str) -> Result<Self, String> {
-        let trimmed = value.trim().trim_start_matches('v');
+        let trimmed = value.trim();
+        let trimmed = trimmed.strip_prefix('v').unwrap_or(trimmed);
+        if trimmed.is_empty() {
+            return Err(format!("Invalid version '{value}': empty version"));
+        }
         let without_build = trimmed.split('+').next().unwrap_or(trimmed);
-        let (core, pre_text) = match without_build.split_once('-') {
+        let (core, hyphen_pre) = match without_build.split_once('-') {
             Some((core, pre)) => (core, Some(pre)),
             None => (without_build, None),
         };
-        let mut parts = core.split('.');
-        let mut next = |name: &str| -> Result<u64, String> {
-            let part = parts
-                .next()
-                .ok_or_else(|| format!("Invalid version '{value}': missing {name} number"))?;
+        let parts: Vec<&str> = core.split('.').collect();
+        if parts.len() < 3 {
+            let name = ["major", "minor", "patch"]
+                .get(parts.len())
+                .copied()
+                .unwrap_or("patch");
+            return Err(format!(
+                "Invalid version '{value}': missing {name} number"
+            ));
+        }
+        if parts.len() > 3 {
+            return Err(format!("Invalid version '{value}': too many parts"));
+        }
+        let parse_number = |name: &str, part: &str| -> Result<u64, String> {
             part.parse::<u64>()
                 .map_err(|_| format!("Invalid version '{value}': bad {name} number '{part}'"))
         };
-        let major = next("major")?;
-        let minor = next("minor")?;
-        let patch = next("patch")?;
-        if parts.next().is_some() {
-            return Err(format!("Invalid version '{value}': too many parts"));
+        let major = parse_number("major", parts[0])?;
+        let minor = parse_number("minor", parts[1])?;
+        let patch_text = parts[2];
+        let digit_count = patch_text
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if digit_count == 0 {
+            return Err(format!(
+                "Invalid version '{value}': bad patch number '{patch_text}'"
+            ));
         }
-        let pre = match pre_text {
-            Some(text) if !text.is_empty() => {
-                let parts: Vec<String> = text.split('.').map(|p| p.to_string()).collect();
-                if parts.iter().any(|p| p.is_empty()) {
-                    return Err(format!("Invalid version '{value}': empty prerelease part"));
-                }
-                parts
+        let patch = parse_number("patch", &patch_text[..digit_count])?;
+        let compact_pre = &patch_text[digit_count..];
+        let (pre, pre_text) = if let Some(pre) = hyphen_pre {
+            if !compact_pre.is_empty() {
+                return Err(format!(
+                    "Invalid version '{value}': prerelease text appears twice"
+                ));
             }
-            _ => Vec::new(),
+            (parse_prerelease_text(value, pre)?, pre.to_string())
+        } else if !compact_pre.is_empty() {
+            if !is_compact_stage_text(compact_pre) {
+                return Err(format!(
+                    "Invalid version '{value}': bad patch number '{patch_text}'"
+                ));
+            }
+            (
+                parse_prerelease_text(value, compact_pre)?,
+                compact_pre.to_string(),
+            )
+        } else {
+            (Vec::new(), String::new())
         };
         Ok(Self {
             major,
             minor,
             patch,
             pre,
+            pre_text,
         })
     }
 
@@ -78,7 +195,7 @@ impl std::fmt::Display for SemVer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
         if !self.pre.is_empty() {
-            write!(f, "-{}", self.pre.join("."))?;
+            write!(f, "-{}", self.pre_text)?;
         }
         Ok(())
     }
@@ -152,6 +269,26 @@ impl Release {
             .find(|asset| asset.name == name)
             .map(|asset| asset.url.as_str())
     }
+
+    /// Release archive names use the tag text without the leading `v`
+    /// (for example `lama-0.1.7g1-linux-x64.tar.gz`).
+    fn asset_version(&self) -> &str {
+        self.tag.trim_start_matches('v')
+    }
+
+    /// Tags with `ns` or `nf` are build-only and must not be offered as updates.
+    fn is_unstable_tag(&self) -> bool {
+        let lower = self.tag.to_ascii_lowercase();
+        lower.contains("ns") || lower.contains("nf")
+    }
+
+    fn is_prerelease_or_marked(&self) -> bool {
+        self.prerelease || self.version.is_prerelease()
+    }
+
+    fn is_stable(&self) -> bool {
+        !self.is_unstable_tag() && !self.is_prerelease_or_marked()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,7 +336,7 @@ pub fn print_help() {
 Update Lama from GitHub Releases.\n\n\
 Options:\n  \
 --check                Check for a newer release without installing it\n  \
---version <tag>        Install or switch to a specific release (for example v0.1.6-s4nsnf)\n  \
+--version <tag>        Install or switch to a specific release (for example v0.1.7g1)\n  \
 --channel <name>       stable, prerelease, or auto (default: auto)\n  \
 --yes, -y              Do not ask for confirmation\n  \
 --from <archive>       Install from a local release archive (no network)\n  \
@@ -266,9 +403,8 @@ fn run_command_capture(program: &str, args: &[&str], context: &str) -> Result<Ve
 }
 
 fn fetch_releases() -> Result<Vec<Release>, String> {
-    let body = run_command_capture(
-        "curl",
-        &[
+    let output = Command::new("curl")
+        .args([
             "-fsSL",
             "--retry",
             "3",
@@ -277,10 +413,32 @@ fn fetch_releases() -> Result<Vec<Release>, String> {
             "-H",
             "Accept: application/vnd.github+json",
             RELEASES_URL,
-        ],
-        "Could not query GitHub Releases",
-    )?;
-    let text = String::from_utf8(body).map_err(|_| "Release list is not valid UTF-8.".to_string())?;
+        ])
+        .output()
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                "Could not query GitHub Releases: 'curl' was not found on PATH. Install curl and try again.".to_string()
+            } else {
+                format!("Could not query GitHub Releases: could not start curl: {error}")
+            }
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("");
+        return Err(if detail.is_empty() {
+            "Could not query GitHub Releases: the network request failed. Check your connection and try again.".to_string()
+        } else {
+            format!(
+                "Could not query GitHub Releases: {detail}. Check your connection and try again."
+            )
+        });
+    }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|_| "Release list is not valid UTF-8.".to_string())?;
     parse_releases(&text)
 }
 
@@ -336,16 +494,33 @@ fn newest_release<'a>(items: Vec<&'a Release>) -> Option<&'a Release> {
 }
 
 fn select_release(releases: &[Release], channel: Channel) -> Option<&Release> {
-    let stable: Vec<&Release> = releases
+    let stable: Vec<&Release> = releases.iter().filter(|r| r.is_stable()).collect();
+    let prerelease: Vec<&Release> = releases
         .iter()
-        .filter(|r| !r.prerelease && !r.version.is_prerelease())
+        .filter(|r| !r.is_unstable_tag() && r.is_prerelease_or_marked())
         .collect();
-    let prerelease: Vec<&Release> = releases.iter().filter(|r| r.prerelease).collect();
     match channel {
         Channel::Stable => newest_release(stable),
         Channel::Prerelease => newest_release(prerelease),
         Channel::Auto => newest_release(stable).or_else(|| newest_release(prerelease)),
     }
+}
+
+/// Find one release by tag or SemVer text. Equivalent spellings such as
+/// `0.1.7-g1` and `v0.1.7g1` resolve to the same release.
+fn find_release<'a>(releases: &'a [Release], requested: &str) -> Result<&'a Release, String> {
+    let wanted = SemVer::parse(requested)?;
+    let release = releases
+        .iter()
+        .find(|release| release.version == wanted)
+        .ok_or_else(|| format!("Release '{requested}' was not found in {REPO}."))?;
+    if release.is_unstable_tag() {
+        return Err(format!(
+            "Release '{}' is an unstable build (ns/nf tags are not published as GitHub Releases).",
+            release.tag
+        ));
+    }
+    Ok(release)
 }
 
 /// Map an OS and a Rust architecture name to a release asset name.
@@ -825,13 +1000,9 @@ fn confirm(question: &str) -> bool {
 fn run_check(options: &Options) -> Result<(), String> {
     let installed = SemVer::parse(INSTALLED_VERSION)?;
     let releases = fetch_releases()?;
-    let latest: SemVer = if let Some(requested) = options.version.as_deref() {
-        let wanted = SemVer::parse(requested)?;
-        releases
-            .iter()
-            .find(|release| release.version == wanted)
-            .map(|release| release.version.clone())
-            .ok_or_else(|| format!("Release '{requested}' was not found in {REPO}."))?
+    let (tag, latest) = if let Some(requested) = options.version.as_deref() {
+        let release = find_release(&releases, requested)?;
+        (release.tag.clone(), release.version.clone())
     } else {
         let selected = select_release(&releases, options.channel).ok_or_else(|| {
             format!(
@@ -846,22 +1017,21 @@ fn run_check(options: &Options) -> Result<(), String> {
                 selected.tag
             );
         }
-        selected.version.clone()
+        (selected.tag.clone(), selected.version.clone())
     };
     println!("Installed: {installed}");
-    println!("Latest ({}): {latest}", options.channel.label());
+    println!("Channel: {}", options.channel.label());
+    if options.version.is_some() {
+        println!("Requested: {tag} ({latest})");
+    } else {
+        println!("Latest ({}): {tag} ({latest})", options.channel.label());
+    }
     if latest > installed {
-        println!("Update available: {installed} -> {latest}");
+        println!("Update available: {installed} -> {tag} ({latest})");
     } else {
         println!("Lama is up to date.");
     }
     Ok(())
-}
-
-impl Release {
-    fn is_prerelease_or_marked(&self) -> bool {
-        self.prerelease || self.version.is_prerelease()
-    }
 }
 
 fn run_update(options: &Options) -> Result<(), String> {
@@ -918,11 +1088,7 @@ fn run_update(options: &Options) -> Result<(), String> {
         } else {
             let releases = fetch_releases()?;
             let release = if let Some(requested) = options.version.as_deref() {
-                let wanted = SemVer::parse(requested)?;
-                releases
-                    .iter()
-                    .find(|release| release.version == wanted)
-                    .ok_or_else(|| format!("Release '{requested}' was not found in {REPO}."))?
+                find_release(&releases, requested)?
             } else {
                 let selected = select_release(&releases, options.channel).ok_or_else(|| {
                     format!(
@@ -948,7 +1114,7 @@ fn run_update(options: &Options) -> Result<(), String> {
                     release.version
                 ));
             }
-            let version_text = release.version.to_string();
+            let version_text = release.asset_version().to_string();
             let asset_name = platform_asset_name(&version_text)?;
             let asset_url = release.asset_url(&asset_name).ok_or_else(|| {
                 format!(
@@ -1081,6 +1247,116 @@ mod tests {
             let right = SemVer::parse(pair[1]).unwrap();
             assert!(left < right, "{} should be < {}", pair[0], pair[1]);
         }
+    }
+
+    fn make_release(tag: &str, prerelease: bool) -> Release {
+        Release {
+            tag: tag.to_string(),
+            version: SemVer::parse(tag).unwrap(),
+            prerelease,
+            assets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn parses_compact_and_hyphenated_tags() {
+        let compact = SemVer::parse("v0.1.7g1").unwrap();
+        assert_eq!((compact.major, compact.minor, compact.patch), (0, 1, 7));
+        assert_eq!(compact.pre, vec!["g", "1"]);
+        assert_eq!(compact.to_string(), "0.1.7-g1");
+        assert!(compact.is_prerelease());
+
+        assert_eq!(SemVer::parse("v0.1.7b1").unwrap().pre, vec!["b", "1"]);
+        assert_eq!(SemVer::parse("v0.1.7a1").unwrap().pre, vec!["a", "1"]);
+        assert_eq!(
+            SemVer::parse("v0.1.7g1nf").unwrap().pre,
+            vec!["g", "1", "nf"]
+        );
+        assert_eq!(
+            SemVer::parse("v0.1.7a2nsnf").unwrap().pre,
+            vec!["a", "2", "nsnf"]
+        );
+        assert_eq!(
+            SemVer::parse("v0.1.6-s4nsnf").unwrap().pre,
+            vec!["s", "4", "nsnf"]
+        );
+        assert_eq!(SemVer::parse("v0.1.7-g1").unwrap().pre, vec!["g", "1"]);
+        assert!(SemVer::parse("v0.1.7").unwrap().pre.is_empty());
+        assert!(SemVer::parse("v0.1.6").unwrap().pre.is_empty());
+        assert!(SemVer::parse("v0.1.7x").is_err());
+        assert!(SemVer::parse("v1.2").is_err());
+    }
+
+    #[test]
+    fn cargo_version_equals_compact_tag() {
+        let installed = SemVer::parse("0.1.7-g1").unwrap();
+        let tagged = SemVer::parse("v0.1.7g1").unwrap();
+        assert_eq!(installed, tagged);
+        assert!(!(tagged > installed));
+        assert_eq!(installed.to_string(), "0.1.7-g1");
+    }
+
+    #[test]
+    fn stage_tag_ordering() {
+        let ordered = [
+            "v0.1.7a1",
+            "v0.1.7b1",
+            "v0.1.7g1",
+            "v0.1.7g2",
+            "v0.1.7g10",
+            "v0.1.7",
+            "v0.1.8a1",
+        ];
+        for pair in ordered.windows(2) {
+            let left = SemVer::parse(pair[0]).unwrap();
+            let right = SemVer::parse(pair[1]).unwrap();
+            assert!(left < right, "{} should be < {}", pair[0], pair[1]);
+        }
+    }
+
+    #[test]
+    fn channel_selection_respects_prerelease_and_unstable_policy() {
+        let releases = vec![
+            make_release("v0.1.6", false),
+            make_release("v0.1.7a1", true),
+            make_release("v0.1.7g1", true),
+            make_release("v0.1.7g2nf", true),
+        ];
+        let stable = select_release(&releases, Channel::Stable).unwrap();
+        assert_eq!(stable.tag, "v0.1.6");
+        let prerelease = select_release(&releases, Channel::Prerelease).unwrap();
+        assert_eq!(prerelease.tag, "v0.1.7g1");
+        let auto = select_release(&releases, Channel::Auto).unwrap();
+        assert_eq!(auto.tag, "v0.1.6");
+
+        // Version text alone marks a release as prerelease even if GitHub's flag is false.
+        let only_prerelease = vec![make_release("v0.1.7b1", false)];
+        assert!(select_release(&only_prerelease, Channel::Stable).is_none());
+        assert_eq!(
+            select_release(&only_prerelease, Channel::Prerelease)
+                .unwrap()
+                .tag,
+            "v0.1.7b1"
+        );
+        assert_eq!(
+            select_release(&only_prerelease, Channel::Auto)
+                .unwrap()
+                .tag,
+            "v0.1.7b1"
+        );
+
+        let only_unstable = vec![make_release("v0.1.7g1nf", true)];
+        assert!(select_release(&only_unstable, Channel::Prerelease).is_none());
+        assert!(select_release(&only_unstable, Channel::Auto).is_none());
+    }
+
+    #[test]
+    fn release_lookup_accepts_semver_alias() {
+        let releases = vec![make_release("v0.1.7g1", true)];
+        assert_eq!(find_release(&releases, "0.1.7-g1").unwrap().tag, "v0.1.7g1");
+        assert_eq!(find_release(&releases, "v0.1.7g1").unwrap().tag, "v0.1.7g1");
+        let unstable = vec![make_release("v0.1.7g1nf", true)];
+        assert!(find_release(&unstable, "v0.1.7g1nf").is_err());
     }
 
     #[test]

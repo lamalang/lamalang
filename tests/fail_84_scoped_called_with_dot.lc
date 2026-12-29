@@ -1,0 +1,18 @@
+// A #[scoped] method must be called with `obj::method()`, not `obj.method()`.
+struct ScopedCall -> {
+    public int32 value = 4;
+}
+
+impl ScopedCall -> {
+    #[scoped]
+    fn get() -> int32 {
+        return this.value;
+    }
+}
+
+fn main() -> int32 {
+    ScopedCall c;
+    return c.get();
+}
+
+// EXPECT_ERROR: is a #[scoped] method

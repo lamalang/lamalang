@@ -734,6 +734,10 @@ impl Parser {
                 Ok(Pattern::Struct { name: None, fields })
             }
             _ => {
+                if self.peek().kind == TokenKind::Underscore {
+                    self.advance();
+                    return Ok(Pattern::Identifier("_".to_string()));
+                }
                 let err = format!(
                     "Expected variable name or destructuring pattern, found {:?}",
                     self.peek().kind
@@ -1695,12 +1699,17 @@ fn match_destructure(
                                     .unwrap_or_else(|| "tuple".to_string()),
                             }
                         }
+                        // `_`-first patterns would otherwise collide on a
+                        // shared `__fl_tmp__` name across statements.
+                        static TMP_COUNTER: std::sync::atomic::AtomicUsize =
+                            std::sync::atomic::AtomicUsize::new(0);
                         let tmp_name = format!(
-                            "__fl_tmp_{}",
+                            "__fl_tmp_{}_{}",
                             patterns
                                 .first()
                                 .map(first_leaf_name)
-                                .unwrap_or_else(|| "tuple".to_string())
+                                .unwrap_or_else(|| "tuple".to_string()),
+                            TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                         );
                         results.push((tmp_name.clone(), Some(ret_ty), expr.clone()));
                         for (i, p) in patterns.iter().enumerate() {

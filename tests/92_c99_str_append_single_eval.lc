@@ -1,0 +1,12 @@
+// C99 `str +=` target is evaluated once, even through a side-effecting lvalue.
+import std::fmt::*;
+
+fn main() -> int32 {
+    str slots[] = ["a", "b", "c"];
+    int32 i = 0;
+    slots[i++] += "!";
+    println("index: ", i); // EXPECT: index: 1
+    println("first: ", slots[0]); // EXPECT: first: a!
+    println("second: ", slots[1]); // EXPECT: second: b
+    return 0;
+}

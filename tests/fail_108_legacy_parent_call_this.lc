@@ -1,0 +1,31 @@
+// Fail Test: legacy Parent::method(this) base-call form is rejected.
+// Base calls must use super.method(...), which binds `this` implicitly.
+struct Base -> {
+    public int32 v = 0;
+}
+
+impl Base -> {
+    fn get_value() -> int32 {
+        return this.v;
+    }
+}
+
+#[extend(Base)]
+struct Child -> {
+    public int32 extra = 0;
+}
+
+impl Child -> {
+    #[override]
+    fn get_value() -> int32 {
+        return Base::get_value(this) + 1;
+    }
+}
+
+fn main() -> int32 {
+    Child c;
+    c.v = 5;
+    return c.get_value();
+}
+
+// EXPECT_ERROR: is an instance method of 'Base'

@@ -1314,8 +1314,10 @@ impl SemanticAnalyzer {
 
         if !self.types_are_compatible(target_type, expr_type) {
             return Err(format!(
-                "Semantic Error: Cannot assign '{}' to type '{}'",
-                expr_type, target_type
+                "Semantic Error: Cannot assign '{}' to type '{}' (target `{}`)",
+                expr_type,
+                target_type,
+                _target.as_str()
             ));
         }
         Ok(())

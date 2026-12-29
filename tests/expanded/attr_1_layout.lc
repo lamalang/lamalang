@@ -1,4 +1,5 @@
 // Golden fixture: #[repr(C)] / #[packed] / #[extern_name] lowering.
+// EXPECT_EXIT: 5
 #[repr(C)]
 #[packed]
 struct LayoutProbe -> {

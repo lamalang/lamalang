@@ -95,5 +95,5 @@ The [prelude](stdlib/std.md) loads automatically. A directory module re-exports 
 
 | Module | Status |
 | --- | --- |
-| [`std::color`](stdlib/color.md) | **Planned** — placeholder with no public API. The only Planned module. |
+| [`std::color`](stdlib/color.md) | `std::color::*` | `struct Color` (RGB fields, `is_reset`), associated `RESET`/`BLACK`/`RED`/`GREEN`/`YELLOW`/`BLUE`/`MAGENTA`/`CYAN`/`WHITE`, `handle display`, `to_ansi()`, `paint()`; no imports |
 | [`std::coroutine`](stdlib/coroutine.md) | **Paused / Discontinued** — early `go` struct, not part of the stable API. |

@@ -51,6 +51,7 @@ pub fn fn_value(decl: &Decl) -> Option<FunctionValue> {
             ..
         } => Some(FunctionValue {
             name: name.clone(),
+            namespace: None,
             generics: generics.clone(),
             params: params.clone(),
             body: body.clone(),
@@ -66,6 +67,7 @@ pub fn fn_value(decl: &Decl) -> Option<FunctionValue> {
             ..
         } => Some(FunctionValue {
             name: name.clone(),
+            namespace: None,
             generics: Vec::new(),
             params: Vec::new(),
             body: statements.clone(),
@@ -95,11 +97,19 @@ fn register_fn_list(
     decls: &[Decl],
     generics: &[BaseType],
 ) {
+    let type_key = if type_name == "array"
+        && generics.len() == 1
+        && !matches!(generics[0], BaseType::GenericParam(_))
+    {
+        format!("array<{}>", generics[0].as_str())
+    } else {
+        base_type_name(type_name).to_string()
+    };
     for decl in decls {
         if let Some(mut function) = fn_value(decl) {
             function.generics.extend_from_slice(generics);
             methods
-                .entry(format!("{}::{}", base_type_name(type_name), function.name))
+                .entry(format!("{}::{}", type_key, function.name))
                 .or_default()
                 .push(function);
         }
@@ -107,12 +117,31 @@ fn register_fn_list(
 }
 
 impl ProgramTables {
-    pub fn collect(main: &[Stmt], modules: &[Vec<Stmt>]) -> Rc<Self> {
+    pub fn collect(main: &[Stmt], modules: &[(String, Vec<Stmt>)]) -> Rc<Self> {
         let mut tables = Self::default();
-        for statements in modules.iter() {
+        for (module_name, statements) in modules {
+            // Namespace keys for this module: the full `a::b::mod` path
+            // plus the short last segment (`mod`) so both
+            // `a::b::mod::f()` and `mod::f()` resolve. Functions also keep
+            // a bare-name entry for unqualified cross-module calls; calls
+            // inside the module prefer the qualified key first.
+            let segs: Vec<String> = module_name
+                .split('/')
+                .map(|s| s.replace('-', "_"))
+                .collect();
+            let mut keys: Vec<String> = Vec::new();
+            let full = segs.join("::");
+            if !full.is_empty() {
+                keys.push(full.clone());
+            }
+            if let Some(last) = segs.last()
+                && last != &full
+            {
+                keys.push(last.clone());
+            }
             for statement in statements {
                 if let Stmt::Declaration(decl) = statement {
-                    tables.register(decl);
+                    tables.register_module_decl(decl, &keys);
                     if matches!(decl, Decl::VarDecl { .. } | Decl::ArrayDecl { .. }) {
                         tables.global_declarations.push(decl.clone());
                     }
@@ -128,6 +157,33 @@ impl ProgramTables {
             }
         }
         Rc::new(tables)
+    }
+
+    /// Registers one module-level declaration. Functions/blocks get a
+    /// qualified entry per namespace key plus one bare-name entry;
+    /// everything else defers to [`Self::register`].
+    fn register_module_decl(&mut self, decl: &Decl, namespaces: &[String]) {
+        match decl {
+            Decl::FnDecl { .. } | Decl::BlockDecl { .. } => {
+                if let Some(mut function) = fn_value(decl) {
+                    function.namespace = namespaces.first().cloned();
+                    for ns in namespaces {
+                        let qualified = format!("{ns}::{}", function.name);
+                        let mut qualified_fn = function.clone();
+                        qualified_fn.name = qualified.clone();
+                        self.functions
+                            .entry(qualified)
+                            .or_default()
+                            .push(qualified_fn);
+                    }
+                    self.functions
+                        .entry(function.name.clone())
+                        .or_default()
+                        .push(function);
+                }
+            }
+            _ => self.register(decl),
+        }
     }
 
     fn register(&mut self, decl: &Decl) {
@@ -279,6 +335,7 @@ impl ProgramTables {
             match decl {
                 Decl::FnDecl { name, .. } | Decl::BlockDecl { name, .. } => {
                     if let Some(mut function) = fn_value(decl) {
+                        function.namespace = Some(namespace.to_string());
                         let qualified_name = format!("{namespace}::{name}");
                         function.name = qualified_name.clone();
                         self.functions
@@ -330,10 +387,15 @@ impl ProgramTables {
             format!("${}", method_name.trim_start_matches('$')),
         ];
         for alias in aliases {
-            for key in [
-                format!("{}::{}", base, alias),
-                format!("{}::{}", type_name, alias),
-            ] {
+            let mut keys = Vec::new();
+            if type_name != base {
+                keys.push(format!("{}::{}", type_name, alias));
+            }
+            let base_key = format!("{}::{}", base, alias);
+            if !keys.contains(&base_key) {
+                keys.push(base_key);
+            }
+            for key in keys {
                 if let Some(candidates) = self.methods.get(&key) {
                     out.extend(candidates.iter().cloned());
                 }

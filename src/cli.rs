@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Write, stdin, stdout};
 use std::path::{Path, PathBuf};
-use std::process::{Command, exit};
+use std::process::{Command, Stdio, exit};
 
 use crate::project::{
     DependencyRegistry, GlobalConfig, KnownDependency, LamaManifest, ProjectType,
@@ -31,7 +31,8 @@ SUBCOMMANDS:
     init [--type bin|lib] [-y]         Initialize a Lama package in current directory
     run [SCRIPT|FILE] [ARGS...]        Run project entry point, named script, or specific source file
     build [FILE] [OPTIONS]             Compile project or source file without executing
-    test                               Discover and run all project tests in tests/
+    test [OPTIONS]                     Discover and run all project tests in tests/
+    check [FILE] [OPTIONS]             Parse and semantically check without code generation
     clean [PATH]                       Delete build/ directory and cached build artifacts
     lib <list|add|remove> [PATH]       Manage compiler-wide global library search paths
     registry <list|add|import> [...]   Manage known package registry and dependency URLs
@@ -87,6 +88,8 @@ EXAMPLES:
     lama run -- arg1 arg2
     lama build
     lama test
+    lama test -b c99 --filter list
+    lama check src/main.lc
     lama lib add C:/libs/my_shared_lib
     lama lib list
     lama update --check
@@ -97,30 +100,161 @@ EXAMPLES:
     );
 }
 
+fn collect_test_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let read_dir = match fs::read_dir(dir) {
+        Ok(read_dir) => read_dir,
+        Err(_) => return,
+    };
+    let mut entries: Vec<PathBuf> = read_dir.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    for path in entries {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            // Never scan generated build directories or hidden folders.
+            if name == "build" || name == "target" || name.starts_with('.') {
+                continue;
+            }
+            collect_test_files(&path, out);
+        } else if path.is_file() {
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+            if ext == "lc" || ext == "fast" || ext == "fs" {
+                out.push(path);
+            }
+        }
+    }
+}
+
+fn test_directives(
+    content: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>, Vec<i32>) {
+    let mut expect = Vec::new();
+    let mut expect_error = Vec::new();
+    let mut compiler_expect = Vec::new();
+    let mut inputs = Vec::new();
+    let mut expect_exit = Vec::new();
+    let mut in_block_comment = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.contains("/*") {
+            in_block_comment = true;
+        }
+        if trimmed.contains("*/") {
+            in_block_comment = false;
+            continue;
+        }
+        if in_block_comment {
+            continue;
+        }
+        if let Some(idx) = line.find("// EXPECT_ERROR:") {
+            expect_error.push(line[idx + "// EXPECT_ERROR:".len()..].trim().to_string());
+        }
+        if let Some(idx) = line.find("// EXPECT:") {
+            expect.push(line[idx + "// EXPECT:".len()..].trim().to_string());
+        }
+        if let Some(idx) = line.find("// COMPILER_EXPECT:") {
+            compiler_expect.push(line[idx + "// COMPILER_EXPECT:".len()..].trim().to_string());
+        }
+        if let Some(idx) = line.find("// INPUT:") {
+            inputs.push(line[idx + "// INPUT:".len()..].trim().to_string());
+        }
+        if let Some(idx) = line.find("// EXPECT_EXIT:") {
+            if let Ok(code) = line[idx + "// EXPECT_EXIT:".len()..]
+                .trim()
+                .parse::<i32>()
+            {
+                expect_exit.push(code);
+            }
+        }
+    }
+    (expect, expect_error, compiler_expect, inputs, expect_exit)
+}
+
+fn missing_expected_output_line(output: &str, expected: &[String]) -> Option<String> {
+    let actual_lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut expected_idx = 0;
+    for actual in actual_lines {
+        if expected_idx < expected.len() && actual == expected[expected_idx] {
+            expected_idx += 1;
+        }
+    }
+    expected.get(expected_idx).cloned()
+}
+
+fn run_command_with_input(
+    mut command: Command,
+    input: Option<&str>,
+) -> std::io::Result<std::process::Output> {
+    command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    if let Some(data) = input
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let _ = stdin.write_all(data.as_bytes());
+    }
+    child.wait_with_output()
+}
+
 #[allow(clippy::result_unit_err)]
-pub fn run_project_tests(project_root: &Path) -> Result<(), ()> {
-    let tests_dir = project_root.join("tests");
+pub fn run_project_tests(
+    tests_dir: &Path,
+    project_root: &Path,
+    backend: &str,
+    filter: Option<&str>,
+) -> Result<(), ()> {
+    let tests_dir = tests_dir.to_path_buf();
     if !tests_dir.exists() {
         println!("No tests directory found at '{}'.", tests_dir.display());
         return Ok(());
     }
 
-    let mut entries: Vec<PathBuf> = match fs::read_dir(&tests_dir) {
-        Ok(read_dir) => read_dir
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
-                    (ext == "lc" || ext == "fast" || ext == "fs") && p.is_file()
-                } else {
-                    false
-                }
-            })
-            .collect(),
-        Err(e) => {
-            eprintln!("Failed to read tests directory: {}", e);
-            return Err(());
-        }
-    };
+    let mut entries: Vec<PathBuf> = Vec::new();
+    collect_test_files(&tests_dir, &mut entries);
+    entries.retain(|path| {
+        let content = fs::read_to_string(path).unwrap_or_default();
+        let support_only = content
+            .lines()
+            .any(|line| line.trim() == "// TEST_SUPPORT_ONLY");
+        let has_main = content
+            .lines()
+            .any(|line| line.contains("fn main") || line.contains("fn main("));
+        !support_only && has_main
+    });
+    if let Some(pattern) = filter {
+        entries.retain(|path| {
+            let rel = path
+                .strip_prefix(&tests_dir)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            rel.contains(pattern)
+        });
+    }
+    // The Cranelift backend is experimental and excluded from default
+    // `lama test` runs; it still runs under `-b cranelift` or when the
+    // test root itself is tests/cranelift.
+    let explicit_cranelift_dir =
+        tests_dir.file_name().and_then(|n| n.to_str()) == Some("cranelift");
+    if backend != "cranelift" && !explicit_cranelift_dir {
+        entries.retain(|path| {
+            let rel = path
+                .strip_prefix(&tests_dir)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            !rel.starts_with("cranelift/")
+        });
+    }
 
     if entries.is_empty() {
         println!("No test files found in '{}'.", tests_dir.display());
@@ -129,67 +263,206 @@ pub fn run_project_tests(project_root: &Path) -> Result<(), ()> {
 
     entries.sort();
 
+    let backend = match backend {
+        "i" | "interp" => "interpreter",
+        other => other,
+    };
+
     println!("\n=== Running Lama Project Tests ===");
     println!(
-        "Found {} test(s) in {}\n",
+        "Backend: {}\nFound {} test(s) in {}\n",
+        backend,
         entries.len(),
         tests_dir.display()
     );
 
     let self_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lama"));
+    let build_dir = project_root.join("build").join("lama_test");
     let mut passed = 0;
     let mut failed = 0;
 
     for test_path in entries {
         let file_name = test_path.file_name().unwrap_or_default().to_string_lossy();
-        let stem = test_path.file_stem().unwrap_or_default().to_string_lossy();
-        print!("--> Running test: {} ... ", file_name);
+        let display_name = test_path
+            .strip_prefix(&tests_dir)
+            .unwrap_or(&test_path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        print!("--> Running test: {} ... ", display_name);
         let _ = stdout().flush();
 
-        let build_dir = project_root.join("build");
-        let _ = fs::create_dir_all(&build_dir);
-        let test_bin = build_dir.join(format!("{}.exe", stem));
+        let content = fs::read_to_string(&test_path).unwrap_or_default();
+        let (expect, expect_error, compiler_expect, input_lines, expect_exit) =
+            test_directives(&content);
+        let should_fail = file_name.starts_with("fail_")
+            || file_name.starts_with("fail-")
+            || file_name.contains("_fail_")
+            || file_name.contains("fail")
+            || !expect_error.is_empty();
+        let input_data = if input_lines.is_empty() {
+            None
+        } else {
+            Some(input_lines.join("\n") + "\n")
+        };
+        let input_data = input_data.as_deref();
 
-        let compile_output = Command::new(&self_exe)
-            .arg(&test_path)
-            .arg("-o")
-            .arg(&test_bin)
-            .output();
+        let mut failure: Option<String> = None;
 
-        match compile_output {
-            Ok(out) if out.status.success() => {
-                let run_output = Command::new(&test_bin).output();
-                match run_output {
-                    Ok(r_out) if r_out.status.success() => {
-                        println!("PASSED");
-                        passed += 1;
-                    }
-                    Ok(r_out) => {
-                        println!("FAILED (runtime exit code: {:?})", r_out.status.code());
-                        let stderr = String::from_utf8_lossy(&r_out.stderr);
-                        if !stderr.trim().is_empty() {
-                            eprintln!("    Stderr: {}", stderr.trim());
+        if backend == "interpreter" {
+            let mut cmd = Command::new(&self_exe);
+            cmd.arg("run")
+                .arg(&test_path)
+                .arg("--backend")
+                .arg("interpreter");
+            match run_command_with_input(cmd, input_data) {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                    if should_fail {
+                        let combined = format!("{}\n{}", stdout, stderr);
+                        if out.status.success() {
+                            failure = Some(format!(
+                                "expected failure but succeeded\nStdout:\n{}",
+                                stdout.trim()
+                            ));
+                        } else if let Some(missing) = expect_error
+                            .iter()
+                            .find(|expected| !combined.contains(expected.as_str()))
+                        {
+                            failure = Some(format!(
+                                "missing expected error '{}'\nStderr:\n{}",
+                                missing,
+                                stderr.trim()
+                            ));
                         }
-                        failed += 1;
-                    }
-                    Err(e) => {
-                        println!("FAILED to execute binary: {}", e);
-                        failed += 1;
+                    } else {
+                        let exit_ok = if let Some(&want) = expect_exit.first() {
+                            out.status.code() == Some(want)
+                        } else {
+                            out.status.success()
+                        };
+                        if !exit_ok {
+                            failure = Some(format!(
+                                "unexpected failure (exit {:?})\nStderr:\n{}",
+                                out.status.code(),
+                                stderr.trim()
+                            ));
+                        } else if let Some(missing) =
+                            missing_expected_output_line(&stdout, &expect)
+                        {
+                            failure = Some(format!(
+                                "output mismatch; expected '{}'\nActual Output:\n{}",
+                                missing,
+                                stdout.trim()
+                            ));
+                        } else if let Some(missing) =
+                            missing_expected_output_line(&stdout, &compiler_expect)
+                        {
+                            failure = Some(format!(
+                                "compiler output mismatch; expected '{}'\nCompiler Output:\n{}",
+                                missing,
+                                stdout.trim()
+                            ));
+                        }
                     }
                 }
+                Err(e) => failure = Some(format!("failed to run compiler: {}", e)),
             }
-            Ok(out) => {
-                println!("FAILED to compile");
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                if !stderr.trim().is_empty() {
-                    eprintln!("    Compiler error: {}", stderr.trim());
+        } else {
+            let rel_stem = test_path
+                .strip_prefix(&tests_dir)
+                .unwrap_or(&test_path)
+                .with_extension("")
+                .to_string_lossy()
+                .replace(['\\', '/', ':', ' '], "_");
+            let _ = fs::create_dir_all(&build_dir);
+            let test_bin = build_dir.join(format!(
+                "{}{}",
+                rel_stem,
+                if cfg!(windows) { ".exe" } else { "" }
+            ));
+            let mut cmd = Command::new(&self_exe);
+            cmd.arg(&test_path)
+                .arg("-b")
+                .arg(backend)
+                .arg("-o")
+                .arg(&test_bin);
+            match run_command_with_input(cmd, None) {
+                Ok(compile) => {
+                    let compile_out = String::from_utf8_lossy(&compile.stdout).to_string();
+                    let compile_err = String::from_utf8_lossy(&compile.stderr).to_string();
+                    if should_fail {
+                        let combined = format!("{}\n{}", compile_out, compile_err);
+                        if compile.status.success() {
+                            failure = Some(format!(
+                                "expected failure but compilation succeeded\nStdout:\n{}",
+                                compile_out.trim()
+                            ));
+                        } else if let Some(missing) = expect_error
+                            .iter()
+                            .find(|expected| !combined.contains(expected.as_str()))
+                        {
+                            failure = Some(format!(
+                                "missing expected error '{}'\nStderr:\n{}",
+                                missing,
+                                compile_err.trim()
+                            ));
+                        }
+                    } else if !compile.status.success() {
+                        failure = Some(format!(
+                            "failed to compile (exit {:?})\nStderr:\n{}",
+                            compile.status.code(),
+                            compile_err.trim()
+                        ));
+                    } else if let Some(missing) =
+                        missing_expected_output_line(&compile_out, &compiler_expect)
+                    {
+                        failure = Some(format!(
+                            "compiler output mismatch; expected '{}'\nCompiler Output:\n{}",
+                            missing,
+                            compile_out.trim()
+                        ));
+                    } else {
+                        match run_command_with_input(Command::new(&test_bin), input_data) {
+                            Ok(run) => {
+                                let run_out = String::from_utf8_lossy(&run.stdout).to_string();
+                                let run_err = String::from_utf8_lossy(&run.stderr).to_string();
+                                let exit_ok = if let Some(&want) = expect_exit.first() {
+                                    run.status.code() == Some(want)
+                                } else {
+                                    run.status.success()
+                                };
+                                if !exit_ok {
+                                    failure = Some(format!(
+                                        "runtime failure (exit {:?})\nStderr:\n{}",
+                                        run.status.code(),
+                                        run_err.trim()
+                                    ));
+                                } else if let Some(missing) =
+                                    missing_expected_output_line(&run_out, &expect)
+                                {
+                                    failure = Some(format!(
+                                        "output mismatch; expected '{}'\nActual Output:\n{}",
+                                        missing,
+                                        run_out.trim()
+                                    ));
+                                }
+                            }
+                            Err(e) => failure = Some(format!("failed to run test binary: {}", e)),
+                        }
+                    }
                 }
-                failed += 1;
+                Err(e) => failure = Some(format!("failed to run compiler: {}", e)),
             }
-            Err(e) => {
-                println!("FAILED to run compiler: {}", e);
-                failed += 1;
-            }
+        }
+
+        if let Some(reason) = failure {
+            println!("FAILED");
+            eprintln!("    {}", reason.trim());
+            failed += 1;
+        } else {
+            println!("PASSED");
+            passed += 1;
         }
     }
 
@@ -216,7 +489,11 @@ const SUBCOMMAND_HELP: &[(&str, &str)] = &[
     ),
     (
         "test",
-        "Usage: lama test\n\nDiscover and run all project tests in tests/.",
+        "Usage: lama test [OPTIONS]\n\nOptions:\n  -b, --backend <BACKEND>   Run tests on cpp, c99, or interpreter (default: interpreter)\n  --filter <PATTERN>        Run only tests whose relative path contains PATTERN\n  --dir <PATH>              Test root directory (default: tests/)\n\nDiscover and run all project tests in tests/ recursively. Honors // EXPECT: and // EXPECT_ERROR: directives.",
+    ),
+    (
+        "check",
+        "Usage: lama check [FILE] [OPTIONS]\n\nParse and semantically check a source file or project without generating code or binaries.",
     ),
     (
         "clean",
@@ -274,7 +551,8 @@ pub fn handle_subcommands(args: &[String]) -> bool {
     if args[2..].iter().any(|arg| is_help_flag(arg)) {
         let known = first == "update"
             || SUBCOMMAND_HELP.iter().any(|(command, _)| *command == first)
-            || first == "add";
+            || first == "add"
+            || first == "check";
         if known {
             print_subcommand_help(first);
             return true;
@@ -668,8 +946,40 @@ pub fn handle_subcommands(args: &[String]) -> bool {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let project_root = LamaManifest::find_in_dir_or_parents(&cwd)
             .map(|(_, root)| root)
-            .unwrap_or(cwd);
-        if run_project_tests(&project_root).is_err() {
+            .unwrap_or_else(|| cwd.clone());
+        let mut backend = "interpreter".to_string();
+        let mut filter: Option<String> = None;
+        let mut dir: Option<PathBuf> = None;
+        let mut idx = 2;
+        while idx < args.len() {
+            let arg = args[idx].as_str();
+            if (arg == "-b" || arg == "--backend") && idx + 1 < args.len() {
+                backend = args[idx + 1].clone();
+                idx += 2;
+            } else if let Some(value) = arg.strip_prefix("--backend=") {
+                backend = value.to_string();
+                idx += 1;
+            } else if arg == "--filter" && idx + 1 < args.len() {
+                filter = Some(args[idx + 1].clone());
+                idx += 2;
+            } else if let Some(value) = arg.strip_prefix("--filter=") {
+                filter = Some(value.to_string());
+                idx += 1;
+            } else if arg == "--dir" && idx + 1 < args.len() {
+                let p = PathBuf::from(&args[idx + 1]);
+                dir = Some(if p.is_absolute() { p } else { cwd.join(p) });
+                idx += 2;
+            } else if let Some(value) = arg.strip_prefix("--dir=") {
+                let p = PathBuf::from(value);
+                dir = Some(if p.is_absolute() { p } else { cwd.join(p) });
+                idx += 1;
+            } else {
+                eprintln!("Unknown test option '{}'. Use 'lama help test'.", arg);
+                exit(1);
+            }
+        }
+        let tests_dir = dir.unwrap_or_else(|| project_root.join("tests"));
+        if run_project_tests(&tests_dir, &project_root, &backend, filter.as_deref()).is_err() {
             exit(1);
         }
         return true;
@@ -754,11 +1064,13 @@ pub struct CliOptions {
     pub run_args: Vec<String>,
     pub is_test_file: bool,
     pub is_module_project: bool,
+    pub check_only: bool,
 }
 
 pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
     let mut run_after_compile = false;
     let mut is_build_cmd = false;
+    let mut check_only = false;
     let mut i = 1;
 
     if args.len() > 1 && args[1] == "run" {
@@ -766,6 +1078,9 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
         i = 2;
     } else if args.len() > 1 && args[1] == "build" {
         is_build_cmd = true;
+        i = 2;
+    } else if args.len() > 1 && args[1] == "check" {
+        check_only = true;
         i = 2;
     }
 
@@ -938,7 +1253,7 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
         } else if Path::new("main.fs").exists() {
             eprintln!("Warning: legacy source extension '.fs' is deprecated; use '.lc'");
             ("main.fs".to_string(), None)
-        } else if run_after_compile || is_build_cmd {
+        } else if run_after_compile || is_build_cmd || check_only {
             eprintln!("Error: No Lama.toml project manifest found and no source file specified.");
             exit(1);
         } else {
@@ -958,21 +1273,11 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
     let backend = match requested_backend.as_str() {
         "i" | "interp" => "interpreter".to_string(),
         "native" => "cranelift".to_string(),
-        // A manifest backend is an explicit project policy (the scaffold
-        // currently records C++), so preserve it.  Standalone scripts and
-        // projects without a backend declaration default to the Value
-        // interpreter; native fallback remains available for unsupported
-        // interpreter features.
-        _ if !is_build_cmd
-            && !backend_explicit
-            && manifest
-                .as_ref()
-                .and_then(|manifest| manifest.package.backend.as_ref())
-                .is_none()
-            && (run_after_compile || custom_output.is_none()) =>
-        {
-            "interpreter".to_string()
-        }
+        // 'lama run' without an explicit -b/--backend always uses the Value
+        // interpreter, even when Lama.toml declares a native backend.
+        // 'lama build' and other commands keep the manifest backend
+        // (falling back to C++ when unset).
+        _ if run_after_compile && !backend_explicit => "interpreter".to_string(),
         _ => requested_backend,
     };
 
@@ -1044,5 +1349,6 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
         run_args,
         is_test_file,
         is_module_project,
+        check_only,
     })
 }

@@ -1,0 +1,18 @@
+// #[dot] and #[scoped] cannot be combined.
+struct ScopedDotBad -> {
+    public int32 value = 1;
+}
+
+impl ScopedDotBad -> {
+    #[dot]
+    #[scoped]
+    fn both() -> int32 {
+        return this.value;
+    }
+}
+
+fn main() -> int32 {
+    return 0;
+}
+
+// EXPECT_ERROR: '#[dot]' and '#[scoped]' cannot be combined

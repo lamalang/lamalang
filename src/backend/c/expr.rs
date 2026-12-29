@@ -266,7 +266,7 @@ impl C99Generator {
             } else {
                 "false".to_string()
             }),
-            Expr::LiteralChar(c) => Ok(format!("'{}'", escape_char(*c))),
+            Expr::LiteralChar(c) => Ok(char_literal_c(*c)),
             Expr::LiteralUChar(c) => Ok(format!("(uint32_t)0x{:X}u", c)),
             Expr::LiteralVoid => Ok("((void)0)".to_string()),
             Expr::LiteralUndefined => Ok("((void*)0)".to_string()),
@@ -1029,7 +1029,9 @@ impl C99Generator {
                     deduped.reverse();
                     return Ok(format!("({}){{{}}}", name, deduped.join(", ")));
                 }
-                if let Some(signature) = self.resolve_constructor_sig_args(&name, args).cloned() {
+                if let Some(signature) =
+                    self.resolve_constructor_sig_args_checked(&name, args)?.cloned()
+                {
                     self.note_called_speculative(&signature.c_name);
                     let mut arg_codes = vec![format!("&(({}){{0}})", name)];
                     arg_codes.extend(self.visit_call_args(args, Some(&signature), 1)?);
@@ -1105,7 +1107,7 @@ impl C99Generator {
                     lookup_names.push(name.clone());
                     for lookup in &lookup_names {
                         if let Some(signature) =
-                            self.resolve_constructor_sig_args(lookup, args).cloned()
+                            self.resolve_constructor_sig_args_checked(lookup, args)?.cloned()
                         {
                             self.note_called_speculative(&signature.c_name);
                             let struct_ct = type_ct.clone().unwrap_or_else(|| lookup.clone());
@@ -1329,13 +1331,14 @@ impl C99Generator {
         Ok((sig_params, ret_ty))
     }
 
-    /// Best-effort return-type inference for a lambda body: the type of the
-    /// last `return expr`, or `void` for a bare `return`.
+    /// Best-effort return-type inference for a lambda body: the explicit
+    /// return type or value of its trailing expression.
     fn infer_lambda_return_type(&self, body: &[Stmt]) -> Option<BaseType> {
         for stmt in body.iter().rev() {
             match stmt {
                 Stmt::ReturnStmt(Some(expr)) => return self.expr_type(expr),
                 Stmt::ReturnStmt(None) => return Some(BaseType::Void),
+                Stmt::ExpressionStmt(expr) => return self.expr_type(expr),
                 Stmt::Splice(inner) | Stmt::Block(inner) | Stmt::ThisBlock(inner) => {
                     if let Some(found) = self.infer_lambda_return_type(inner) {
                         return Some(found);
@@ -1345,6 +1348,60 @@ impl C99Generator {
             }
         }
         None
+    }
+
+    fn infer_lambda_return_type_with_params(
+        &self,
+        body: &[Stmt],
+        params: &std::collections::HashMap<String, BaseType>,
+    ) -> Option<BaseType> {
+        for stmt in body.iter().rev() {
+            match stmt {
+                Stmt::ReturnStmt(Some(expr)) | Stmt::ExpressionStmt(expr) => {
+                    return self.expr_type_with_params(expr, params);
+                }
+                Stmt::ReturnStmt(None) => return Some(BaseType::Void),
+                Stmt::Splice(inner) | Stmt::Block(inner) | Stmt::ThisBlock(inner) => {
+                    if let Some(found) = self.infer_lambda_return_type_with_params(inner, params) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn expr_type_with_params(
+        &self,
+        expr: &Expr,
+        params: &std::collections::HashMap<String, BaseType>,
+    ) -> Option<BaseType> {
+        match expr {
+            Expr::Identifier(name) => params
+                .get(name)
+                .cloned()
+                .or_else(|| self.expr_type(expr)),
+            Expr::BinaryOp {
+                operator,
+                left,
+                right,
+            } => {
+                let left_type = self.expr_type_with_params(left, params);
+                let right_type = self.expr_type_with_params(right, params);
+                if matches!(operator.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||") {
+                    Some(BaseType::Bool)
+                } else {
+                    numeric_binary_result_type(left_type.clone(), right_type)
+                        .or(left_type)
+                        .or_else(|| self.expr_type(expr))
+                }
+            }
+            Expr::UnaryOp { operator, .. } if operator == "!" => Some(BaseType::Bool),
+            Expr::UnaryOp { operand, .. } => self.expr_type_with_params(operand, params),
+            Expr::Cast { target_type, .. } => Some(target_type.clone()),
+            _ => self.expr_type(expr),
+        }
     }
 
     fn enum_variant_constructor(
@@ -1847,7 +1904,7 @@ impl C99Generator {
             ] {
                 if let Ok(c_name) = types::c_type(&kind)
                     && let Some(signature) =
-                        self.resolve_constructor_sig_args(&c_name, args).cloned()
+                        self.resolve_constructor_sig_args_checked(&c_name, args)?.cloned()
                 {
                     let mut arg_codes = vec![format!("&(({}){{0}})", c_name)];
                     arg_codes.extend(self.visit_call_args(args, Some(&signature), 1)?);
@@ -2018,14 +2075,14 @@ impl C99Generator {
             let obj_ty = self.expr_type(object);
             let method_sig = obj_ty
                 .as_ref()
-                .and_then(|t| self.find_method_sig(property, t))
+                .and_then(|t| self.find_method_sig_for_call(property, t, args))
                 .cloned();
             // UFCS fallback: `obj.prop(args)` where `prop` is a free
             // function whose first parameter accepts `obj` — mirrors the
             // semantic analyzer's UFCS pass and the C++ backend.
             if method_sig.is_none()
                 && let Some(obj_ty_ref) = obj_ty.as_ref()
-                && let Some(ufcs) = self.resolve_ufcs_sig(property, obj_ty_ref, args)
+                && let Some(ufcs) = self.resolve_ufcs_sig_checked(property, obj_ty_ref, args)?
             {
                 self.note_called_speculative(&ufcs.c_name);
                 let receiver = match ufcs.params.first() {
@@ -2202,7 +2259,8 @@ impl C99Generator {
             };
             if let (Some(ns_name), Some(prop_name)) = (ns_type_name, prop_ident)
                 && prop_name == "init"
-                && let Some(signature) = self.resolve_constructor_sig_args(ns_name, args).cloned()
+                && let Some(signature) =
+                    self.resolve_constructor_sig_args_checked(ns_name, args)?.cloned()
             {
                 let mut arg_codes = vec![format!("&(({}){{0}})", ns_name)];
                 arg_codes.extend(self.visit_call_args(args, Some(&signature), 1)?);
@@ -2263,13 +2321,19 @@ impl C99Generator {
             // the namespace whose last `__` segment matches (inner
             // `io::open` over module-level `std_io::open`), then fall back
             // to the any-namespace arity resolution.
-            if let Expr::Identifier(prop_name) = &**property
-                && let Some(signature) = self
-                    .resolve_qualified_fn_sig_typed(namespace, prop_name, args)
-                    .or_else(|| self.resolve_fn_sig_typed(prop_name, args))
-            {
-                let arg_codes = self.visit_call_args(args, Some(&signature), 0)?;
-                return Ok(format!("{}({})", signature.c_name, arg_codes.join(", ")));
+            if let Expr::Identifier(prop_name) = &**property {
+                let qualified = self.resolve_qualified_fn_sig_typed_checked(
+                    namespace, prop_name, args,
+                )?;
+                let signature = match qualified {
+                    Some(sig) => Some(sig),
+                    None => self.resolve_fn_sig_typed_checked(prop_name, args)?,
+                };
+                if let Some(signature) = signature {
+                    let arg_codes = self.visit_call_args(args, Some(&signature), 0)?;
+                    self.note_called_speculative(&signature.c_name);
+                    return Ok(format!("{}({})", signature.c_name, arg_codes.join(", ")));
+                }
             }
             let mut arg_codes = Vec::new();
             for a in args {
@@ -2298,7 +2362,9 @@ impl C99Generator {
             }
             lookups.push(type_name.clone());
             for lookup in &lookups {
-                if let Some(signature) = self.resolve_constructor_sig_args(lookup, args).cloned() {
+                if let Some(signature) =
+                    self.resolve_constructor_sig_args_checked(lookup, args)?.cloned()
+                {
                     self.note_called_speculative(&signature.c_name);
                     let storage = signature
                         .impl_target
@@ -2313,7 +2379,7 @@ impl C99Generator {
 
         // Regular function call (with type-aware overload resolution).
         if let Expr::Identifier(name) = callee
-            && let Some(signature) = self.resolve_fn_sig_typed(name, args)
+            && let Some(signature) = self.resolve_fn_sig_typed_checked(name, args)?
         {
             let arg_codes = self.visit_call_args(args, Some(&signature), 0)?;
             return Ok(format!("{}({})", signature.c_name, arg_codes.join(", ")));
@@ -2401,9 +2467,16 @@ impl C99Generator {
             let code = self.visit_expr(arg)?;
             values.push((code, value_type));
         }
-        let mut parts: Vec<String> = Vec::with_capacity(values.len() + 1);
+        let mut parts: Vec<String> = Vec::with_capacity(values.len() + 2);
+        let color_eprint = prefix == "fast_eprint";
+        if color_eprint {
+            parts.push("fast_eprint_begin()".to_string());
+        }
         for (code, ty) in &values {
             parts.push(self.clib_print_value_expr(code, ty, prefix)?);
+        }
+        if color_eprint {
+            parts.push("fast_eprint_end()".to_string());
         }
         if newline {
             parts.push(format!("{}_nl()", prefix));
@@ -2599,7 +2672,16 @@ impl C99Generator {
                 format!("{}_ptr((const void*)({}))", prefix, code)
             }
             BaseType::Array { base_type, .. } if matches!(base_type.as_ref(), BaseType::Char) => {
-                format!("{}_str((const char*)({}))", prefix, code)
+                // A `char[]` value is a length-headered C99 buffer, so the
+                // real length is safe to read and `fwrite` preserves embedded
+                // NUL bytes. `str` stays on `fputs` because it is a raw,
+                // unheadered `const char*` (see fmt boundary report).
+                self.runtime_helpers
+                    .insert(crate::backend::c::runtime::C99RuntimeHelper::Array);
+                format!(
+                    "({{\n                const char* __fl_p = (const char*)({});\n                {}_str_len(__fl_p, __fl_array_len((const void*)__fl_p));\n            }})",
+                    code, prefix
+                )
             }
             BaseType::Array { base_type, .. } if matches!(base_type.as_ref(), BaseType::UChar) => {
                 self.runtime_helpers
@@ -2891,6 +2973,113 @@ impl C99Generator {
     /// `obj_ty`. Candidate impl targets are the lowered C type name (which
     /// resolves monomorphized generics to their `__fl_*` name) and the
     /// written blueprint/struct name.
+    /// Method lookup that prefers the overload matching the call arity and
+    /// argument types (needed for overloaded parent/child methods that C99
+    /// lowers to distinct C names).
+    pub(crate) fn find_method_sig_for_call<'a>(
+        &'a self,
+        property: &str,
+        obj_ty: &BaseType,
+        args: &[Expr],
+    ) -> Option<&'a crate::backend::c::generator::FnSig> {
+        let mut targets: Vec<String> = Vec::new();
+        let push_candidates = |ty: &BaseType, targets: &mut Vec<String>| {
+            if let Ok(c_name) = types::c_type(ty) {
+                targets.push(c_name);
+            }
+            if let Some(name) = ty.blueprint_name() {
+                targets.push(name.to_string());
+            }
+        };
+        push_candidates(obj_ty, &mut targets);
+        if let BaseType::Array { base_type, .. } = obj_ty {
+            targets.push(crate::middle_end::monomorphize::array_impl_target_name(
+                base_type,
+            ));
+        }
+        match obj_ty {
+            BaseType::Str => targets.push(crate::middle_end::monomorphize::array_impl_target_name(
+                &BaseType::Char,
+            )),
+            BaseType::UStr => {
+                targets.push(crate::middle_end::monomorphize::array_impl_target_name(
+                    &BaseType::UChar,
+                ));
+                targets.push(crate::middle_end::monomorphize::array_impl_target_name(
+                    &BaseType::Char,
+                ));
+            }
+            _ => {}
+        }
+        if let BaseType::RawPointer(inner) | BaseType::Address(inner) = obj_ty {
+            push_candidates(inner, &mut targets);
+        }
+        if let Some(ptr_ty) = self.ptr_field_type(obj_ty) {
+            let pointee = match &ptr_ty {
+                BaseType::RawPointer(inner) | BaseType::Address(inner) | BaseType::Type(inner) => {
+                    inner.as_ref().clone()
+                }
+                other => other.clone(),
+            };
+            push_candidates(&pointee, &mut targets);
+        }
+        let candidates: Vec<&crate::backend::c::generator::FnSig> = self
+            .fns
+            .iter()
+            .filter(|signature| {
+                signature.is_method
+                    && signature.base_name == property
+                    && signature
+                        .impl_target
+                        .as_deref()
+                        .is_some_and(|target| targets.iter().any(|c| c == target))
+            })
+            .collect();
+        if candidates.len() <= 1 {
+            return candidates.first().copied();
+        }
+        let arg_types: Vec<Option<BaseType>> = args.iter().map(|arg| self.expr_type(arg)).collect();
+        let mut best: Option<(u32, &crate::backend::c::generator::FnSig)> = None;
+        for signature in &candidates {
+            let param_types: Vec<&BaseType> = signature
+                .params
+                .iter()
+                .filter(|(name, _)| name != "this")
+                .map(|(_, ty)| ty)
+                .collect();
+            if param_types.len() != args.len() {
+                continue;
+            }
+            let mut score = 0u32;
+            let mut compatible = true;
+            for (param_ty, arg_ty) in param_types.iter().zip(arg_types.iter()) {
+                if let Some(arg_ty) = arg_ty {
+                    let same = match (types::c_type(param_ty), types::c_type(arg_ty)) {
+                        (Ok(a), Ok(b)) => a == b,
+                        _ => *param_ty == arg_ty,
+                    };
+                    if same {
+                        continue;
+                    }
+                    if *param_ty == &BaseType::GenericParam("T".to_string())
+                        || matches!(param_ty, BaseType::Array { .. })
+                        || matches!(param_ty, BaseType::Blueprint { .. })
+                    {
+                        score += 1;
+                    } else {
+                        compatible = false;
+                        break;
+                    }
+                }
+            }
+            if compatible && best.as_ref().is_none_or(|(s, _)| score < *s) {
+                best = Some((score, signature));
+            }
+        }
+        best.map(|(_, signature)| signature)
+            .or_else(|| candidates.first().copied())
+    }
+
     pub(crate) fn find_method_sig<'a>(
         &'a self,
         property: &str,
@@ -2976,6 +3165,7 @@ impl C99Generator {
                 | BaseType::Enum { .. }
                 | BaseType::Block { .. }
                 | BaseType::Label { .. }
+                | BaseType::Array { .. }
         ) {
             return Ok(None);
         }
@@ -2993,6 +3183,13 @@ impl C99Generator {
         }
         if let Ok(ct) = types::c_type(ty) {
             keys.push(ct.trim_end_matches('*').to_string());
+        }
+        // `arr as T` dispatches to `impl array<E>::cast<T>` — the impl target
+        // is the monomorphized `__fl_array_impl_<elem>` name.
+        if let BaseType::Array { base_type, .. } = ty {
+            keys.push(crate::middle_end::monomorphize::array_impl_target_name(
+                base_type,
+            ));
         }
         let decls = keys.iter().find_map(|key| {
             self.generic_method_decls
@@ -3027,18 +3224,19 @@ impl C99Generator {
         else {
             return Ok(None);
         };
-        let struct_bt = BaseType::Struct {
-            name: impl_key.clone(),
-            fields: Box::default(),
-            methods: Box::default(),
-            generics: Vec::new(),
+        let this_ty = match ty {
+            // Array `this` lowers to the element pointer itself.
+            BaseType::Array { .. } => ty.clone(),
+            _ => BaseType::RawPointer(Box::new(BaseType::Struct {
+                name: impl_key.clone(),
+                fields: Box::default(),
+                methods: Box::default(),
+                generics: Vec::new(),
+            })),
         };
         let mut sig_params: Vec<(String, BaseType)> = Vec::new();
         if decl.is_instance_method() {
-            sig_params.push((
-                "this".to_string(),
-                BaseType::RawPointer(Box::new(struct_bt.clone())),
-            ));
+            sig_params.push(("this".to_string(), this_ty));
         }
         for p in params {
             sig_params.push((p.name.clone(), p.type_node.clone()));
@@ -3552,12 +3750,27 @@ impl C99Generator {
     }
 
     /// Scores arity-compatible candidates by parameter/argument type
-    /// agreement and returns the best (first on ties).
+    /// agreement and returns the best (first on ties, for type inference).
     fn pick_by_arg_types(
         candidates: Vec<&crate::backend::c::generator::FnSig>,
         arg_types: &[Option<BaseType>],
     ) -> Option<crate::backend::c::generator::FnSig> {
+        Self::pick_by_arg_types_checked(candidates, arg_types, "call")
+            .ok()
+            .flatten()
+    }
+
+    /// Like `pick_by_arg_types`, but reports genuinely ambiguous same-score
+    /// ties (when every argument type is known and at least one overload
+    /// matched) instead of silently picking declaration order.
+    fn pick_by_arg_types_checked(
+        candidates: Vec<&crate::backend::c::generator::FnSig>,
+        arg_types: &[Option<BaseType>],
+        context: &str,
+    ) -> Result<Option<crate::backend::c::generator::FnSig>, String> {
+        let all_known = !arg_types.is_empty() && arg_types.iter().all(Option::is_some);
         let mut best: Option<(&crate::backend::c::generator::FnSig, i32)> = None;
+        let mut tied: Vec<&crate::backend::c::generator::FnSig> = Vec::new();
         for signature in candidates {
             let mut score = 0i32;
             for (i, (_, param_ty)) in signature.params.iter().enumerate() {
@@ -3566,11 +3779,211 @@ impl C99Generator {
                 };
                 score += Self::param_arg_match_score(param_ty, arg_ty);
             }
-            if best.is_none_or(|(_, s)| score > s) {
-                best = Some((signature, score));
+            match best {
+                None => {
+                    best = Some((signature, score));
+                    tied.clear();
+                    tied.push(signature);
+                }
+                Some((_, best_score)) if score > best_score => {
+                    best = Some((signature, score));
+                    tied.clear();
+                    tied.push(signature);
+                }
+                Some((_, best_score)) if score == best_score => tied.push(signature),
+                _ => {}
             }
         }
-        best.map(|(signature, _)| signature.clone())
+        let mut names: Vec<String> = Vec::new();
+        for f in &tied {
+            if !names.contains(&f.c_name) {
+                names.push(f.c_name.clone());
+            }
+        }
+        if names.len() > 1 && all_known && best.is_some_and(|(_, score)| score > 0) {
+            return Err(format!(
+                "C99 overload resolution for `{}` is ambiguous between: {}",
+                context,
+                names.join(", ")
+            ));
+        }
+        Ok(best.map(|(signature, _)| signature.clone()))
+    }
+
+    /// Checked variant of `resolve_fn_sig_typed` for real call lowering.
+    pub(crate) fn resolve_fn_sig_typed_checked(
+        &self,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Option<crate::backend::c::generator::FnSig>, String> {
+        let ns = self.ns_prefix.clone();
+        let candidates = self.fn_sig_candidates(name, args.len(), &ns);
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        if candidates.len() == 1 {
+            return Ok(Some(candidates[0].clone()));
+        }
+        let arg_types: Vec<Option<BaseType>> = args.iter().map(|a| self.expr_type(a)).collect();
+        Self::pick_by_arg_types_checked(candidates, &arg_types, name)
+    }
+
+    /// Checked variant of `resolve_ufcs_sig` for real call lowering.
+    pub(crate) fn resolve_ufcs_sig_checked(
+        &self,
+        property: &str,
+        object_ty: &BaseType,
+        args: &[Expr],
+    ) -> Result<Option<crate::backend::c::generator::FnSig>, String> {
+        let ns = self.ns_prefix.clone();
+        let candidates = self.fn_sig_candidates(property, args.len() + 1, &ns);
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let norm_obj = object_ty.clone();
+        let compatible: Vec<&crate::backend::c::generator::FnSig> = candidates
+            .into_iter()
+            .filter(|f| {
+                f.params
+                    .first()
+                    .is_some_and(|(_, p)| Self::param_arg_match_score(p, &norm_obj) > 0)
+            })
+            .collect();
+        if compatible.is_empty() {
+            return Ok(None);
+        }
+        let mut arg_types: Vec<Option<BaseType>> = vec![Some(norm_obj)];
+        arg_types.extend(args.iter().map(|a| self.expr_type(a)));
+        Self::pick_by_arg_types_checked(compatible, &arg_types, property)
+    }
+
+    /// Checked variant of `resolve_qualified_fn_sig_typed` for call lowering.
+    pub(crate) fn resolve_qualified_fn_sig_typed_checked(
+        &self,
+        namespace: &str,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Option<crate::backend::c::generator::FnSig>, String> {
+        let arg_count = args.len();
+        let mut best_tier: Option<(u8, bool)> = None;
+        let mut candidates: Vec<&crate::backend::c::generator::FnSig> = Vec::new();
+        for f in self.fns.iter().filter(|f| {
+            !f.is_method
+                && f.impl_target.is_none()
+                && (f.base_name == name || f.base_name == format!("${name}"))
+        }) {
+            let ns = f.ns.trim_end_matches("__");
+            let score = if ns.rsplit("__").next() == Some(namespace) {
+                3
+            } else if ns == namespace || ns == format!("std_{namespace}") {
+                2
+            } else {
+                continue;
+            };
+            let minimum = f
+                .default_values
+                .iter()
+                .take(f.variadic_index.unwrap_or(f.params.len()))
+                .take_while(|default| default.is_none())
+                .count();
+            if arg_count < minimum || (f.variadic_index.is_none() && arg_count > f.params.len()) {
+                continue;
+            }
+            let exact = f.params.len() == arg_count;
+            let tier = (score, exact);
+            match best_tier {
+                None => {
+                    best_tier = Some(tier);
+                    candidates.push(f);
+                }
+                Some(t) if tier > t => {
+                    best_tier = Some(tier);
+                    candidates.clear();
+                    candidates.push(f);
+                }
+                Some(t) if tier == t => candidates.push(f),
+                _ => {}
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        if candidates.len() == 1 {
+            return Ok(Some(candidates[0].clone()));
+        }
+        let arg_types: Vec<Option<BaseType>> = args.iter().map(|a| self.expr_type(a)).collect();
+        Self::pick_by_arg_types_checked(candidates, &arg_types, &format!("{}::{}", namespace, name))
+    }
+
+    /// Checked constructor overload resolution for call lowering: compares
+    /// argument types with `param_arg_match_score` and reports genuine ties.
+    pub(crate) fn resolve_constructor_sig_args_checked(
+        &self,
+        type_name: &str,
+        args: &[Expr],
+    ) -> Result<Option<&crate::backend::c::generator::FnSig>, String> {
+        let arg_count = args.len();
+        let candidates: Vec<&crate::backend::c::generator::FnSig> = self
+            .fns
+            .iter()
+            .filter(|signature| {
+                signature.is_method
+                    && signature.impl_target.as_deref() == Some(type_name)
+                    && signature.base_name == "init"
+            })
+            .filter(|signature| {
+                let parameters = signature.params.len().saturating_sub(1);
+                let defaults = signature.default_values.iter().skip(1);
+                let required = defaults.take_while(|default| default.is_none()).count();
+                arg_count >= required && arg_count <= parameters
+            })
+            .collect();
+        if candidates.len() <= 1 {
+            return Ok(self.resolve_constructor_sig(type_name, arg_count));
+        }
+        let arg_types: Vec<Option<BaseType>> = args.iter().map(|a| self.expr_type(a)).collect();
+        let all_known = !arg_types.is_empty() && arg_types.iter().all(Option::is_some);
+        let mut best: Option<(&crate::backend::c::generator::FnSig, i32)> = None;
+        let mut tied: Vec<&crate::backend::c::generator::FnSig> = Vec::new();
+        for sig in candidates {
+            let mut score = 0i32;
+            for (index, arg_ty) in arg_types.iter().enumerate() {
+                let Some(at) = arg_ty.as_ref() else {
+                    continue;
+                };
+                if let Some((_, pt)) = sig.params.get(index + 1) {
+                    score += Self::param_arg_match_score(pt, at);
+                }
+            }
+            match best {
+                None => {
+                    best = Some((sig, score));
+                    tied.clear();
+                    tied.push(sig);
+                }
+                Some((_, best_score)) if score > best_score => {
+                    best = Some((sig, score));
+                    tied.clear();
+                    tied.push(sig);
+                }
+                Some((_, best_score)) if score == best_score => tied.push(sig),
+                _ => {}
+            }
+        }
+        let mut names: Vec<String> = Vec::new();
+        for f in &tied {
+            if !names.contains(&f.c_name) {
+                names.push(f.c_name.clone());
+            }
+        }
+        if names.len() > 1 && all_known && best.is_some_and(|(_, score)| score > 0) {
+            return Err(format!(
+                "C99 constructor overload resolution for `{}` is ambiguous between: {}",
+                type_name,
+                names.join(", ")
+            ));
+        }
+        Ok(best.map(|(sig, _)| sig))
     }
 
     /// Scores how well a parameter type matches an argument type for
@@ -3806,6 +4219,22 @@ impl C99Generator {
             // convert without -Werror diagnostics.
             let code = if expected_type.as_ref().is_some_and(Self::is_meta_type) {
                 self.meta_arg_code(arg, &code)?
+            } else {
+                code
+            };
+            // By-value struct parameters with a `drop` handle are released
+            // at scope exit; passing an lvalue would share owned buffers
+            // (`s.push_string(s)` frees `s.buffer`). Hand the callee a
+            // `copy` so ownership stays with the caller.
+            let code = if matches!(arg, Expr::Identifier(_))
+                && let Some(ty) = expected_type.as_ref()
+                && let Ok(ct) = types::c_type(ty)
+                && !ct.trim_end().ends_with('*')
+                && self.find_handle_c_name(&ct, "drop").is_some()
+                && let Some(copy_c) = self.find_handle_c_name(&ct, "clone")
+            {
+                self.note_called_speculative(&copy_c);
+                format!("{}(&{})", copy_c, code)
             } else {
                 code
             };
@@ -4230,6 +4659,10 @@ impl C99Generator {
             Expr::LiteralChar(_) => Some(BaseType::Char),
             Expr::LiteralUChar(_) => Some(BaseType::UChar),
             Expr::TokenStream(_) => Some(BaseType::Str),
+            Expr::ForeignBlock { kind, .. } => match kind {
+                ForeignKind::Safe | ForeignKind::Raw => Some(BaseType::Str),
+                ForeignKind::Html | ForeignKind::Json => None,
+            },
             Expr::Identifier(name) => self
                 .var_types
                 .get(name)
@@ -4289,14 +4722,14 @@ impl C99Generator {
                         }
                         // `*wrapper` dereferences through the blueprint's
                         // `ptr` field, yielding the pointee type.
-                        Some(operand_ty) if self.ptr_field_type(&operand_ty).is_some() => self
-                            .ptr_field_type(&operand_ty)
-                            .and_then(|ptr_ty| match ptr_ty {
+                        Some(operand_ty) if self.ptr_field_type(&operand_ty).is_some() => {
+                            self.ptr_field_type(&operand_ty).map(|ptr_ty| match ptr_ty {
                                 BaseType::RawPointer(inner)
                                 | BaseType::Address(inner)
-                                | BaseType::Type(inner) => Some(*inner),
-                                other => Some(other),
-                            }),
+                                | BaseType::Type(inner) => *inner,
+                                other => other,
+                            })
+                        }
                         other => other,
                     }
                 } else {
@@ -4375,7 +4808,7 @@ impl C99Generator {
                         }
                         _ => {}
                     }
-                    if let Some(signature) = self.find_method_sig(property, &object_type) {
+                    if let Some(signature) = self.find_method_sig_for_call(property, &object_type, args) {
                         return Some(signature.ret.clone());
                     }
                     // UFCS: `obj.prop(args)` resolves to free `prop(obj, ...)`.
@@ -4596,18 +5029,26 @@ impl C99Generator {
                     // the result is `str` for any convertible rhs.
                     Some(BaseType::Str)
                 } else {
-                    None
+                    // Pure numeric `+` (e.g. `usize + 1`) promotes to the
+                    // wider operand type so constructor-overload scoring can
+                    // pick `init(usize)` over `init(str)`.
+                    numeric_binary_result_type(left_ty, right_ty)
                 }
             }
-            Expr::BinaryOp { operator, left, .. }
-                if matches!(
-                    operator.as_str(),
-                    "*" | "-" | "/" | "%" | "<<" | ">>" | "&" | "|" | "^"
-                ) =>
+            Expr::BinaryOp {
+                operator,
+                left,
+                right,
+            } if matches!(
+                operator.as_str(),
+                "*" | "-" | "/" | "%" | "<<" | ">>" | "&" | "|" | "^"
+            ) =>
             {
-                // Arithmetic/bitwise binary ops yield the left operand's
-                // type (sufficient for lambda return inference).
-                self.expr_type(left)
+                // Arithmetic/bitwise binary ops promote numeric operands the
+                // same way as `+`, so overload scoring sees the wider type.
+                let left_ty = self.expr_type(left);
+                let right_ty = self.expr_type(right);
+                numeric_binary_result_type(left_ty.clone(), right_ty).or(left_ty)
             }
             Expr::BinaryOp { operator, .. }
                 if matches!(
@@ -4652,6 +5093,11 @@ impl C99Generator {
                         }
                     })
                     .collect();
+                let lambda_params = params
+                    .iter()
+                    .zip(&param_types)
+                    .map(|(param, ty)| (param.name.clone(), ty.clone()))
+                    .collect::<std::collections::HashMap<_, _>>();
                 let ret = return_type
                     .clone()
                     .or_else(|| match &expected {
@@ -4663,7 +5109,7 @@ impl C99Generator {
                             .filter(|t| !matches!(t, BaseType::GenericParam(_))),
                         _ => None,
                     })
-                    .or_else(|| self.infer_lambda_return_type(body))
+                    .or_else(|| self.infer_lambda_return_type_with_params(body, &lambda_params))
                     .unwrap_or(BaseType::Void);
                 Some(BaseType::Lambda {
                     name: None,
@@ -4671,7 +5117,26 @@ impl C99Generator {
                     return_type: Box::new(ret),
                 })
             }
-            Expr::Cast { target_type, .. } => Some(target_type.clone()),
+            Expr::Cast {
+                expr: inner,
+                target_type,
+            } => {
+                // `arr as T` on an array is an element-wise cast yielding
+                // `T[]` (dispatched to `impl array<E>::cast<T>`), not a
+                // scalar — preserve the array shape for type queries.
+                if let Some(BaseType::Array { size, .. }) = self.expr_type(inner)
+                    && !matches!(
+                        target_type,
+                        BaseType::Array { .. } | BaseType::Str | BaseType::UStr
+                    )
+                {
+                    return Some(BaseType::Array {
+                        base_type: Box::new(target_type.clone()),
+                        size,
+                    });
+                }
+                Some(target_type.clone())
+            }
             _ => None,
         }
     }
@@ -5045,17 +5510,38 @@ fn format_float(f: f64) -> String {
 
 pub(crate) fn escape_c_string(s: &str) -> String {
     let mut out = String::new();
+    let mut last_was_hex_escape = false;
     for c in s.chars() {
+        // A C/C++ `\xNN` escape consumes as many following hex digits as it
+        // can, so break the literal before a hex digit right after one.
+        if last_was_hex_escape && c.is_ascii_hexdigit() {
+            out.push_str("\"\"");
+        }
+        last_was_hex_escape = false;
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7F => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+                last_was_hex_escape = true;
+            }
             _ => out.push(c),
         }
     }
     out
+}
+
+/// Lowers a Lama `char` literal to a C expression. Bytes >= 0x80 have no
+/// portable char-literal spelling (a raw non-ASCII char becomes a multichar
+/// constant and trips -Werror), so they emit an explicit numeric cast.
+fn char_literal_c(c: char) -> String {
+    if (c as u32) > 0x7F {
+        return format!("(char){}", c as u32);
+    }
+    format!("'{}'", escape_char(c))
 }
 
 fn escape_char(c: char) -> String {
@@ -5114,5 +5600,37 @@ pub(crate) fn ctor_type_compatible(param: &BaseType, arg: &BaseType) -> bool {
                 _ => param == arg,
             }
         }
+    }
+}
+
+/// Best-effort result type for a numeric binary operator used by
+/// constructor-overload scoring. `usize + 1` must report `usize` so
+/// `new string(cap)` selects `init(usize)` over `init(str)`; when either
+/// operand type is unknown the other operand's type is returned.
+fn numeric_binary_result_type(lt: Option<BaseType>, rt: Option<BaseType>) -> Option<BaseType> {
+    use BaseType::*;
+    fn rank(ty: &BaseType) -> u8 {
+        match ty {
+            Float(_) => 5,
+            ISize | USize => 4,
+            Int(_) | UInt(_) => 3,
+            Char | UChar => 2,
+            Bool => 1,
+            _ => 0,
+        }
+    }
+    fn numeric(ty: &BaseType) -> bool {
+        matches!(
+            ty,
+            Int(_) | UInt(_) | ISize | USize | Float(_) | Char | UChar
+        )
+    }
+    match (lt, rt) {
+        (Some(l), Some(r)) if numeric(&l) && numeric(&r) => {
+            Some(if rank(&l) >= rank(&r) { l } else { r })
+        }
+        (Some(l), _) if numeric(&l) => Some(l),
+        (_, Some(r)) if numeric(&r) => Some(r),
+        _ => None,
     }
 }

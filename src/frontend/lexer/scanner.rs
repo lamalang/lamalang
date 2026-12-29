@@ -398,6 +398,30 @@ impl Scanner {
                         'b' => s.push('\x08'),
                         'f' => s.push('\x0C'),
                         'v' => s.push('\x0B'),
+                        '?' => s.push('?'),
+                        'x' => {
+                            let hi = self.advance();
+                            let lo = if matches!(hi, Some(c) if c.is_ascii_hexdigit()) {
+                                self.advance()
+                            } else {
+                                None
+                            };
+                            match (hi, lo) {
+                                (Some(h), Some(l))
+                                    if h.is_ascii_hexdigit() && l.is_ascii_hexdigit() =>
+                                {
+                                    let digits = format!("{}{}", h, l);
+                                    let value = u8::from_str_radix(&digits, 16).unwrap();
+                                    s.push(value as char);
+                                }
+                                _ => {
+                                    return TokenKind::Error(format!(
+                                        "Invalid hexadecimal escape in string literal at line {}: '\\x' needs exactly two hex digits (00-FF)",
+                                        start_line
+                                    ));
+                                }
+                            }
+                        }
                         other => {
                             s.push('\\');
                             s.push(other);
@@ -448,6 +472,30 @@ impl Scanner {
                 Some('b') => '\x08',
                 Some('f') => '\x0C',
                 Some('v') => '\x0B',
+                Some('?') => '?',
+                Some('x') => {
+                    let hi = self.advance();
+                    let lo = if matches!(hi, Some(c) if c.is_ascii_hexdigit()) {
+                        self.advance()
+                    } else {
+                        None
+                    };
+                    match (hi, lo) {
+                        (Some(h), Some(l))
+                            if h.is_ascii_hexdigit() && l.is_ascii_hexdigit() =>
+                        {
+                            let digits = format!("{}{}", h, l);
+                            let value = u8::from_str_radix(&digits, 16).unwrap();
+                            value as char
+                        }
+                        _ => {
+                            return TokenKind::Error(format!(
+                                "Invalid hexadecimal escape in char literal at line {}: '\\x' needs exactly two hex digits (00-FF)",
+                                start_line
+                            ));
+                        }
+                    }
+                }
                 Some(c) => c,
                 None => '\0',
             },

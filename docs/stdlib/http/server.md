@@ -44,7 +44,7 @@ Public fields: `int32 port = 8080`, `int32 server_fd = -1`. Constructors: `HttpS
 | Function | Signature | Notes |
 | --- | --- | --- |
 | `parse_request` | `parse_request(raw: str) -> HttpRequest` | Parses the request line (`METHOD /path HTTP/...`) and the body after `\r\n\r\n` or `\n\n` |
-| `serve_once` | `serve_once(server: HttpServer, handler: auto) -> void` | Accepts one connection, reads the request, then calls `handler(req, res)` |
+| `serve_once` | `serve_once(server: HttpServer, handler: fn(HttpRequest, HttpResponse) -> void) -> void` | Accepts one connection, reads the request, then calls `handler(req, res)` |
 | `serve_threaded` | `serve_threaded(server: HttpServer, handler: auto) -> void` | Accepts one connection and calls `handler(req, res)` on a new thread from `thread::spawn` |
 
 `read_request` reads a single 4096-byte chunk. Headers are not stored on `HttpRequest`.

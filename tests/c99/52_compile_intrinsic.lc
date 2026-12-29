@@ -1,0 +1,16 @@
+import std::fmt::*;
+
+// COMPILER_EXPECT: backend resolved
+// Check the compile-time intrinsic in compile-time execution. Keeping the
+// Backend value out of runtime C is intentional: it is a compiler-only type.
+
+@compile {
+    auto backend = @compile::backend();
+    if backend == Backend::Cpp || backend == Backend::C99 || backend == Backend::Interpreter {
+        @compile::print_line("backend resolved");
+    }
+}
+
+fn main() -> int32 {
+    return 0;
+}

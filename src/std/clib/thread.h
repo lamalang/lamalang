@@ -185,6 +185,31 @@ static inline void* fast_thread_spawn(F&& f) {
     return (void*)tid;
 #endif
 }
+#else
+typedef struct {
+    void (*func)(void);
+} fast_thread_spawn_ctx;
+
+static inline void* fast_thread_spawn_call(void* arg) {
+    fast_thread_spawn_ctx* ctx = (fast_thread_spawn_ctx*)arg;
+    void (*func)(void) = ctx->func;
+    free(ctx);
+    func();
+    return NULL;
+}
+
+static inline void* fast_thread_spawn(void (*func)(void)) {
+    if (!func)
+        return NULL;
+    fast_thread_spawn_ctx* ctx = (fast_thread_spawn_ctx*)malloc(sizeof(fast_thread_spawn_ctx));
+    if (!ctx)
+        return NULL;
+    ctx->func = func;
+    void* handle = fast_thread_create(fast_thread_spawn_call, ctx);
+    if (!handle)
+        free(ctx);
+    return handle;
+}
 #endif
 
 #endif // FASTLANG_CLIB_THREAD_H

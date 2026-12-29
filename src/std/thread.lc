@@ -5,7 +5,7 @@ import @c "clib/thread.h";
 public thread:: {
 extern @c "clib/thread.h" :: {
     fn fast_thread_create(func: auto, arg: auto) -> auto;
-    fn fast_thread_spawn(func: auto) -> auto;
+    fn fast_thread_spawn(func: fn() -> void) -> auto;
     fn fast_thread_join(h: auto) -> int32;
     fn fast_sleep_ms(ms: int32) -> void;
     fn fast_thread_yield() -> void;
@@ -97,7 +97,7 @@ public impl Thread -> {
     }
 }
 
-    public fn spawn(action: auto) -> Thread {
+    public fn spawn(action: fn() -> void) -> Thread {
         Thread t = new Thread();
         void* h = undefined;
         h = @c::fast_thread_spawn(action);

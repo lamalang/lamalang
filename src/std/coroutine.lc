@@ -3,23 +3,24 @@
 public struct go -> {
     public -> {
         int32 capacity = 10;
+        bool is_done = false;
+        int32 result = 0;
     }
 
 
     handle -> {
         fn call(task: fn<() -> void>) -> void {
-            while(!task.is_done){
+            if (!this.is_done) {
                 task();
+                this.is_done = true;
             }
-            this.is_done = true;
         }
         fn call(task: fn<() -> int32>) -> int32 {
-             int32 res;
-            while(!task.is_done){
-                res = task();
+            if (!this.is_done) {
+                this.result = task();
+                this.is_done = true;
             }
-            this.is_done = true;
-            return res;
+            return this.result;
         }
     }
 }
@@ -30,10 +31,10 @@ public impl go -> {
         return this;
     }
     fn init(task: fn<void>) -> go {
-        while(!task.is_done){
+        if (!this.is_done) {
             task();
+            this.is_done = true;
         }
-        this.is_done = true;
         return this;
     }
 }

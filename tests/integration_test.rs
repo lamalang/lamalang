@@ -619,6 +619,19 @@ fn test_project_system_cli() {
         String::from_utf8_lossy(&out.stderr)
     );
 
+    // 'lama run' defaults to the interpreter and emits no build artifacts;
+    // use 'lama build' (which honors the manifest backend) for codegen checks.
+    let output_build = Command::new(fast_bin)
+        .current_dir(&app_dir)
+        .arg("build")
+        .output()
+        .expect("failed to run lama build");
+    assert!(
+        output_build.status.success(),
+        "lama build failed: {}",
+        String::from_utf8_lossy(&output_build.stderr)
+    );
+
     // Verify on-demand std: only types, error, and imported fmt are generated
     assert!(
         app_dir.join("build/lib/std_types.hpp").exists(),
@@ -867,7 +880,12 @@ enum FixtureOutcome {
     TimedOut(String),
 }
 
-fn run_directory_fixture(path: &Path, backend: &str, timeout: Duration) -> FixtureOutcome {
+fn run_directory_fixture(
+    path: &Path,
+    backend: &str,
+    timeout: Duration,
+    run_id: usize,
+) -> FixtureOutcome {
     let filename = path.file_name().unwrap().to_str().unwrap().to_string();
     let should_fail = filename.starts_with("fail_")
         || filename.starts_with("fail-")
@@ -876,11 +894,11 @@ fn run_directory_fixture(path: &Path, backend: &str, timeout: Duration) -> Fixtu
     let parent = path.parent().unwrap_or(Path::new(""));
     let base_name = filename.strip_suffix(".lc").unwrap_or(&filename);
     let build_dir = parent.join("build").join(if backend == "c99" {
-        format!("c99_parity_{}", base_name)
+        format!("c99_parity_{}_{}", run_id, base_name)
     } else if backend == "cranelift" || backend == "native" {
-        format!("cranelift_{}", base_name)
+        format!("cranelift_{}_{}", run_id, base_name)
     } else {
-        format!("test_{}", base_name)
+        format!("test_{}_{}", run_id, base_name)
     });
     fs::create_dir_all(&build_dir).expect("failed to create fixture build directory");
     let build_exe = build_dir.join(if cfg!(windows) {
@@ -1125,6 +1143,7 @@ fn run_directory_fixture(path: &Path, backend: &str, timeout: Duration) -> Fixtu
     let _ = fs::remove_file(&build_cpp);
     let _ = fs::remove_file(&build_o);
     let _ = fs::remove_file(&build_ir);
+    let _ = fs::remove_dir(&build_dir);
 
     if timed_out {
         FixtureOutcome::TimedOut(local_log)
@@ -1179,6 +1198,9 @@ fn run_directory_tests_with_options(
     let failed_tests = Arc::new(Mutex::new(0));
     let logs = Arc::new(Mutex::new(String::new()));
     let deferred_fixtures = Arc::new(Mutex::new(Vec::new()));
+    static RUN_COUNTER: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(1);
+    let run_id = RUN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
     let mut fixture_index = 0usize;
     for chunk in entries.chunks(max_concurrency) {
@@ -1248,11 +1270,11 @@ fn run_directory_tests_with_options(
                     .strip_suffix(".lc")
                     .unwrap_or(&filename);
                 let build_dir = parent.join("build").join(if backend == "c99" {
-                    format!("c99_parity_{}", base_name)
+                    format!("c99_parity_{}_{}", run_id, base_name)
                 } else if backend == "cranelift" || backend == "native" {
-                    format!("cranelift_{}", base_name)
+                    format!("cranelift_{}_{}", run_id, base_name)
                 } else {
-                    format!("test_{}", base_name)
+                    format!("test_{}_{}", run_id, base_name)
                 });
                 fs::create_dir_all(&build_dir).expect("failed to create fixture build directory");
                 let build_exe = build_dir.join(if cfg!(windows) {
@@ -1550,6 +1572,7 @@ Actual Output:
                 let _ = fs::remove_file(&build_cpp); // Cleanup
                 let _ = fs::remove_file(&build_o); // Cleanup
                 let _ = fs::remove_file(&build_ir); // Cleanup
+                let _ = fs::remove_dir(&build_dir);
 
                 let mut logs_lock = logs_arc.lock().unwrap();
                 logs_lock.push_str(&local_log);
@@ -1583,7 +1606,7 @@ Actual Output:
     for path in deferred_fixtures.iter() {
         let filename = path.file_name().unwrap().to_string_lossy();
         println!("--> Retrying deferred fixture: {}", filename);
-        match run_directory_fixture(path, backend, retry_timeout) {
+        match run_directory_fixture(path, backend, retry_timeout, run_id) {
             FixtureOutcome::Passed(log) => {
                 println!(" RETRY PASSED: {}\n{}", filename, log);
                 logs.lock().unwrap().push_str(&log);
@@ -1614,15 +1637,10 @@ Actual Output:
     let passed = *passed_tests.lock().unwrap();
     let failed = *failed_tests.lock().unwrap();
 
-    let debug_mode = std::env::var("LAMA_TEST_DEBUG")
-        .map(|v| v == "1")
-        .unwrap_or(false);
-    if !debug_mode && failed == 0 {
-        let build_dir = test_dir.join("build");
-        if build_dir.exists() {
-            let _ = fs::remove_dir_all(&build_dir);
-        }
-    }
+    // Only remove the shared build directory when it is empty; other test
+    // functions may still be compiling into it on parallel workers. Each
+    // fixture already cleans its own unique `build/<run>_<name>` folder.
+    let _ = fs::remove_dir(test_dir.join("build"));
 
     println!("==================================================");
     println!("Test Run Complete: {} Passed, {} Failed", passed, failed);
@@ -2310,5 +2328,164 @@ fn run_expanded_golden_tests() {
         stdout.contains("from module macro"),
         "module macro expansion missing from program output: {}",
         stdout
+    );
+}
+
+#[test]
+fn color_eprint_and_color_display_all_backends() {
+    let source = "import std::fmt::*;\n\
+        import std::color::*;\n\
+        fn main() -> int32 {\n\
+            println(\"Hello from lamac!\");\n\
+            println(`Color: r = {{255}}, g = {{0}}, b = {{0}}`);\n\
+            println(Color::RED, \"error text\", Color::RESET);\n\
+            println(new Color(10, 200, 30), \"rgb\", Color::RESET);\n\
+            println(Color::BLACK, \"black\", Color::RESET);\n\
+            println(Color::RESET, \"reset\", Color::RESET);\n\
+            println(Color::BLUE.paint(\"wrapped\"));\n\
+            eprint(\"error message\");\n\
+            return 0;\n\
+        }\n";
+    for backend in ["cpp", "c99", "i"] {
+        let (output, _) = run_panic_contract_program("color_eprint", backend, source);
+        assert!(
+            output.status.success(),
+            "color/eprint program failed on {}: {}",
+            backend,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("Hello from lamac!"),
+            "missing println output on {}: {}",
+            backend,
+            stdout
+        );
+        assert!(
+            stdout.contains("Color: r = 255, g = 0, b = 0"),
+            "missing interpolated println output on {}: {}",
+            backend,
+            stdout
+        );
+        for expected in [
+            "\x1b[38;2;255;0;0merror text\x1b[0m",
+            "\x1b[38;2;10;200;30mrgb\x1b[0m",
+            "\x1b[38;2;0;0;0mblack\x1b[0m",
+            "\x1b[0mreset\x1b[0m",
+            "\x1b[38;2;0;0;255mwrapped\x1b[0m",
+        ] {
+            assert!(
+                stdout.contains(expected),
+                "missing {:?} on {}: {:?}",
+                expected,
+                backend,
+                stdout
+            );
+        }
+        assert!(
+            !stdout.contains("\x1b[0mblack"),
+            "BLACK collapsed to RESET on {}: {:?}",
+            backend,
+            stdout
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("\x1b[31merror message\x1b[0m"),
+            "missing red eprint stderr on {}: {:?}",
+            backend,
+            stderr
+        );
+    }
+
+    let no_color_source =
+        "import std::fmt::*;\nfn main() -> int32 { eprint(\"plain error\"); return 0; }\n";
+    let no_color_path = Path::new("target/test_panic_contract/no_color_eprint.lc");
+    fs::write(no_color_path, no_color_source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_lama"))
+        .arg("run")
+        .arg(no_color_path)
+        .arg("--backend")
+        .arg("interpreter")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("failed to run NO_COLOR eprint program");
+    assert!(
+        output.status.success(),
+        "NO_COLOR eprint program failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "plain error");
+}
+
+#[test]
+fn embedded_nul_array_print_all_backends() {
+    let source = "import std::fmt::*;\n\
+        fn main() -> int32 {\n\
+            char buf[] = new char[](3);\n\
+            buf[0] = 'a';\n\
+            buf[1] = '\\0';\n\
+            buf[2] = 'b';\n\
+            println(buf);\n\
+            return 0;\n\
+        }\n";
+    for backend in ["cpp", "c99", "i"] {
+        let (output, _) = run_panic_contract_program("nul_array_print", backend, source);
+        assert!(
+            output.status.success(),
+            "embedded NUL program failed on {}: {}",
+            backend,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output
+                .stdout
+                .windows(3)
+                .any(|window| window == b"a\0b"),
+            "embedded NUL output truncated on {}: {:?}",
+            backend,
+            output.stdout
+        );
+    }
+}
+
+#[test]
+fn interpreter_array_copy_and_captured_closure_semantics() {
+    let array_source = "import std::fmt::*;\n\
+        fn main() -> int32 {\n\
+            int32 a[] = [1, 2, 3];\n\
+            int32 b[] = a;\n\
+            b[0] = 99;\n\
+            println(\"a0=\", a[0]);\n\
+            println(\"b0=\", b[0]);\n\
+            return 0;\n\
+        }\n";
+    let (output, _) = run_panic_contract_program("array_copy", "i", array_source);
+    assert!(
+        output.status.success(),
+        "array copy program failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("a0=1"), "copied scalar array aliased: {}", stdout);
+    assert!(stdout.contains("b0=99"), "copied scalar array write missing: {}", stdout);
+
+    let capture_source = "import std::fmt::*;\n\
+        import std::thread::*;\n\
+        fn main() -> int32 {\n\
+            int32 x = 41;\n\
+            Thread t = thread::spawn(fn _() -> void { println(\"captured=\", x + 1); });\n\
+            t.join();\n\
+            return 0;\n\
+        }\n";
+    let (output, _) = run_panic_contract_program("thread_capture", "i", capture_source);
+    assert!(
+        !output.status.success(),
+        "capturing closure unexpectedly crossed threads"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot send a closure that captures local variables across threads yet"),
+        "missing captured-closure diagnostic: {}",
+        stderr
     );
 }

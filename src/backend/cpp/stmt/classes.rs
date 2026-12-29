@@ -15,6 +15,10 @@ impl CodeGenerator {
             self.enum_types.insert(name.clone());
             self.enum_variant_defs
                 .insert(name.clone(), variants.clone());
+            self.enum_generic_params.insert(
+                name.clone(),
+                generics.iter().map(BaseType::as_str).collect(),
+            );
             if self.foreign_types.contains(name) {
                 return;
             }
@@ -726,6 +730,11 @@ impl CodeGenerator {
             let old_type_name = self.current_type_name.clone();
             self.in_type_scope = true;
             self.current_type_name = Some(name.clone());
+            let impl_handles = self
+                .target_impl_handle_methods
+                .get(name)
+                .cloned()
+                .unwrap_or_default();
             let packed_attr = if *is_packed {
                 " __attribute__((packed))"
             } else {
@@ -896,6 +905,17 @@ impl CodeGenerator {
             for h in handle_block {
                 self.visit_declaration(h);
             }
+            // Merge `handle` methods declared in `impl Name` blocks; skip any
+            // name already emitted from the struct's own handle block.
+            for h in &impl_handles {
+                let duplicate = handle_block.iter().any(|existing| match (existing, h) {
+                    (Decl::FnDecl { name: a, .. }, Decl::FnDecl { name: b, .. }) => a == b,
+                    _ => false,
+                });
+                if !duplicate {
+                    self.visit_declaration(h);
+                }
+            }
             // Merge `impl Name` methods into the struct body (access-handle
             // definitions are skipped: they are expanded at use sites).
             if let Some(methods) = self.target_impl_methods.get(name).cloned() {
@@ -911,13 +931,16 @@ impl CodeGenerator {
                     }
                 }
             }
-            let has_drop_handle = handle_block.iter().any(|h| {
-                if let Decl::FnDecl { name: fn_name, .. } = h {
-                    fn_name == "drop"
-                } else {
-                    false
-                }
-            });
+            let has_drop_handle = handle_block
+                .iter()
+                .chain(impl_handles.iter())
+                .any(|h| {
+                    if let Decl::FnDecl { name: fn_name, .. } = h {
+                        fn_name == "drop"
+                    } else {
+                        false
+                    }
+                });
             if has_drop_handle {
                 self.types_with_drop.insert(name.clone());
                 self.emit("bool _fastlang_dropped = false;");
@@ -1003,6 +1026,7 @@ impl CodeGenerator {
             self.emit("};");
             let has_display_handle = handle_block
                 .iter()
+                .chain(impl_handles.iter())
                 .any(|h| matches!(h, Decl::FnDecl { name, .. } if name == "display"));
             if has_display_handle {
                 let generic_names = generics

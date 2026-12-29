@@ -3,7 +3,7 @@ import std::types::primitives::*;
 import std::types::comptime::*;
 import std::types::collections::iterator::*;
 
-public impl array<T> -> {
+public impl<T> T[] -> {
     handle -> { 
         fn iter() -> iterator<T> {
             iterator<T> it;

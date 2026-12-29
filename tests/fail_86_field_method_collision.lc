@@ -1,0 +1,16 @@
+// A field cannot share its name with a method on the same type.
+struct FieldMethodBad -> {
+    public int32 get = 0;
+}
+
+impl FieldMethodBad -> {
+    fn get() -> int32 {
+        return this.get;
+    }
+}
+
+fn main() -> int32 {
+    return 0;
+}
+
+// EXPECT_ERROR: collides with a method

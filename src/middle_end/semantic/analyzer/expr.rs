@@ -609,7 +609,7 @@ impl SemanticAnalyzer {
                                 break;
                             }
                         }
-                        if let Some(info) = self.current_env.borrow().lookup(*key) {
+                        if let Some(info) = self.current_env.borrow().lookup(key) {
                             if let SymbolKind::Macro {
                                 params,
                                 return_type,
@@ -775,6 +775,50 @@ impl SemanticAnalyzer {
                         };
 
                     let type_name = primary_type_name.clone();
+
+                    let scoped_hidden = format!("__fl_scoped_{}", property);
+                    let (has_scoped_method, has_plain_method) = {
+                        let mut scoped = false;
+                        let mut plain = false;
+                        let lookup_names: Vec<&str> =
+                            std::iter::once(primary_type_name.as_str())
+                                .chain(specialized_type_name.as_deref())
+                                .collect();
+                        {
+                            let env = self.current_env.borrow();
+                            for lookup_name in &lookup_names {
+                                if let Some(bp) = env.lookup_blueprint(lookup_name) {
+                                    if bp.methods.contains_key(&scoped_hidden) {
+                                        scoped = true;
+                                    }
+                                    if bp.methods.contains_key(property)
+                                        || bp.methods.contains_key(&format!("${}", property))
+                                    {
+                                        plain = true;
+                                    }
+                                }
+                            }
+                        }
+                        for lookup_name in &lookup_names {
+                            if let Some(meta) = self.global_metadata.get(*lookup_name) {
+                                if meta.methods.contains_key(&scoped_hidden) {
+                                    scoped = true;
+                                }
+                                if meta.methods.contains_key(property)
+                                    || meta.methods.contains_key(&format!("${}", property))
+                                {
+                                    plain = true;
+                                }
+                            }
+                        }
+                        (scoped, plain)
+                    };
+                    if has_scoped_method && !has_plain_method {
+                        return Err(format!(
+                            "Semantic Error: '{}' is a #[scoped] method of '{}'; call it with 'obj::{}()', not 'obj.{}()'",
+                            property, type_name, property, property
+                        ));
+                    }
 
                     let has_handle = if let Some(spec_name) = &specialized_type_name {
                         if let Some(bp) = self.current_env.borrow().lookup_blueprint(spec_name) {
@@ -1337,6 +1381,32 @@ impl SemanticAnalyzer {
                                     ret_type_from_ns = Some(ret_str);
                                     Some(prop_name.clone())
                                 } else {
+                                    let hidden = format!("__fl_scoped_{}", prop_name);
+                                    let scoped_only = {
+                                        let env_scoped = self
+                                            .current_env
+                                            .borrow()
+                                            .lookup_blueprint(namespace)
+                                            .is_some_and(|bp| {
+                                                bp.methods.contains_key(&hidden)
+                                                    && !bp.methods.contains_key(prop_name)
+                                            });
+                                        env_scoped
+                                            || self.global_metadata.get(namespace).is_some_and(
+                                                |meta| {
+                                                    meta.methods.contains_key(&hidden)
+                                                        && !meta
+                                                            .methods
+                                                            .contains_key(prop_name)
+                                                },
+                                            )
+                                    };
+                                    if scoped_only {
+                                        return Err(format!(
+                                            "Semantic Error: '{}' is a #[scoped] method of '{}'; call it with 'obj::{}()', not '{}::{}()'",
+                                            prop_name, namespace, prop_name, namespace, prop_name
+                                        ));
+                                    }
                                     Some(qualified)
                                 }
                             }

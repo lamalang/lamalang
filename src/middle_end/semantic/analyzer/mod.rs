@@ -203,7 +203,8 @@ impl SemanticAnalyzer {
             }
         };
 
-        eprintln!("\x1b[33;1mwarning:\x1b[0m {}", message);
+        let style = crate::diag_style();
+        eprintln!("{}warning:{} {}", style.warning, style.reset, message);
         if let (Some(l), Some(c)) = (resolved_line, resolved_col) {
             let file_display = if self.diagnostics.current_file.is_empty() {
                 "<input>"
@@ -222,7 +223,7 @@ impl SemanticAnalyzer {
             }
         }
         if let Some(h) = hint {
-            eprintln!("  = \x1b[36;1mhelp:\x1b[0m {}", h);
+            eprintln!("  = {}help:{} {}", style.note, style.reset, h);
         }
     }
 

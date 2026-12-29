@@ -1,0 +1,18 @@
+// #[instance] and #[scoped] cannot be combined.
+struct InstanceScopedBad -> {
+    public int32 value = 1;
+}
+
+impl InstanceScopedBad -> {
+    #[instance]
+    #[scoped]
+    fn both() -> int32 {
+        return this.value;
+    }
+}
+
+fn main() -> int32 {
+    return 0;
+}
+
+// EXPECT_ERROR: '#[instance]' and '#[scoped]' cannot be combined

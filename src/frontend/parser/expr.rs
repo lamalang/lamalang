@@ -1078,6 +1078,7 @@ impl Parser {
             //   new int(32)[1,2,3,4,5]  → ArrayAllocate
             // --- new T(...) or new T[...] ---
             TokenKind::New => {
+                let new_token = self.peek().clone();
                 self.advance(); // consume 'new'
 
                 let type_node = self.parse_base_type()?;
@@ -1121,6 +1122,15 @@ impl Parser {
                             TokenKind::RBracket,
                             "Expected ']' to close array allocation",
                         )?;
+                        if elements.len() == 1 {
+                            eprintln!(
+                                "warning: 'new {}[expr]' with one item is a one-element array literal; use 'new {}[](expr)' for an allocation count (at line {}, column {})",
+                                type_node.as_str(),
+                                type_node.as_str(),
+                                new_token.line,
+                                new_token.column
+                            );
+                        }
                         Expr::ArrayLiteral(elements)
                     }
                     TokenKind::LParen => {
@@ -1845,18 +1855,22 @@ impl Parser {
     }
 
     pub(crate) fn infix_binding_power(&self) -> Option<(u8, u8)> {
+        // Go-style precedence: bitwise `&`, `^`, `|` bind tighter than
+        // comparisons, so `flags & mask == 0` parses as `(flags & mask) == 0`.
+        // Shifts stay tighter than `&`, and unary `&x` uses the prefix table.
         match &self.peek().kind {
-            TokenKind::Pipe => Some((1, 2)),
-            TokenKind::Or => Some((1, 2)),    // left-associative
-            TokenKind::Caret => Some((2, 3)), // bitwise XOR: between pipe and and
-            TokenKind::And => Some((3, 4)),   // left-associative
-            TokenKind::Eq => Some((5, 6)),    // left-associative
-            TokenKind::NotEq => Some((5, 6)),
-            TokenKind::Less => Some((7, 8)),
-            TokenKind::Greater => Some((7, 8)),
-            TokenKind::LessEq => Some((7, 8)),
-            TokenKind::GreaterEq => Some((7, 8)),
-            TokenKind::ShiftLeft => Some((8, 9)), // shifts: higher than comparisons, lower than add
+            TokenKind::Or => Some((1, 2)),        // ||
+            TokenKind::And => Some((2, 3)),       // &&
+            TokenKind::Eq => Some((4, 5)),        // comparisons grouped
+            TokenKind::NotEq => Some((4, 5)),
+            TokenKind::Less => Some((4, 5)),
+            TokenKind::Greater => Some((4, 5)),
+            TokenKind::LessEq => Some((4, 5)),
+            TokenKind::GreaterEq => Some((4, 5)),
+            TokenKind::Pipe => Some((5, 6)),      // | looser than ^
+            TokenKind::Caret => Some((6, 7)),     // ^ looser than &
+            TokenKind::Ampersand => Some((7, 8)), // & tighter than comparisons
+            TokenKind::ShiftLeft => Some((8, 9)), // shifts tighter than &
             TokenKind::ShiftRight => Some((8, 9)),
             TokenKind::Plus => Some((9, 10)), // left-associative
             TokenKind::Minus => Some((9, 10)),
@@ -1896,6 +1910,7 @@ impl Parser {
             TokenKind::GreaterEq => ">=".to_string(),
             TokenKind::LessEq => "<=".to_string(),
             TokenKind::And => "&&".to_string(),
+            TokenKind::Ampersand => "&".to_string(),
             TokenKind::Or => "||".to_string(),
             TokenKind::Pipe => "|".to_string(),
             TokenKind::Caret => "^".to_string(),
@@ -2148,6 +2163,84 @@ impl Parser {
         }))
     }
 
+    /// Captures the `#{...}` / `{...}` / template-text block that follows a
+    /// label-style macro invocation into the argument expression expected by
+    /// `param` (`TokenStream` params get the raw stream, others get text).
+    fn capture_label_macro_block(&mut self, param: &Param) -> Expr {
+        let wants_token_stream = matches!(
+            &param.type_node,
+            BaseType::Blueprint { name, .. }
+                | BaseType::Struct { name, .. }
+                | BaseType::New(name) if name == "TokenStream"
+        );
+        let span = self.peek().span;
+        let mut captured_stream: Option<crate::frontend::lexer::token::TokenStream> = None;
+        let mut block_text = String::new();
+        match &self.peek().kind {
+            TokenKind::TemplateText(text) => {
+                block_text = text.clone();
+                captured_stream = Some(crate::frontend::lexer::token::TokenStream::raw(
+                    span,
+                    block_text.clone(),
+                ));
+                self.advance();
+            }
+            TokenKind::TokenStream(stream) => {
+                block_text = stream.as_str();
+                captured_stream = Some(stream.clone());
+                self.advance();
+            }
+            _ => {
+                if self.peek().kind == TokenKind::Hash {
+                    self.advance();
+                }
+                if self.peek().kind == TokenKind::LBrace {
+                    self.advance();
+                    let mut depth = 1;
+                    while !self.is_at_end() && depth > 0 {
+                        if self.peek().kind == TokenKind::LBrace {
+                            depth += 1;
+                            block_text.push('{');
+                        } else if self.peek().kind == TokenKind::RBrace {
+                            depth -= 1;
+                            if depth == 0 {
+                                self.advance();
+                                break;
+                            }
+                            block_text.push('}');
+                        } else {
+                            let tok_str = match &self.peek().kind {
+                                TokenKind::TemplateText(text) => text.clone(),
+                                TokenKind::TokenStream(stream) => stream.as_str(),
+                                other => other.as_str().to_string(),
+                            };
+                            if !block_text.is_empty()
+                                && !block_text.ends_with('\n')
+                                && !block_text.ends_with(' ')
+                            {
+                                block_text.push(' ');
+                            }
+                            block_text.push_str(&tok_str);
+                        }
+                        self.advance();
+                    }
+                    captured_stream = Some(crate::frontend::lexer::token::TokenStream::raw(
+                        span,
+                        block_text.clone(),
+                    ));
+                }
+            }
+        }
+        if wants_token_stream {
+            let stream = captured_stream.unwrap_or_else(|| {
+                crate::frontend::lexer::token::TokenStream::raw(span, block_text.clone())
+            });
+            Expr::TokenStream(stream)
+        } else {
+            Expr::LiteralString(block_text.trim().to_string())
+        }
+    }
+
     pub(crate) fn try_match_prefix_macro(&mut self) -> Result<Option<Expr>, String> {
         if let TokenKind::LabelName(lbl) = &self.peek().kind.clone() {
             let label_span = self.peek().span;
@@ -2181,84 +2274,7 @@ impl Parser {
                 let mut args = vec![Expr::LiteralString(label_str.clone())];
 
                 if let Some(MacroPatternItem::BlockParam { param, .. }) = pattern.get(1) {
-                    let wants_token_stream = matches!(
-                        &param.type_node,
-                        BaseType::Blueprint { name, .. }
-                            | BaseType::Struct { name, .. }
-                            | BaseType::New(name) if name == "TokenStream"
-                    );
-                    let span = self.peek().span;
-                    let mut captured_stream: Option<crate::frontend::lexer::token::TokenStream> =
-                        None;
-                    let mut block_text = String::new();
-                    match &self.peek().kind {
-                        TokenKind::TemplateText(text) => {
-                            block_text = text.clone();
-                            captured_stream =
-                                Some(crate::frontend::lexer::token::TokenStream::raw(
-                                    span,
-                                    block_text.clone(),
-                                ));
-                            self.advance();
-                        }
-                        TokenKind::TokenStream(stream) => {
-                            block_text = stream.as_str();
-                            captured_stream = Some(stream.clone());
-                            self.advance();
-                        }
-                        _ => {
-                            if self.peek().kind == TokenKind::Hash {
-                                self.advance();
-                            }
-                            if self.peek().kind == TokenKind::LBrace {
-                                self.advance();
-                                let mut depth = 1;
-                                while !self.is_at_end() && depth > 0 {
-                                    if self.peek().kind == TokenKind::LBrace {
-                                        depth += 1;
-                                        block_text.push('{');
-                                    } else if self.peek().kind == TokenKind::RBrace {
-                                        depth -= 1;
-                                        if depth == 0 {
-                                            self.advance();
-                                            break;
-                                        }
-                                        block_text.push('}');
-                                    } else {
-                                        let tok_str = match &self.peek().kind {
-                                            TokenKind::TemplateText(text) => text.clone(),
-                                            TokenKind::TokenStream(stream) => stream.as_str(),
-                                            other => other.as_str().to_string(),
-                                        };
-                                        if !block_text.is_empty()
-                                            && !block_text.ends_with('\n')
-                                            && !block_text.ends_with(' ')
-                                        {
-                                            block_text.push(' ');
-                                        }
-                                        block_text.push_str(&tok_str);
-                                    }
-                                    self.advance();
-                                }
-                                captured_stream =
-                                    Some(crate::frontend::lexer::token::TokenStream::raw(
-                                        span,
-                                        block_text.clone(),
-                                    ));
-                            }
-                        }
-                    }
-                    if wants_token_stream {
-                        let stream = captured_stream.unwrap_or_else(|| {
-                            crate::frontend::lexer::token::TokenStream::raw(
-                                span,
-                                block_text.clone(),
-                            )
-                        });
-                        args.push(Expr::TokenStream(stream));
-                    } else {
-                        args.push(Expr::LiteralString(block_text.trim().to_string()));
-                    }
+                    args.push(self.capture_label_macro_block(param));
                 }
 
                 return Ok(Some(Expr::MacroCall {
@@ -2267,8 +2283,98 @@ impl Parser {
                     span: label_span,
                 }));
             }
+            // `@name { ... }` / `@name #{...}` invoking a macro literally
+            // named `@name` whose pattern opens with a `#{...}` block
+            // capture (e.g. `macro @dependency #{ffi : str}`). Runs only
+            // when no generic `@[label]` macro claimed the label above, so
+            // built-in label directives keep precedence.
+            if let Some((macro_name, pattern)) = self.name_anchored_block_macro(lbl) {
+                self.advance(); // consume '@name'
+                let mut args = Vec::new();
+                if let Some(MacroPatternItem::BlockParam { param, .. }) = pattern.first() {
+                    args.push(self.capture_label_macro_block(param));
+                }
+                return Ok(Some(Expr::MacroCall {
+                    callee: Box::new(Expr::Identifier(macro_name)),
+                    args,
+                    span: label_span,
+                }));
+            }
         }
         Ok(None)
+    }
+
+    /// Finds a macro literally named `@name` (the `LabelName` spelling) whose
+    /// pattern opens with a `#{...}` block capture, when a block token
+    /// (`{`, `#{`, template text, or token stream) immediately follows the
+    /// label. Used for `@name { ... }` statement/expression invocations.
+    pub(crate) fn name_anchored_block_macro(
+        &self,
+        lbl: &str,
+    ) -> Option<(String, Vec<MacroPatternItem>)> {
+        if self.peek_ahead(1).map(|t| &t.kind) == Some(&TokenKind::DoubleColon) {
+            return None;
+        }
+        if !matches!(
+            self.peek_ahead(1).map(|t| &t.kind),
+            Some(TokenKind::Hash)
+                | Some(TokenKind::LBrace)
+                | Some(TokenKind::TemplateText(_))
+                | Some(TokenKind::TokenStream(_))
+        ) {
+            return None;
+        }
+        self.macro_patterns
+            .iter()
+            .find_map(|d| {
+                if let Decl::MacroDecl {
+                    name,
+                    pattern,
+                    ..
+                } = d
+                    && name == lbl
+                    && matches!(
+                        pattern.first(),
+                        Some(MacroPatternItem::BlockParam { .. })
+                    )
+                {
+                    Some((name.clone(), pattern.clone()))
+                } else {
+                    None
+                }
+            })
+    }
+
+    /// Statement-level `@name { ... }` macro invocation; the trailing `;`
+    /// is optional, matching `try_match_macro_statement` semantics.
+    pub(crate) fn try_match_name_macro_statement(
+        &mut self,
+    ) -> Result<Option<crate::frontend::parser::ast::Stmt>, String> {
+        let TokenKind::LabelName(lbl) = self.peek().kind.clone() else {
+            return Ok(None);
+        };
+        if lbl.eq_ignore_ascii_case("@compile") || lbl.eq_ignore_ascii_case("@sys") {
+            return Ok(None);
+        }
+        let Some((macro_name, pattern)) = self.name_anchored_block_macro(&lbl) else {
+            return Ok(None);
+        };
+        let label_span = self.peek().span;
+        self.advance(); // consume '@name'
+        let mut args = Vec::new();
+        if let Some(MacroPatternItem::BlockParam { param, .. }) = pattern.first() {
+            args.push(self.capture_label_macro_block(param));
+        }
+        if self.peek().kind == TokenKind::SemiColon {
+            self.advance();
+        }
+        Ok(Some(crate::frontend::parser::ast::Stmt::ExpressionStmt(
+            Expr::MacroCall {
+                callee: Box::new(Expr::Identifier(macro_name)),
+                args,
+                span: label_span,
+            },
+        )))
     }
 
     pub(crate) fn parse_interpolated_string(&mut self, text: &str) -> Result<Expr, String> {

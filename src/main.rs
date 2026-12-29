@@ -263,8 +263,50 @@ fn source_needs_rebuild(source: &std::path::Path, object: &std::path::Path) -> b
     }
 }
 
+/// ANSI styles for compiler diagnostics. Empty when color is disabled.
+#[derive(Clone, Copy)]
+pub struct DiagStyle {
+    pub error: &'static str,
+    pub warning: &'static str,
+    pub note: &'static str,
+    pub reset: &'static str,
+}
+
+/// Compiler diagnostics use color only when stderr is a terminal and
+/// `NO_COLOR` is unset or empty.
+pub fn diag_colors_enabled() -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        return false;
+    }
+    use std::io::IsTerminal;
+    if !std::io::stderr().is_terminal() {
+        return false;
+    }
+    crate::middle_end::interpreter::enable_console_vt();
+    true
+}
+
+pub fn diag_style() -> DiagStyle {
+    if diag_colors_enabled() {
+        DiagStyle {
+            error: "\x1b[31;1m",
+            warning: "\x1b[33;1m",
+            note: "\x1b[36;1m",
+            reset: "\x1b[0m",
+        }
+    } else {
+        DiagStyle {
+            error: "",
+            warning: "",
+            note: "",
+            reset: "",
+        }
+    }
+}
+
 pub fn report_visual_error(source: &str, file: &str, line: usize, column: usize, err_msg: &str) {
     let lines: Vec<&str> = source.lines().collect();
+    let style = diag_style();
 
     let context_lines = 2;
     let start_line = if line > context_lines {
@@ -275,13 +317,13 @@ pub fn report_visual_error(source: &str, file: &str, line: usize, column: usize,
     let end_line = std::cmp::min(line + context_lines, lines.len());
     let line_str_len = format!("{}", end_line).len().max(3);
 
-    eprintln!("\n\x1b[31;1merror:\x1b[0m {}", err_msg);
+    eprintln!("\n{}error:{} {}", style.error, style.reset, err_msg);
     if file.is_empty() {
-        eprintln!("  \x1b[36;1m-->\x1b[0m line {}:{}", line, column);
+        eprintln!("  {}-->{} line {}:{}", style.note, style.reset, line, column);
     } else {
-        eprintln!("  \x1b[36;1m-->\x1b[0m {}:{}:{}", file, line, column);
+        eprintln!("  {}-->{} {}:{}:{}", style.note, style.reset, file, line, column);
     }
-    eprintln!("{:width$} \x1b[36;1m|\x1b[0m", "", width = line_str_len);
+    eprintln!("{:width$} {}|{}", "", style.note, style.reset, width = line_str_len);
 
     for i in start_line..=end_line {
         let i_minus_1 = i - 1;
@@ -289,30 +331,38 @@ pub fn report_visual_error(source: &str, file: &str, line: usize, column: usize,
             let l_text = lines[i_minus_1];
             if i == line {
                 eprintln!(
-                    "{:width$} \x1b[36;1m|\x1b[0m {}",
+                    "{:width$} {}|{} {}",
                     i,
+                    style.note,
+                    style.reset,
                     l_text,
                     width = line_str_len
                 );
                 let col_offset = if column > 0 { column - 1 } else { 0 };
                 let padding = " ".repeat(col_offset);
                 eprintln!(
-                    "{:width$} \x1b[36;1m|\x1b[0m {}\x1b[31;1m^\x1b[0m",
+                    "{:width$} {}|{} {}{}^{}",
                     "",
+                    style.note,
+                    style.reset,
                     padding,
+                    style.error,
+                    style.reset,
                     width = line_str_len
                 );
             } else {
                 eprintln!(
-                    "{:width$} \x1b[36;1m|\x1b[0m {}",
+                    "{:width$} {}|{} {}",
                     i,
+                    style.note,
+                    style.reset,
                     l_text,
                     width = line_str_len
                 );
             }
         }
     }
-    eprintln!("{:width$} \x1b[36;1m|\x1b[0m\n", "", width = line_str_len);
+    eprintln!("{:width$} {}|{}\n", "", style.note, style.reset, width = line_str_len);
 }
 
 pub fn extract_line_col_from_msg(msg: &str) -> (Option<usize>, Option<usize>) {
@@ -445,8 +495,36 @@ pub fn locate_semantic_error_in_source(source: &str, err_msg: &str) -> (usize, u
         }
     }
 
+    // `Cannot assign 'int' to type 'char' (target `x[i]`)` — the target
+    // expression is quoted last; find the line that assigns to it. Type
+    // keywords quoted earlier in the message must not win the generic
+    // symbol search (they matched unrelated declarations like
+    // `char buffer[]` and produced bogus spans).
+    if err_msg.contains("Cannot assign")
+        && let Some(target) = quoted.last()
+        && !target.is_empty()
+    {
+        for (idx, line) in lines.iter().enumerate() {
+            if line.contains(*target) {
+                if let Some(eq) = line.find('=') {
+                    // Prefer the `=` that follows the target expression.
+                    if let Some(tpos) = line.find(*target)
+                        && eq > tpos
+                    {
+                        return (idx + 1, tpos + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    const PRIMITIVE_TYPE_NAMES: &[&str] = &[
+        "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32",
+        "uint64", "usize", "isize", "float", "float32", "float64", "char", "uchar", "str",
+        "ustr", "bool", "void", "type", "unknown", "default",
+    ];
     for sym in &quoted {
-        if sym.is_empty() {
+        if sym.is_empty() || PRIMITIVE_TYPE_NAMES.contains(sym) {
             continue;
         }
         for (idx, line) in lines.iter().enumerate() {
@@ -501,6 +579,7 @@ pub fn line_col_from_byte_offset(source: &str, offset: u32) -> (usize, usize) {
 
 pub fn report_eval_error(file: &str, source: &str, err_msg: &str) {
     const MARKER: &str = "\n__FL_EXPANSION__:";
+    let style = diag_style();
     if let Some(pos) = err_msg.find(MARKER) {
         let clean = err_msg[..pos].trim();
         let marker = &err_msg[pos + MARKER.len()..];
@@ -540,12 +619,12 @@ pub fn report_eval_error(file: &str, source: &str, err_msg: &str) {
                 line_col_from_byte_offset(source, nums[2])
             };
             eprintln!(
-                "  \x1b[36;1mnote:\x1b[0m expanded from macro defined at {}:{}:{}",
-                def_file_display, def_line, def_col
+                "  {}note:{} expanded from macro defined at {}:{}:{}",
+                style.note, style.reset, def_file_display, def_line, def_col
             );
             eprintln!(
-                "  \x1b[36;1mnote:\x1b[0m call span {}..{}",
-                nums[0], nums[1]
+                "  {}note:{} call span {}..{}",
+                style.note, style.reset, nums[0], nums[1]
             );
             return;
         }
@@ -554,6 +633,7 @@ pub fn report_eval_error(file: &str, source: &str, err_msg: &str) {
 }
 
 pub fn report_semantic_error(file: &str, source: Option<&str>, err_msg: &str) {
+    let style = diag_style();
     for single_err in err_msg.lines() {
         let single_err = single_err.trim();
         if single_err.is_empty() {
@@ -569,8 +649,8 @@ pub fn report_semantic_error(file: &str, source: Option<&str>, err_msg: &str) {
             let (line, col) = locate_semantic_error_in_source(src, single_err);
             report_visual_error(src, file, line, col, clean_msg);
         } else {
-            eprintln!("\n\x1b[31;1merror:\x1b[0m {}", clean_msg);
-            eprintln!("  \x1b[36;1m-->\x1b[0m {}:1:1\n", file);
+            eprintln!("\n{}error:{} {}", style.error, style.reset, clean_msg);
+            eprintln!("  {}-->{} {}:1:1\n", style.note, style.reset, file);
         }
     }
 }
@@ -1762,6 +1842,7 @@ fn main() {
         run_args,
         is_test_file: _,
         is_module_project,
+        check_only,
     } = options;
 
     let mut timings = PipelineTimings::new(timings_enabled);
@@ -2217,6 +2298,11 @@ fn main() {
     }
     timings.record("semantic_ms", semantic_started);
 
+    if check_only {
+        println!("Check passed: no errors found in {}", path);
+        return;
+    }
+
     if debug_errors {
         println!("Debug Errors check finished. No critical errors found.");
         return;
@@ -2329,10 +2415,10 @@ fn main() {
         if debug {
             println!("\n=== Execution (Value interpreter) ===");
         }
-        let module_asts: Vec<Vec<Stmt>> = program
+        let module_asts: Vec<(String, Vec<Stmt>)> = program
             .modules
             .iter()
-            .map(|module| module.ast.clone())
+            .map(|module| (module.name.clone(), module.ast.clone()))
             .collect();
         let mut value_interpreter =
             crate::middle_end::interpreter::ValueInterpreter::new(&program.main_ast, &module_asts);
@@ -2361,6 +2447,10 @@ fn main() {
             }
             Err(error) => {
                 if !_backend_explicit && error.is_unsupported() {
+                    eprintln!(
+                        "Warning: interpreter cannot run this program ({}); falling back to the C99 backend.",
+                        error.message
+                    );
                     let mut fallback = args.clone();
                     fallback.retain(|argument| argument != "--backend" && argument != "-b");
                     fallback.push("--backend".to_string());
@@ -2518,15 +2608,30 @@ fn main() {
         expand_clib_dependencies(clib_src, &mut used_headers, &mut used_clib_sources);
     }
     if let Some(ref clib_src) = std_clib {
+        // A `.dll` is only copied when its companion clib header/source is
+        // actually used by the program (e.g. `sql.dll` requires `sql.h` /
+        // `sql.c`), so unrelated binaries don't leak into the build dir.
+        let dll_is_used = |file_name: &str| -> bool {
+            let stem = file_name
+                .strip_suffix(".dll")
+                .or_else(|| file_name.strip_suffix(".DLL"))
+                .unwrap_or(file_name);
+            used_headers.contains(&format!("{stem}.h"))
+                || used_clib_sources.contains(&format!("{stem}.c"))
+                || used_clib_sources.contains(&format!("{stem}.o"))
+        };
         for entry in std::fs::read_dir(clib_src).into_iter().flatten().flatten() {
             let file_name = entry.file_name().to_string_lossy().into_owned();
             let is_dll = entry
                 .path()
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"));
-            if !used_headers.contains(&file_name)
+            if is_dll {
+                if !dll_is_used(&file_name) {
+                    continue;
+                }
+            } else if !used_headers.contains(&file_name)
                 && !used_clib_sources.contains(&file_name)
-                && !is_dll
             {
                 continue;
             }
@@ -2538,6 +2643,30 @@ fn main() {
             };
             if should_copy {
                 let _ = std::fs::copy(entry.path(), target2);
+            }
+        }
+        // Prune stale `.dll`s left over from earlier builds whose clib is no
+        // longer used.
+        if clib_dir.exists() {
+            for entry in std::fs::read_dir(&clib_dir).into_iter().flatten().flatten() {
+                let p = entry.path();
+                let is_dll = p
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"));
+                if !is_dll {
+                    continue;
+                }
+                let file_name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let stem = file_name
+                    .strip_suffix(".dll")
+                    .or_else(|| file_name.strip_suffix(".DLL"))
+                    .unwrap_or(file_name);
+                let still_used = used_headers.contains(&format!("{stem}.h"))
+                    || used_clib_sources.contains(&format!("{stem}.c"))
+                    || used_clib_sources.contains(&format!("{stem}.o"));
+                if !still_used {
+                    let _ = std::fs::remove_file(&p);
+                }
             }
         }
     }
@@ -3108,16 +3237,19 @@ fn main() {
         HashMap::<String, std::collections::BTreeSet<CppRuntimeHelper>>::new();
 
     for module in &program.modules {
-        let raw_ns = module
-            .name
-            .split('/')
-            .next()
-            .unwrap_or(&module.name)
-            .replace("-", "_");
-        let cpp_namespace = if raw_ns == "std" {
+        // Module headers use the full slash-separated module path as a
+        // nested C++ namespace (`a/b/mod` -> `a::b::mod`) so same-named
+        // modules in different directories cannot collide. `std/*`
+        // modules stay flat under `fast_std`.
+        let cpp_namespace = if module.name.split('/').next() == Some("std") {
             "fast_std".to_string()
         } else {
-            raw_ns
+            module
+                .name
+                .split('/')
+                .map(|seg| seg.replace('-', "_"))
+                .collect::<Vec<_>>()
+                .join("::")
         };
 
         // For module files, we do NOT prune at the AST level.

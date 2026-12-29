@@ -1,0 +1,25 @@
+import std::fmt::*;
+
+fn triple(x: int32) -> (a: int32, b: int32, c: int32) {
+    return (x, x + 1, x + 2);
+}
+
+fn divide(x: int32, y: int32) -> (res: int32, ok: bool) {
+    if (y == 0) return (0, false);
+    return (x / y, true);
+}
+
+fn main() -> int32 {
+    // multiple discards in one tuple
+    (_, mid, _) := triple(10);
+    println("mid: ", mid); // EXPECT: mid: 11
+
+    // discard + keep
+    (_, ok) := divide(10, 2);
+    println("ok: ", ok); // EXPECT: ok: true
+
+    (res, _) := divide(9, 0);
+    println("res: ", res); // EXPECT: res: 0
+
+    return 0;
+}

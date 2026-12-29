@@ -108,7 +108,7 @@ public @compile :: {
         }
     }
     fn rand_range<T>(size: int32) -> T[] {
-        T arr[] = new T[size];
+        T arr[] = new T[](size);
         for (int32 i = 0; i < size; i = i + 1) {
             arr[i] = rand<T>();
         }

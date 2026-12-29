@@ -67,7 +67,7 @@ math_ops::multiply(6, 7);
 http::serve_once(server, handler);
 std::fmt::println("hello");
 Status::Pending(404);
-AttributeBase::get_value(this);
+super.get_value();
 ```
 
 For handle-based operator dispatch, see [`::` in Handles](handles.md).

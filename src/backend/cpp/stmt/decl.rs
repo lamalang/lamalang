@@ -1,4 +1,4 @@
-use crate::backend::cpp::generator::CodeGenerator;
+use crate::backend::cpp::generator::{CodeGenerator, cpp_tuple_is_complex};
 use crate::backend::cpp::stmt::types::*;
 use crate::frontend::parser::ast::*;
 
@@ -60,9 +60,10 @@ impl CodeGenerator {
             self.indent_level += 1;
             if let Some(limit) = max_runs {
                 let limit_expr = self.visit_expression(limit);
-                let limit_msg = format!("Label limit exceeded for '{}'", name)
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"");
+                let limit_msg = crate::backend::cpp::expr::escape_cpp_string(&format!(
+                    "Label limit exceeded for '{}'",
+                    name
+                ));
                 self.emit(&format!("if (++__run_count_{} > {}) throw __LamaPanic{{ fastlang_string_create_from_ptr(\"{}\"), \"\", 0, 0, 5 }};", clean, limit_expr, limit_msg));
             }
             self.fn_label_states = Some(states.clone());
@@ -182,30 +183,7 @@ impl CodeGenerator {
                         target,
                     } = value
                     {
-                        let inner_cpp = type_to_cpp(inner);
-                        match &**target {
-                            Expr::Instantiate { args, .. } => {
-                                let arg_strs: Vec<String> =
-                                    args.iter().map(|a| self.visit_expression(a)).collect();
-                                format!("{}({})", inner_cpp, arg_strs.join(", "))
-                            }
-                            Expr::ArrayLiteral(elems) => {
-                                let elem_strs: Vec<String> =
-                                    elems.iter().map(|e| self.visit_expression(e)).collect();
-                                format!("{}{{{}}}", inner_cpp, elem_strs.join(", "))
-                            }
-                            _ => {
-                                let target_code = self.visit_expression(target);
-                                if target_code == "__default__"
-                                    || target_code == "{}"
-                                    || target_code.is_empty()
-                                {
-                                    format!("{}()", inner_cpp)
-                                } else {
-                                    format!("{}({})", inner_cpp, target_code)
-                                }
-                            }
-                        }
+                        self.visit_new_as_value(inner, target)
                     } else {
                         self.visit_expression(value)
                     }
@@ -490,6 +468,7 @@ impl CodeGenerator {
                 visibility: _,
                 is_inline,
                 extern_name,
+                is_instance,
                 ..
             } => {
                 let has_inline_attribute = *is_inline;
@@ -611,27 +590,82 @@ impl CodeGenerator {
                 } else {
                     ""
                 };
-                let static_prefix = if self.in_static_block { "static " } else { "" };
+                // Methods that never touch `this` are static-callable
+                // (`Type::method()`), so emit them as C++ `static` members.
+                // Out-of-line definitions (method_qualifier set) must not
+                // repeat `static`.
+                let member_static = self.in_type_scope
+                    && self.method_qualifier.is_none()
+                    && self.current_type_name.is_some()
+                    && !*is_instance
+                    && !body.iter().any(Stmt::uses_this);
+                let static_prefix = if self.in_static_block || member_static {
+                    "static "
+                } else {
+                    ""
+                };
                 let inline_prefix = if has_inline_attribute && safe_name != "main" {
+                    "inline "
+                } else if self.method_qualifier.is_some() && safe_name != "main" {
+                    // Out-of-line member definitions are not implicitly
+                    // inline; mark them so headers stay ODR-safe.
                     "inline "
                 } else if !self.in_static_block && !self.in_type_scope && safe_name != "main" {
                     "inline "
                 } else {
                     ""
                 };
+
+                if self.in_type_scope
+                    && self.method_qualifier.is_none()
+                    && self.current_type_name.is_some()
+                    && cpp_tuple_is_complex(return_type)
+                {
+                    // The tuple return type contains user-defined types that
+                    // are not complete inside the class body. Emit only the
+                    // declaration here; the definition is deferred until all
+                    // type declarations and late tuple structs are emitted.
+                    self.emit(&format!(
+                        "{}{}{}{} {}({});",
+                        extern_prefix,
+                        static_prefix,
+                        inline_prefix,
+                        ret_type_str,
+                        safe_name,
+                        param_strs.join(", ")
+                    ));
+                    self.deferred_methods.push((
+                        self.current_type_name.clone().unwrap(),
+                        decl.clone(),
+                    ));
+                    self.vars = prev_vars;
+                    self.raw_pointer_vars = prev_raw_pointers;
+                    self.pointer_vars = prev_pointers;
+                    self.address_vars = prev_address_vars;
+                    for v in added_variadics {
+                        self.variadic_packs.remove(&v);
+                    }
+                    return;
+                }
+
                 let prev_fn_name = self.current_fn_name.clone();
                 self.current_fn_name = Some(name.clone());
 
                 if safe_name == "main" {
                     self.emit("int main(int fl_argc, char* fl_argv[]) {");
                 } else {
+                    let qualified_name = format!(
+                        "{}{}",
+                        self.method_qualifier.as_deref().unwrap_or(""),
+                        safe_name
+                    );
                     self.emit(&format!(
                         "{}{}{}{} {}({}) {{",
                         extern_prefix,
                         static_prefix,
                         inline_prefix,
                         ret_type_str,
-                        safe_name,
+                        qualified_name,
                         param_strs.join(", ")
                     ));
                 }

@@ -1914,6 +1914,7 @@ impl C99Generator {
                     continue;
                 }
                 self.emitted_synth_fns.insert(pending.c_name.clone());
+                let impl_target = pending.impl_target;
                 let decl = pending.decl;
                 let is_instance = decl.is_instance_method();
                 let Decl::FnDecl {
@@ -1929,7 +1930,8 @@ impl C99Generator {
                     continue;
                 };
                 self.output.push('\n');
-                self.emit_fn_definition_inner(
+                let saved_impl_target = self.impl_target.replace(impl_target.clone());
+                let result = self.emit_fn_definition_inner(
                     &pending.c_name,
                     &return_type,
                     &params,
@@ -1937,12 +1939,14 @@ impl C99Generator {
                     FnDefContext {
                         labels: &labels,
                         handle_block: &handle_block,
-                        impl_target: Some(&pending.impl_target),
+                        impl_target: Some(&impl_target),
                         is_inline,
                         is_instance,
                         is_static: false,
                     },
-                )?;
+                );
+                self.impl_target = saved_impl_target;
+                result?;
             }
             let mut i = 0;
             while i < self.pending_share_helpers.len() {
@@ -5975,6 +5979,8 @@ impl C99Generator {
         if self.header_inline_only {
             return Ok(());
         }
+        let saved_var_types = self.var_types.clone();
+        let saved_variadic_lengths = self.variadic_lengths.clone();
         let ret =
             types::c_type(return_type).map_err(|e| format!("{} (in function `{}`)", e, c_name))?;
         // C99 requires `main` to return `int`; a `-> void` main is promoted
@@ -6141,6 +6147,8 @@ impl C99Generator {
         self.current_fn_name = saved_fn;
         self.current_return_type = saved_ret;
         self.promote_void_main = saved_promote;
+        self.var_types = saved_var_types;
+        self.variadic_lengths = saved_variadic_lengths;
         self.indent_level_dec();
         self.emit_line("}");
         self.emit_line("");
@@ -6192,6 +6200,7 @@ impl C99Generator {
         // Same-arity overloads: disambiguate by declared parameter types so
         // each body is emitted under the c_name its call sites resolved to.
         let mut best: Option<(&&FnSig, i32)> = None;
+        let mut tied: Vec<&&FnSig> = Vec::new();
         for f in &by_count {
             let offset =
                 usize::from(f.is_method && f.params.first().map(|p| p.0.as_str()) == Some("this"));
@@ -6201,9 +6210,33 @@ impl C99Generator {
                     score += Self::param_arg_match_score(param_ty, &p.type_node);
                 }
             }
-            if best.is_none_or(|(_, s)| score > s) {
-                best = Some((f, score));
+            match best {
+                None => {
+                    best = Some((f, score));
+                    tied.clear();
+                    tied.push(f);
+                }
+                Some((_, best_score)) if score > best_score => {
+                    best = Some((f, score));
+                    tied.clear();
+                    tied.push(f);
+                }
+                Some((_, best_score)) if score == best_score => tied.push(f),
+                _ => {}
             }
+        }
+        let mut names: Vec<String> = Vec::new();
+        for f in &tied {
+            if !names.contains(&f.c_name) {
+                names.push(f.c_name.clone());
+            }
+        }
+        if names.len() > 1 && best.is_some_and(|(_, score)| score > 0) {
+            return Err(format!(
+                "C99 overload resolution for `{}` is ambiguous between: {}",
+                name,
+                names.join(", ")
+            ));
         }
         if let Some((f, _)) = best {
             return Ok(f.c_name.clone());

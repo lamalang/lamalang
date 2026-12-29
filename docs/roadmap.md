@@ -16,7 +16,6 @@
 
 ## Planned
 
-- `std::color` implementation.
 - Pass-2 type-directed macro dispatch for same-shape typed captures (`R5`).
 - Macro import/export redesign and controlled core-syntax overloading.
 - Lightweight `requires` and bounds-check-elision contracts.

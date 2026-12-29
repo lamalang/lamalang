@@ -18,7 +18,7 @@
 - **Not subtyping:** No upcasting and no dynamic dispatch/vtables.
 - Field-name collision with `Base` is a compile-time error.
 - Methods are overridable by default; `#[sealed]` forbids overriding; redefining a `Base` method requires `#[override]` (error without it).
-- Calling the base version: `Base::method(this)`.
+- Calling the base version: `super.method()`. `this` is bound implicitly; passing an explicit receiver to a base call is rejected.
 - `#[abstract]` methods must be implemented by every extending `struct`; a `struct` with unimplemented abstract methods cannot be instantiated.
 
 ## Visibility

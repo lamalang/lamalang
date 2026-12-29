@@ -1,0 +1,87 @@
+import std::string::*;
+import std::fmt::*;
+
+fn main() -> int32 {
+    // as_str().len == len()
+    string s = string("hello");
+    println("len: ", s.len());
+    usize slen = s.as_str().len;
+    println("as_str_len: ", slen);
+    println("eq: ", slen == s.len());
+
+    // empty string
+    string e = string();
+    println("empty_len: ", e.len());
+    usize elen = e.as_str().len;
+    println("empty_as_str_len: ", elen);
+
+    // growth: push beyond initial capacity
+    string g = string("ab");
+    for (usize i = 0; i < 40; i++) -> {
+        g.push('x');
+    }
+    println("grown_len: ", g.len());
+    (_fi, fok) := g.find("xxxx");
+    println("grown_tail_ok: ", fok);
+
+    // shrink / clear / clone
+    string c = g.clone();
+    println("clone_len: ", c.len());
+    c.clear();
+    println("cleared_len: ", c.len());
+    c = string("abcdef");
+    c.truncate(3);
+    println("trunc: ", c.as_str());
+
+    // self-append
+    string sa = string("ab");
+    sa.push_string(sa);
+    println("self_append: ", sa.as_str());
+    sa.push_str("cd");
+    println("push_str: ", sa.as_str());
+
+    // UTF-8 char_len: "héllo" = h C3 A9 l l o (6 bytes, 5 chars)
+    string u = string();
+    u.push('h');
+    u.push(195 as char);
+    u.push(169 as char);
+    u.push('l');
+    u.push('l');
+    u.push('o');
+    println("utf8_char_len: ", u.char_len());
+    println("utf8_byte_len: ", u.byte_len());
+
+    // find / contains / count
+    string f = string("hello world hello");
+    (_fidx, hok) := f.find("hello");
+    (_nidx, nok) := f.find("zzz");
+    println("find_hello: ", _fidx);
+    println("find_ok: ", hok);
+    println("find_none_ok: ", nok);
+    println("contains: ", f.contains("world"));
+    println("count_hello: ", f.count("hello"));
+
+    // replace / slice / trim
+    string r = string("  Hello World  ");
+    println("trim: ", r.trim().as_str());
+    println("upper: ", r.trim().to_ascii_upper().as_str());
+    println("replace: ", string("a-b-c").replace("-", "+").as_str());
+    string sl_src = string("hello");
+    (sl, sl_ok) := sl_src.slice(1, 4);
+    println("slice_ok: ", sl_ok);
+    println("slice: ", sl.as_str());
+    string oob_src = string("hi");
+    (_bad, bad_ok) := oob_src.slice(0, 9);
+    println("slice_oob_ok: ", bad_ok);
+
+    // OOB tuple returns
+    (_ch, ok1) := oob_src.get(5);
+    println("get_oob_ok: ", ok1);
+    (_ch2, ok2) := oob_src.first();
+    println("first: ", _ch2, " ok:", ok2);
+    string empty_src = string("");
+    (_ch3, ok3) := empty_src.last();
+    println("last_empty_ok: ", ok3);
+
+    return 0;
+}

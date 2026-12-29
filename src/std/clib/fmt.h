@@ -35,12 +35,32 @@ static inline void fastlang_enable_utf8_output(void) {
 #ifndef CP_UTF8
 #define CP_UTF8 65001
 #endif
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
   static int initialized = 0;
   if (!initialized) {
     SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    DWORD handle_ids[2] = { STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
+    for (int i = 0; i < 2; ++i) {
+      HANDLE h = GetStdHandle(handle_ids[i]);
+      DWORD mode = 0;
+      if (h != NULL && h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode)) {
+        SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+      }
+    }
     initialized = 1;
   }
 #endif
+}
+#endif
+
+#ifndef FASTLANG_COLOR_ENABLED_DEFINED
+#define FASTLANG_COLOR_ENABLED_DEFINED
+static inline int fastlang_color_enabled(void) {
+  const char *no_color = getenv("NO_COLOR");
+  return !(no_color && *no_color);
 }
 #endif
 
@@ -61,10 +81,17 @@ template <typename T>
 static inline void print_single_arg_to(FILE *out, const T &val) {
   fastlang_enable_utf8_output();
   using Decayed = std::decay_t<T>;
-  if constexpr (std::is_same_v<Decayed, const char *> ||
-                std::is_same_v<Decayed, char *>) {
+  if constexpr (std::is_same_v<Decayed, const char *>) {
+    // Bare C `const char*` has no length metadata: safe NUL-terminated fallback.
     if (val)
       fputs(val, out);
+  } else if constexpr (std::is_same_v<Decayed, char *>) {
+    // Lama `str` values are length-headered buffers: write the full length so
+    // embedded NUL bytes are not truncated.
+    if (val) {
+      size_t len = fastlang_array_len(val);
+      fwrite(val, 1, len, out);
+    }
   } else if constexpr (std::is_same_v<Decayed, const char32_t *> ||
                        std::is_same_v<Decayed, char32_t *>) {
     if (val) {
@@ -117,6 +144,14 @@ static inline void print_single_arg_to(FILE *out, const T &val) {
   } else if constexpr (has_display<Decayed>::value) {
     auto d = const_cast<Decayed &>(val).display();
     print_single_arg_to(out, d);
+  } else if constexpr (std::is_pointer_v<Decayed> &&
+                       has_display<std::remove_cv_t<
+                           std::remove_pointer_t<Decayed>>>::value) {
+    if (!val) {
+      fputs("None", out);
+    } else {
+      print_single_arg_to(out, *val);
+    }
   } else if constexpr (std::is_pointer_v<Decayed>) {
     if (!val) {
       fputs("None", out);
@@ -160,13 +195,27 @@ static inline void fast_println(const Args &...args) {
 
 template <typename... Args>
 static inline void fast_eprint(const Args &...args) {
+  fastlang_enable_utf8_output();
+  int color = fastlang_color_enabled();
+  if (color)
+    fputs("\x1b[31m", stderr);
   fast_print_to(stderr, args...);
+  if (color)
+    fputs("\x1b[0m", stderr);
+  fflush(stderr);
 }
 
 template <typename... Args>
 static inline void fast_eprintln(const Args &...args) {
+  fastlang_enable_utf8_output();
+  int color = fastlang_color_enabled();
+  if (color)
+    fputs("\x1b[31m", stderr);
   fast_print_to(stderr, args...);
+  if (color)
+    fputs("\x1b[0m", stderr);
   fputc('\n', stderr);
+  fflush(stderr);
 }
 
 static inline void fast_print_str(const char *s) {
@@ -201,20 +250,36 @@ static inline char *fast_input(const char *prompt = "") {
     fputs(prompt, stdout);
     fflush(stdout);
   }
-  char buf[4096];
-  if (fgets(buf, sizeof(buf), stdin)) {
-    size_t len = strlen(buf);
-    if (len > 0 && buf[len - 1] == '\n') {
-      buf[len - 1] = '\0';
-      len--;
+  /* Grow the buffer dynamically so lines longer than any fixed size are
+   * read completely; the result is always an allocated headered string,
+   * including on EOF (empty string). */
+  size_t cap = 256;
+  size_t len = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf)
+    return nullptr;
+  int c;
+  while ((c = getchar()) != EOF) {
+    if (len + 1 >= cap) {
+      cap *= 2;
+      char *nb = (char *)realloc(buf, cap);
+      if (!nb) {
+        free(buf);
+        return nullptr;
+      }
+      buf = nb;
     }
-    if (len > 0 && buf[len - 1] == '\r') {
-      buf[len - 1] = '\0';
-      len--;
-    }
-    return fastlang_string_create_from_ptr(buf);
+    if (c == '\n')
+      break;
+    buf[len++] = (char)c;
   }
-  return fastlang_string_create_from_ptr("");
+  buf[len] = '\0';
+  if (len > 0 && buf[len - 1] == '\r') {
+    buf[--len] = '\0';
+  }
+  char *res = fastlang_string_create_from_ptr(buf);
+  free(buf);
+  return res;
 }
 
 #else
@@ -224,6 +289,7 @@ static inline char *fast_input(const char *prompt = "") {
  * needs C++ templates or variadic printf-style helpers. */
 
 void fast_print_str(const char *s);
+void fast_print_str_len(const char *s, size_t len);
 void fast_print_i64(long long v);
 void fast_print_u64(unsigned long long v);
 void fast_print_f64(double v);
@@ -232,7 +298,10 @@ void fast_print_char(int c);
 void fast_print_ptr(const void *p);
 void fast_print_nl(void);
 
+void fast_eprint_begin(void);
+void fast_eprint_end(void);
 void fast_eprint_str(const char *s);
+void fast_eprint_str_len(const char *s, size_t len);
 void fast_eprint_i64(long long v);
 void fast_eprint_u64(unsigned long long v);
 void fast_eprint_f64(double v);

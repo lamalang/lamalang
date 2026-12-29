@@ -653,6 +653,7 @@ impl Interpreter {
             | Decl::BlockDecl { name, .. }
             | Decl::DefineDecl { name, .. }
             | Decl::VarDecl { name, .. }
+            | Decl::ConstDecl { name, .. }
             | Decl::ArrayDecl { name, .. }
             | Decl::LabelDecl { name, .. } => name.clone(),
             Decl::ImplDecl { target, .. } => target.clone(),
@@ -671,6 +672,7 @@ impl Interpreter {
             Decl::ImplDecl { .. } => "impl",
             Decl::MacroDecl { .. } => "macro",
             Decl::DefineDecl { .. } => "define",
+            Decl::ConstDecl { .. } => "const",
             Decl::VarDecl { .. }
             | Decl::ArrayDecl { .. }
             | Decl::DestructureDecl { .. }
@@ -689,6 +691,7 @@ impl Interpreter {
         match decl {
             Decl::StructDecl { attributes, .. }
             | Decl::ImplDecl { attributes, .. }
+            | Decl::ConstDecl { attributes, .. }
             | Decl::EnumDecl { attributes, .. }
             | Decl::FnDecl { attributes, .. }
             | Decl::DefineDecl { attributes, .. }
@@ -701,6 +704,7 @@ impl Interpreter {
         match decl {
             Decl::StructDecl { attributes, .. }
             | Decl::ImplDecl { attributes, .. }
+            | Decl::ConstDecl { attributes, .. }
             | Decl::EnumDecl { attributes, .. }
             | Decl::FnDecl { attributes, .. }
             | Decl::DefineDecl { attributes, .. }

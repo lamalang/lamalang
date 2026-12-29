@@ -87,7 +87,9 @@ impl C99Generator {
                     }
                     Decl::DestructureDecl { assignments, .. } if !self.in_for_header => {
                         for (name, ..) in assignments {
-                            self.emit_line(&format!("(void){};", name));
+                            if name != "_" {
+                                self.emit_line(&format!("(void){};", name));
+                            }
                         }
                     }
                     Decl::ObjectDestructureDecl { fields, .. } if !self.in_for_header => {
@@ -666,15 +668,34 @@ impl C99Generator {
                         self.expr_type(value),
                         Some(BaseType::Char | BaseType::UChar)
                     );
+                    let (source, destination) = if matches!(
+                        target,
+                        Expr::Identifier(_) | Expr::This
+                    ) {
+                        (t.clone(), t.clone())
+                    } else {
+                        self.label_counter += 1;
+                        let ref_name = format!("__fl_str_ref_{}", self.label_counter);
+                        let old_name = format!("__fl_str_old_{}", self.label_counter);
+                        self.emit_line(&format!(
+                            "const char** {} = &({});",
+                            ref_name, t
+                        ));
+                        self.emit_line(&format!(
+                            "const char* {} = *{};",
+                            old_name, ref_name
+                        ));
+                        (old_name, format!("(*{})", ref_name))
+                    };
                     if r_char {
                         self.emit_line(&format!(
                             "{} = __fl_str_cat_char((const char*)({}), (int)({}));",
-                            t, t, v
+                            destination, source, v
                         ));
                     } else {
                         self.emit_line(&format!(
                             "{} = __fl_str_cat((const char*)({}), (const char*)({}));",
-                            t, t, v
+                            destination, source, v
                         ));
                     }
                     return Ok(());
@@ -707,6 +728,23 @@ impl C99Generator {
                         if is_self_assign {
                             return Ok(());
                         }
+                        // Materialize a complex target address once so
+                        // side-effecting lvalues (for example `slots[i++]`)
+                        // are evaluated exactly once across drop and assign.
+                        let assign_target = if matches!(
+                            target,
+                            Expr::Identifier(_) | Expr::This
+                        ) {
+                            t.clone()
+                        } else {
+                            self.label_counter += 1;
+                            let ref_name = format!("__fl_re_ref_{}", self.label_counter);
+                            self.emit_line(&format!(
+                                "{}* {} = &({});",
+                                target_ct, ref_name, t
+                            ));
+                            format!("(*{})", ref_name)
+                        };
                         // `v` is already share-wrapped by
                         // `visit_expr_with_expected_type` when the value type
                         // matches. Evaluate it into a temporary *before*
@@ -721,9 +759,9 @@ impl C99Generator {
                             && let Some(drop_c) = self.find_handle_c_name(&target_ct, "drop")
                         {
                             self.note_called_speculative(&drop_c);
-                            self.emit_line(&format!("{}(&{});", drop_c, t));
+                            self.emit_line(&format!("{}(&{});", drop_c, assign_target));
                         }
-                        self.emit_line(&format!("{} = {};", t, tmp));
+                        self.emit_line(&format!("{} = {};", assign_target, tmp));
                         return Ok(());
                     }
                 }
@@ -1381,7 +1419,7 @@ impl C99Generator {
                         Expr::Instantiate { args, .. } | Expr::Call { args, .. } => args,
                         _ => &[],
                     };
-                    let signature = constructor.and_then(|(type_name, args)| {
+                    let signature = if let Some((type_name, args)) = constructor {
                         // Prefer the lowered C name of the `new T` type node
                         // (`node<T>` -> `__fl_struct_node_int32`) so generic
                         // constructors resolve; fall back to the written
@@ -1406,12 +1444,20 @@ impl C99Generator {
                             lookups.push(ct.clone());
                         }
                         lookups.push(type_name);
-                        lookups.iter().find_map(|lookup| {
-                            self.resolve_constructor_sig_args(lookup, args)
+                        let mut resolved = None;
+                        for lookup in &lookups {
+                            if let Some(sig) = self
+                                .resolve_constructor_sig_args_checked(lookup, args)?
                                 .cloned()
-                                .map(|sig| (sig, args))
-                        })
-                    });
+                            {
+                                resolved = Some((sig, args));
+                                break;
+                            }
+                        }
+                        resolved
+                    } else {
+                        None
+                    };
                     if let Some((signature, args)) = signature {
                         self.note_called_speculative(&signature.c_name);
                         // `Wrapper x = new T(args)` where `Wrapper` is a
@@ -1889,6 +1935,9 @@ impl C99Generator {
             }
             Decl::DestructureDecl { assignments, .. } => {
                 for (name, leaf_ty, value) in assignments {
+                    if name == "_" {
+                        continue;
+                    }
                     let ct = leaf_ty
                         .as_ref()
                         .and_then(|ty| types::c_type(ty).ok())

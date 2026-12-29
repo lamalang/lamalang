@@ -23,7 +23,7 @@ struct C99AttributeChild -> {
 impl C99AttributeChild -> {
     #[override]
     fn get_value() -> int32 {
-        return C99AttributeBase::get_value(this) + 1;
+        return super.get_value() + 1;
     }
     #[instance]
     fn instance_value() -> int32 {

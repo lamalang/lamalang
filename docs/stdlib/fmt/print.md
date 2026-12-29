@@ -30,6 +30,8 @@ Printability is checked at compile time: every argument must satisfy `typeof(arg
 
 On native backends, output goes through `@c` helpers declared from `clib/fmt.h`. In compile-time evaluation and in the interpreter, the functions use the `@compile::print` / `@compile::print_line` intrinsics.
 
+`eprint` and `eprintln` always write to stderr and wrap the message in ANSI red (`\x1b[31m` ... `\x1b[0m`) across the interpreter, C++ and C99 backends. Setting `NO_COLOR` to a non-empty value disables the color escape codes while keeping stderr output. On Windows, `clib/fmt.h` enables `ENABLE_VIRTUAL_TERMINAL_PROCESSING` on the stdout/stderr console handles so the escape codes render in PowerShell, cmd and Windows Terminal.
+
 ## Related
 
 - [std::fmt](../fmt.md)

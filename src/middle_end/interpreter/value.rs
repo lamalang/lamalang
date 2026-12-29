@@ -110,6 +110,10 @@ impl RefTarget {
 #[derive(Clone, Debug)]
 pub struct FunctionValue {
     pub name: String,
+    /// Namespace the function was declared in (e.g. `other_mod` for
+    /// `other_mod::other_value`). Unqualified calls inside the function
+    /// resolve against this namespace before the global table.
+    pub namespace: Option<String>,
     pub generics: Vec<BaseType>,
     pub params: Vec<Param>,
     pub body: Vec<Stmt>,

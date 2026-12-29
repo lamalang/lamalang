@@ -138,7 +138,7 @@ public fn parse_request(raw: str) -> HttpRequest {
     return _internal_parse_request(raw);
 }
 
-public fn serve_once(server: HttpServer, handler: auto) -> void {
+public fn serve_once(server: HttpServer, handler: fn(HttpRequest, HttpResponse) -> void) -> void {
     HttpResponse res = server.accept_request();
     if (res.client_fd != -1) {
         HttpRequest req = server.read_request(res);

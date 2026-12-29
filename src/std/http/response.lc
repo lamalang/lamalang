@@ -9,7 +9,7 @@ import std::fmt::*;
 import std::io::*;
 
 public http:: {
-fn _inject_fastreact_script(html: str) -> str {
+public fn _inject_fastreact_script(html: str) -> str {
     str tag = "</head>";
     int32 pos = -1;
     if (html.len >= tag.len) {

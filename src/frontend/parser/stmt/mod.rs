@@ -118,6 +118,9 @@ impl Parser {
             | Decl::DefineDecl {
                 attributes: slot, ..
             }
+            | Decl::ConstDecl {
+                attributes: slot, ..
+            }
             | Decl::MacroDecl {
                 attributes: slot, ..
             } => *slot = attributes.clone(),
@@ -354,6 +357,16 @@ impl Parser {
         {
             return Ok(Some(stmt));
         }
+        // `@name { ... }` / `@name #{...}` invocations of macros literally
+        // named `@name` (e.g. `macro @dependency #{ffi : str}`); the
+        // trailing `;` is optional like other macro statements.
+        if let TokenKind::LabelName(lbl) = &self.peek().kind
+            && !lbl.eq_ignore_ascii_case("@compile")
+            && !lbl.eq_ignore_ascii_case("@sys")
+            && let Some(stmt) = self.try_match_name_macro_statement()?
+        {
+            return Ok(Some(stmt));
+        }
         // Migration diagnostic for the removed `set` keyword.
         if let TokenKind::Identifier(n) = &self.peek().kind {
             if n == "set" {
@@ -386,6 +399,23 @@ impl Parser {
             TokenKind::Extern => self.parse_extern_decl().map(Stmt::Declaration),
             TokenKind::Define => self.parse_define_stmt(false).map(Stmt::Declaration),
             TokenKind::Const => {
+                let is_impl_const = scope == ScopeType::Impl
+                    && matches!(self.tokens.get(self.current + 1).map(|t| &t.kind), Some(TokenKind::Identifier(_)))
+                    && matches!(self.tokens.get(self.current + 2).map(|t| &t.kind), Some(TokenKind::Assign) | Some(TokenKind::Arrow));
+                if is_impl_const {
+                    self.advance(); // consume 'const'
+                    let name = self.get_identifier("Expected constant name")?;
+                    self.advance(); // consume '=' or '->'
+                    let value = self.parse_expression()?;
+                    if self.peek().kind == TokenKind::SemiColon {
+                        self.advance();
+                    }
+                    return Ok(Some(Stmt::Declaration(Decl::ConstDecl {
+                        attributes: Vec::new(),
+                        name,
+                        value,
+                    })));
+                }
                 if self.tokens.get(self.current + 1).map(|t| &t.kind) == Some(&TokenKind::LBrace) {
                     self.advance(); // consume 'const'
                     self.parse_object_destructure_decl(Editability::NotEditable, scope)
@@ -780,6 +810,7 @@ impl Parser {
                 if self.peek().kind == TokenKind::SemiColon {
                     self.advance();
                 }
+                rewrite_this_block_stmts(&mut stmts);
                 Ok(Stmt::ThisBlock(stmts))
             }
             TokenKind::This => self.parse_expression_or_reassignment(),
@@ -951,5 +982,117 @@ impl Parser {
 
     pub(crate) fn get_handle_identifier(&mut self, err_msg: &str) -> Result<String, String> {
         self.get_member_identifier(err_msg)
+    }
+}
+
+/// Rewrites bare-identifier reassignment targets inside a `this { ... }`
+/// block into `this.<name>` property writes, recursively through nested
+/// control-flow bodies. The RHS is untouched, so `this { r = r; }` assigns
+/// the parameter `r` to the field `this.r` (fields shadow nothing on the
+/// right-hand side). Local variables declared inside the block or its inner
+/// scopes keep bare names, and nested `fn`/lambda bodies are never rewritten.
+fn rewrite_this_block_stmts(stmts: &mut [Stmt]) {
+    let mut locals = Vec::new();
+    rewrite_this_block_scope(stmts, &mut locals);
+}
+
+/// Records variables declared by one statement so later assignments to those
+/// names are treated as locals instead of `this.<field>` writes.
+fn collect_this_block_locals(stmt: &Stmt, locals: &mut Vec<String>) {
+    if let Stmt::Declaration(decl) = stmt {
+        match decl {
+            Decl::VarDecl { name, .. } | Decl::ArrayDecl { name, .. } => {
+                locals.push(name.clone());
+            }
+            Decl::DestructureDecl { assignments, .. } => {
+                for (name, _, _) in assignments {
+                    locals.push(name.clone());
+                }
+            }
+            Decl::ObjectDestructureDecl { fields, .. } => {
+                for (_, name) in fields {
+                    locals.push(name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn rewrite_this_block_scope(stmts: &mut [Stmt], locals: &mut Vec<String>) {
+    let scope_len = locals.len();
+    for stmt in stmts {
+        collect_this_block_locals(stmt, locals);
+        rewrite_this_block_stmt(stmt, locals);
+    }
+    locals.truncate(scope_len);
+}
+
+fn rewrite_this_block_either_block(body: &mut EitherBlock, locals: &mut Vec<String>) {
+    if let EitherBlock::Inline(inner) = body {
+        rewrite_this_block_scope(inner, locals);
+    }
+}
+
+fn rewrite_this_block_stmt(stmt: &mut Stmt, locals: &mut Vec<String>) {
+    match stmt {
+        Stmt::ReassignStmt { target, .. } => {
+            let name = match target {
+                Expr::Identifier(name) if !locals.contains(name) => Some(name.clone()),
+                _ => None,
+            };
+            if let Some(name) = name {
+                *target = Expr::PropertyAccess {
+                    object: Box::new(Expr::This),
+                    property: name,
+                };
+            }
+        }
+        Stmt::Splice(inner) | Stmt::Block(inner) | Stmt::ThisBlock(inner) => {
+            rewrite_this_block_scope(inner, locals);
+        }
+        Stmt::CompileValidation { body, .. } | Stmt::CaseStmt { body, .. } => {
+            rewrite_this_block_scope(body, locals);
+        }
+        Stmt::SwitchStmt { cases, .. } | Stmt::ForIn { body: cases, .. } => {
+            rewrite_this_block_scope(cases, locals);
+        }
+        Stmt::IfStmt {
+            then_block,
+            else_block,
+            ..
+        } => {
+            rewrite_this_block_scope(then_block, locals);
+            if let Some(else_block) = else_block {
+                rewrite_this_block_scope(else_block, locals);
+            }
+        }
+        Stmt::LoopStmt { body, .. }
+        | Stmt::WhileStmt { body, .. }
+        | Stmt::DoWhileStmt { body, .. } => rewrite_this_block_either_block(body, locals),
+        Stmt::ForStmt {
+            init,
+            increment,
+            body,
+            ..
+        } => {
+            let scope_len = locals.len();
+            if let Some(init) = init.as_deref_mut() {
+                collect_this_block_locals(init, locals);
+                rewrite_this_block_stmt(init, locals);
+            }
+            rewrite_this_block_either_block(body, locals);
+            if let Some(increment) = increment.as_deref_mut() {
+                rewrite_this_block_stmt(increment, locals);
+            }
+            locals.truncate(scope_len);
+        }
+        Stmt::ForInStmt { item, body, .. } => {
+            let scope_len = locals.len();
+            collect_this_block_locals(item, locals);
+            rewrite_this_block_either_block(body, locals);
+            locals.truncate(scope_len);
+        }
+        _ => {}
     }
 }

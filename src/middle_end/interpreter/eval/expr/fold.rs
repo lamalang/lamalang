@@ -904,10 +904,7 @@ impl Interpreter {
                             generics: generics.clone(),
                             args: args.clone(),
                         };
-                        match self.eval_expr(&temp_expr) {
-                            Ok(res) => Some(res),
-                            Err(_) => None,
-                        }
+                        self.eval_expr(&temp_expr).ok()
                     } else {
                         None
                     }
@@ -949,10 +946,7 @@ impl Interpreter {
                             generics: generics.clone(),
                             args: args.clone(),
                         };
-                        match self.eval_expr(&temp_expr) {
-                            Ok(res) => Some(res),
-                            Err(_) => None,
-                        }
+                        self.eval_expr(&temp_expr).ok()
                     } else {
                         None
                     }
@@ -1278,7 +1272,10 @@ impl Interpreter {
                         property,
                     } if namespace == "@compile" => {
                         if let Expr::Identifier(p) = &**property {
-                            if matches!(p.as_str(), "print" | "print_line") {
+                            if matches!(
+                                p.as_str(),
+                                "print" | "print_line" | "eprint" | "eprint_line"
+                            ) {
                                 !self.in_function_body
                                     || self.in_compile_block
                                     || self.target_backend != "interpreter"
@@ -1296,8 +1293,13 @@ impl Interpreter {
                             && matches!(id.as_str(), "print" | "println" | "eprint" | "eprintln")
                         {
                             false
-                        } else if matches!(id.as_str(), "@compile::print" | "@compile::print_line")
-                        {
+                        } else if matches!(
+                            id.as_str(),
+                            "@compile::print"
+                                | "@compile::print_line"
+                                | "@compile::eprint"
+                                | "@compile::eprint_line"
+                        ) {
                             !self.in_function_body
                                 || self.in_compile_block
                                 || self.target_backend != "interpreter"

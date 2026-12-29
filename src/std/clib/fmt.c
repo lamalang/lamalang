@@ -53,6 +53,12 @@ static void fast_print_ptr_to(FILE *out, const void *p) {
 }
 
 void fast_print_str(const char *s) { fast_print_to(stdout, s); }
+void fast_print_str_len(const char *s, size_t len) {
+    fastlang_enable_utf8_output();
+    if (s) {
+        fwrite(s, 1, len, stdout);
+    }
+}
 void fast_print_i64(long long v) { fast_print_i64_to(stdout, v); }
 void fast_print_u64(unsigned long long v) { fast_print_u64_to(stdout, v); }
 void fast_print_f64(double v) { fast_print_f64_to(stdout, v); }
@@ -65,7 +71,25 @@ void fast_print_nl(void) {
     fflush(stdout);
 }
 
+void fast_eprint_begin(void) {
+    fastlang_enable_utf8_output();
+    if (fastlang_color_enabled()) {
+        fputs("\x1b[31m", stderr);
+    }
+}
+void fast_eprint_end(void) {
+    if (fastlang_color_enabled()) {
+        fputs("\x1b[0m", stderr);
+    }
+    fflush(stderr);
+}
 void fast_eprint_str(const char *s) { fast_print_to(stderr, s); }
+void fast_eprint_str_len(const char *s, size_t len) {
+    fastlang_enable_utf8_output();
+    if (s) {
+        fwrite(s, 1, len, stderr);
+    }
+}
 void fast_eprint_i64(long long v) { fast_print_i64_to(stderr, v); }
 void fast_eprint_u64(unsigned long long v) { fast_print_u64_to(stderr, v); }
 void fast_eprint_f64(double v) { fast_print_f64_to(stderr, v); }
@@ -84,28 +108,36 @@ char *fast_input(const char *prompt) {
         fputs(prompt, stdout);
         fflush(stdout);
     }
-    char buf[4096];
-    if (fgets(buf, sizeof(buf), stdin)) {
-        size_t len = 0;
-        while (buf[len] != '\0') len++;
-        if (len > 0 && buf[len - 1] == '\n') {
-            buf[len - 1] = '\0';
-            len--;
-        }
-        if (len > 0 && buf[len - 1] == '\r') {
-            buf[len - 1] = '\0';
-            len--;
-        }
-        char *res = (char *)malloc(len + 1);
-        if (res) {
-            for (size_t i = 0; i <= len; i++) {
-                res[i] = buf[i];
-            }
-        }
-        return res;
+    /* Grow the buffer dynamically so lines longer than any fixed size are
+     * read completely. Always returns an allocated NUL-terminated buffer
+     * (empty string on EOF) so callers may free the result. */
+    size_t cap = 256;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        return NULL;
     }
-    static char empty[] = "";
-    return empty;
+    int c;
+    while ((c = getchar()) != EOF) {
+        if (len + 1 >= cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                return NULL;
+            }
+            buf = nb;
+        }
+        if (c == '\n') {
+            break;
+        }
+        buf[len++] = (char)c;
+    }
+    buf[len] = '\0';
+    if (len > 0 && buf[len - 1] == '\r') {
+        buf[--len] = '\0';
+    }
+    return buf;
 }
 
 #endif

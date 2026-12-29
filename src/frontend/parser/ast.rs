@@ -2171,6 +2171,11 @@ pub enum Decl {
         handle_block: Vec<Decl>,
         static_block: Vec<Decl>,
     },
+    ConstDecl {
+        attributes: Vec<Attribute>,
+        name: String,
+        value: Expr,
+    },
 
     StructDecl {
         attributes: Vec<Attribute>,
@@ -2338,6 +2343,7 @@ impl Decl {
             | Decl::ObjectDestructureDecl { .. }
             | Decl::ArrayDecl { .. }
             | Decl::ObjectDecl { .. }
+            | Decl::ConstDecl { .. }
             | Decl::DefineDecl { .. } => None,
         }
     }
@@ -2545,6 +2551,81 @@ impl Stmt {
 }
 
 impl Expr {
+    /// Returns true if any identifier in the expression matches `names`.
+    /// Used by the interpreter to detect captured local bindings.
+    pub fn references_any_name(&self, names: &std::collections::HashSet<String>) -> bool {
+        match self {
+            Expr::Identifier(name) => names.contains(name),
+            Expr::This => names.contains("this"),
+            Expr::ArrayLiteral(items) => items.iter().any(|e| e.references_any_name(names)),
+            Expr::Spread { operand, .. } => operand.references_any_name(names),
+            Expr::ObjectLiteral(stmts) => stmts.iter().any(|s| s.references_any_name(names)),
+            Expr::Instantiate { target, args } => {
+                target.references_any_name(names)
+                    || args.iter().any(|a| a.references_any_name(names))
+            }
+            Expr::ArrayAllocate { size, length, .. } => {
+                size.references_any_name(names)
+                    || length
+                        .as_ref()
+                        .is_some_and(|l| l.references_any_name(names))
+            }
+            Expr::New { target, .. } => target.references_any_name(names),
+            Expr::UnaryOp { operand, .. } | Expr::QuestionMark(operand) => {
+                operand.references_any_name(names)
+            }
+            Expr::Cast { expr, .. } => expr.references_any_name(names),
+            Expr::IndexAccess { object, indices } => {
+                object.references_any_name(names)
+                    || indices.iter().any(|i| i.references_any_name(names))
+            }
+            Expr::Call { callee, args, .. } | Expr::MacroCall { callee, args, .. } => {
+                callee.references_any_name(names)
+                    || args.iter().any(|a| a.references_any_name(names))
+            }
+            Expr::PropertyAccess { object, .. } => object.references_any_name(names),
+            Expr::HandleCall { object, args, .. } => {
+                object.references_any_name(names)
+                    || args.iter().any(|a| a.references_any_name(names))
+            }
+            Expr::NamespaceAccess { property, .. } => property.references_any_name(names),
+            Expr::BinaryOp { left, right, .. } => {
+                left.references_any_name(names) || right.references_any_name(names)
+            }
+            Expr::PrefixUpdate { right, .. } | Expr::PostfixUpdate { left: right, .. } => {
+                right.references_any_name(names)
+            }
+            Expr::Lambda { body, .. } => body.iter().any(|s| s.references_any_name(names)),
+            Expr::IfExpr {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                condition.references_any_name(names)
+                    || then_branch.references_any_name(names)
+                    || else_branch.references_any_name(names)
+            }
+            Expr::BlockExpr {
+                statements,
+                final_expr,
+            } => {
+                statements.iter().any(|s| s.references_any_name(names))
+                    || final_expr
+                        .as_ref()
+                        .is_some_and(|f| f.references_any_name(names))
+            }
+            Expr::InPlaceBlock { body } => body.iter().any(|s| s.references_any_name(names)),
+            Expr::ForeignBlock { chunks, .. } => chunks.iter().any(|chunk| match chunk {
+                ForeignChunk::Interpolation(expr) => expr.references_any_name(names),
+                ForeignChunk::Statements(stmts) => {
+                    stmts.iter().any(|s| s.references_any_name(names))
+                }
+                ForeignChunk::Static(_) => false,
+            }),
+            _ => false,
+        }
+    }
+
     /// Returns true if the expression references `this` anywhere inside it.
     pub fn uses_this(&self) -> bool {
         match self {
@@ -2596,6 +2677,105 @@ impl Expr {
 }
 
 impl Stmt {
+    /// Returns true if any identifier in the statement matches `names`.
+    pub fn references_any_name(&self, names: &std::collections::HashSet<String>) -> bool {
+        let either = |block: &EitherBlock| match block {
+            EitherBlock::Inline(stmts) => stmts.iter().any(|s| s.references_any_name(names)),
+            EitherBlock::External(expr) => expr.references_any_name(names),
+        };
+        match self {
+            Stmt::Declaration(decl) => decl.references_any_name(names),
+            Stmt::Splice(stmts) | Stmt::Block(stmts) | Stmt::ThisBlock(stmts) => {
+                stmts.iter().any(|s| s.references_any_name(names))
+            }
+            Stmt::CompileValidation { body, args } => {
+                body.iter().any(|s| s.references_any_name(names))
+                    || args.iter().any(|a| a.references_any_name(names))
+            }
+            Stmt::CaseStmt { option, set, body } => {
+                option.references_any_name(names)
+                    || set.references_any_name(names)
+                    || body.iter().any(|s| s.references_any_name(names))
+            }
+            Stmt::SwitchStmt {
+                condition, cases, ..
+            } => {
+                condition.references_any_name(names)
+                    || cases.iter().any(|c| c.references_any_name(names))
+            }
+            Stmt::ReturnStmt(expr) | Stmt::YieldStmt(expr) => expr
+                .as_ref()
+                .is_some_and(|e| e.references_any_name(names)),
+            Stmt::ForIn {
+                item_decl,
+                iterable,
+                body,
+            } => {
+                item_decl.references_any_name(names)
+                    || iterable.references_any_name(names)
+                    || body.iter().any(|s| s.references_any_name(names))
+            }
+            Stmt::CallStmt(expr)
+            | Stmt::ExpressionStmt(expr)
+            | Stmt::PanicStmt { value: expr, .. } => expr.references_any_name(names),
+            Stmt::ReassignStmt { target, value, .. } => {
+                target.references_any_name(names) || value.references_any_name(names)
+            }
+            Stmt::AddPropertyStmt { value, .. } => value.references_any_name(names),
+            Stmt::GotoStmt(expr) => expr.references_any_name(names),
+            Stmt::IfStmt {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                condition.references_any_name(names)
+                    || then_block.iter().any(|s| s.references_any_name(names))
+                    || else_block
+                        .as_ref()
+                        .is_some_and(|b| b.iter().any(|s| s.references_any_name(names)))
+            }
+            Stmt::LoopStmt { count, body } => {
+                count
+                    .as_ref()
+                    .is_some_and(|c| c.references_any_name(names))
+                    || either(body)
+            }
+            Stmt::WhileStmt { condition, body } => {
+                condition.references_any_name(names) || either(body)
+            }
+            Stmt::DoWhileStmt { body, condition } => {
+                condition.references_any_name(names) || either(body)
+            }
+            Stmt::ForStmt {
+                init,
+                condition,
+                increment,
+                body,
+            } => {
+                init.as_ref()
+                    .is_some_and(|s| s.references_any_name(names))
+                    || condition
+                        .as_ref()
+                        .is_some_and(|c| c.references_any_name(names))
+                    || increment
+                        .as_ref()
+                        .is_some_and(|s| s.references_any_name(names))
+                    || either(body)
+            }
+            Stmt::ForInStmt {
+                item,
+                iterable,
+                body,
+            } => {
+                item.references_any_name(names)
+                    || iterable.references_any_name(names)
+                    || either(body)
+            }
+            Stmt::DelStmt { target, .. } => target.references_any_name(names),
+            _ => false,
+        }
+    }
+
     /// Returns true if the statement references `this` anywhere inside it.
     pub fn uses_this(&self) -> bool {
         match self {
@@ -2689,6 +2869,44 @@ impl Stmt {
 }
 
 impl Decl {
+    /// Returns true if any identifier in the declaration matches `names`.
+    pub fn references_any_name(&self, names: &std::collections::HashSet<String>) -> bool {
+        match self {
+            Decl::VarDecl { value, .. } => value.references_any_name(names),
+            Decl::DestructureDecl { assignments, .. } => assignments
+                .iter()
+                .any(|(_, _, expr)| expr.references_any_name(names)),
+            Decl::ObjectDestructureDecl { rhs, .. } => rhs.references_any_name(names),
+            Decl::ArrayDecl { length, value, .. } => {
+                length.references_any_name(names) || value.references_any_name(names)
+            }
+            Decl::BlockDecl { statements, .. } => {
+                statements.iter().any(|s| s.references_any_name(names))
+            }
+            Decl::FnDecl {
+                body,
+                labels,
+                handle_block,
+                ..
+            } => {
+                body.iter().any(|s| s.references_any_name(names))
+                    || labels.iter().any(|d| d.references_any_name(names))
+                    || handle_block.iter().any(|d| d.references_any_name(names))
+            }
+            Decl::LabelDecl { max_runs, body, .. } => {
+                max_runs
+                    .as_ref()
+                    .is_some_and(|e| e.references_any_name(names))
+                    || body.iter().any(|s| s.references_any_name(names))
+            }
+            Decl::ConstDecl { value, .. } => value.references_any_name(names),
+            Decl::DefineDecl { value, .. } => value
+                .as_ref()
+                .is_some_and(|e| e.references_any_name(names)),
+            _ => false,
+        }
+    }
+
     /// Returns true if the declaration references `this` in its own body.
     /// Nested type declarations (struct/blueprint/impl/enum)
     /// have their own `this` and are not descended into.

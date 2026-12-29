@@ -15,21 +15,21 @@ fn main() -> int32 {
 
 ## `go`
 
-Public field: `int32 capacity = 10`.
+Public fields: `int32 capacity = 10`, `bool is_done = false`, and `int32 result = 0`.
 
 Constructors:
 
 | Constructor | Signature |
 | --- | --- |
 | `init` | `init(cap: int32) -> go` — stores `capacity` |
-| `init` | `init(task: fn<void>) -> go` — runs `task` while `!task.is_done`, then marks the coroutine done |
+| `init` | `init(task: fn<void>) -> go` — runs `task` once, then marks this `go` value done |
 
 Handles:
 
 | Handle | Signature | Behavior |
 | --- | --- | --- |
-| `call` | `call(task: fn<() -> void>) -> void` | Calls `task` while `!task.is_done`, then sets `is_done = true` |
-| `call` | `call(task: fn<() -> int32>) -> int32` | Same loop; returns the last value produced by `task` |
+| `call` | `call(task: fn<() -> void>) -> void` | Calls `task` once unless this `go` value is already done |
+| `call` | `call(task: fn<() -> int32>) -> int32` | Calls `task` once unless already done, stores the result, and returns it |
 
 ## Related
 

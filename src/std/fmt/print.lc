@@ -49,7 +49,7 @@ public fn eprint<...T>(...args: ...T) -> void {
         }
     }(args);
     if (@compile::is_comptime() || @compile::backend() == Backend::Interpreter) {
-        @compile::print(...args);
+        @compile::eprint(...args);
     } else {
         @c::fast_eprint(...args);
     }
@@ -64,7 +64,7 @@ public fn eprintln<...T>(...args: ...T) -> void {
         }
     }(args);
     if (@compile::is_comptime() || @compile::backend() == Backend::Interpreter) {
-        @compile::print(...args);
+        @compile::eprint_line(...args);
     } else {
         @c::fast_eprintln(...args);
     }

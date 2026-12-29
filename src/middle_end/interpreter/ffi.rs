@@ -132,7 +132,7 @@ impl FfiRegistry {
             ));
         }
         let address = self
-            .resolve(library, symbol)
+            .resolve_typed(library, symbol, signature)
             .map_err(InterpreterError::new)?;
         if signature.args.is_empty() {
             return unsafe { call_zero(address, signature.result) };
@@ -402,7 +402,7 @@ unsafe fn call_mixed(
     let mut strings = Vec::new();
     let pointers = pointer_args(args, &mut strings).ok();
     let p = || pointers.as_ref().map(|values| values.as_slice());
-    let i = |index: usize| integer_arg(&args[index]).map(|value| value as i32);
+    let i = |index: usize| integer_arg(&args[index]).map(|value| value as i64);
     let f = |index: usize| float_arg(&args[index]);
 
     macro_rules! ptr1 {
@@ -416,7 +416,7 @@ unsafe fn call_mixed(
     macro_rules! ptr2_i {
         ($ret:ty, $convert:expr) => {{
             let Some(values) = p() else { return Ok(None) };
-            let function: unsafe extern "C" fn(*mut c_void, i32) -> $ret =
+            let function: unsafe extern "C" fn(*mut c_void, i64) -> $ret =
                 std::mem::transmute(address);
             Ok(Some($convert(function(values[0], i(1)?))))
         }};
@@ -432,15 +432,15 @@ unsafe fn call_mixed(
     macro_rules! ptr3_i_i {
         ($ret:ty, $convert:expr) => {{
             let Some(values) = p() else { return Ok(None) };
-            let function: unsafe extern "C" fn(*mut c_void, i32, i32) -> $ret =
+            let function: unsafe extern "C" fn(*mut c_void, i64, i64) -> $ret =
                 std::mem::transmute(address);
-            Ok(Some($convert(function(values[0], i(1)?, i(2)?))))
+            Ok(Some($convert(function(values[0], i(1)? as i64, i(2)? as i64))))
         }};
     }
     macro_rules! ptr3_i_f {
         ($ret:ty, $convert:expr) => {{
             let Some(values) = p() else { return Ok(None) };
-            let function: unsafe extern "C" fn(*mut c_void, i32, f64) -> $ret =
+            let function: unsafe extern "C" fn(*mut c_void, i64, f64) -> $ret =
                 std::mem::transmute(address);
             Ok(Some($convert(function(values[0], i(1)?, f(2)?))))
         }};
@@ -476,7 +476,7 @@ unsafe fn call_mixed(
             ptr2_p!(i32, |value| Value::Int(value as i128))
         }
         ([FfiType::Opaque | FfiType::String, FfiType::Opaque | FfiType::String], FfiType::I64) => {
-            ptr2_p!(i32, |value| Value::Int(value as i128))
+            ptr2_p!(i64, |value| Value::Int(value as i128))
         }
         ([FfiType::Opaque | FfiType::String, FfiType::Opaque | FfiType::String], FfiType::Opaque | FfiType::String) => {
             ptr2_p!(*mut c_void, |value: *mut c_void| -> Value {
@@ -486,16 +486,96 @@ unsafe fn call_mixed(
             })
         }
         ([FfiType::Opaque | FfiType::String, FfiType::I32 | FfiType::I64, FfiType::I32 | FfiType::I64], FfiType::I32 | FfiType::I64) => {
-            ptr3_i_i!(i32, |value| Value::Int(value as i128))
+            ptr3_i_i!(i64, |value| Value::Int(value as i128))
         }
         ([FfiType::Opaque | FfiType::String, FfiType::I32 | FfiType::I64, FfiType::F64], FfiType::I32 | FfiType::I64) => {
-            ptr3_i_f!(i32, |value| Value::Int(value as i128))
+            ptr3_i_f!(i64, |value| Value::Int(value as i128))
         }
         ([FfiType::Opaque | FfiType::String, FfiType::I32 | FfiType::I64, FfiType::Opaque | FfiType::String], FfiType::I32 | FfiType::I64) => {
             let Some(values) = p() else { return Ok(None) };
-            let function: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) -> i32 =
+            let function: unsafe extern "C" fn(*mut c_void, i64, *mut c_void) -> i64 =
                 std::mem::transmute(address);
             Ok(Some(Value::Int(function(values[0], i(1)?, values[2]) as i128)))
+        }
+        // Scalar-headed signatures: fd-first stdio helpers (`fast_write`,
+        // `fast_read`, `fast_net_read`, ...) take (int, buf, size) and return
+        // a word-sized count. 64-bit slots are ABI-compatible with the
+        // 32-bit `int` parameters these helpers declare.
+        (
+            [FfiType::I64 | FfiType::U64, FfiType::Opaque | FfiType::String, FfiType::I64 | FfiType::U64],
+            FfiType::I64 | FfiType::U64,
+        ) => {
+            let Some(values) = p() else { return Ok(None) };
+            // `char[]` buffers cannot go through `pointer_arg` (it copies to
+            // a NUL-terminated CString): `read` calls need a writable buffer
+            // sized to the array, with the received bytes copied back.
+            let mut owned_buf: Option<Vec<u8>> = None;
+            let buf_ptr = if let Value::Array(items) = args[1].deref() {
+                let len = items.borrow().len();
+                let mut buf = vec![0u8; len];
+                for (index, item) in items.borrow().iter().enumerate() {
+                    if let Value::Char(ch) = item.deref() {
+                        buf[index] = ch as u32 as u8;
+                    }
+                }
+                let ptr = buf.as_mut_ptr() as *mut c_void;
+                owned_buf = Some(buf);
+                ptr
+            } else {
+                values[1]
+            };
+            let function: unsafe extern "C" fn(i64, *mut c_void, u64) -> u64 =
+                std::mem::transmute(address);
+            // Never let C write past the owned buffer's length.
+            let max_len = unsigned_arg(&args[2])?
+                .min(owned_buf.as_ref().map_or(u128::MAX, |b| b.len() as u128)) as u64;
+            let out = function(i(0)?, buf_ptr, max_len);
+            // Copy received bytes back into the VM `char[]` so the caller
+            // sees the data C wrote into the temporary buffer.
+            if out > 0
+                && let (Value::Array(items), Some(buf)) =
+                    (args[1].deref(), owned_buf.as_ref())
+            {
+                let received = (out as usize).min(buf.len());
+                let mut slot = items.borrow_mut();
+                for (index, byte) in buf[..received].iter().enumerate() {
+                    if let Some(cell) = slot.get_mut(index) {
+                        *cell = Value::Char(char::from_u32(*byte as u32).unwrap_or('\u{fffd}'));
+                    }
+                }
+            }
+            Ok(Some(if result == FfiType::I64 {
+                Value::Int(out as i128)
+            } else {
+                Value::UInt(out as u128)
+            }))
+        }
+        // `fast_alloc(size)`-style scalar -> pointer returns.
+        ([FfiType::I64 | FfiType::U64], FfiType::Opaque | FfiType::String) => {
+            let function: unsafe extern "C" fn(u64) -> *mut c_void =
+                std::mem::transmute(address);
+            let out = unsafe { function(unsigned_arg(&args[0])? as u64) };
+            Ok(Some(if result == FfiType::String && !out.is_null() {
+                Value::Str(
+                    unsafe { CStr::from_ptr(out as *const c_char) }
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            } else {
+                Value::UInt(out as usize as u128)
+            }))
+        }
+        // Scalar -> void helpers (`fast_close`-style int args are covered by
+        // the homogeneous path only when arg==result; void results need this).
+        ([FfiType::I64], FfiType::Void) => {
+            let function: unsafe extern "C" fn(i64) = std::mem::transmute(address);
+            unsafe { function(i(0)?) };
+            Ok(Some(Value::Void))
+        }
+        ([FfiType::U64], FfiType::Void) => {
+            let function: unsafe extern "C" fn(u64) = std::mem::transmute(address);
+            unsafe { function(unsigned_arg(&args[0])? as u64) };
+            Ok(Some(Value::Void))
         }
         _ => Ok(None),
     }
@@ -667,6 +747,34 @@ impl FfiRegistry {
         };
         self.symbols.insert(key, address as usize);
         Ok(address)
+    }
+
+    /// Resolve like [`Self::resolve`], but when the target is a C header
+    /// whose symbols are `static inline` (header-only clib modules such as
+    /// `net.h`/`thread.h`), fall back to a generated exported wrapper that
+    /// forwards to the inline implementation.
+    pub fn resolve_typed(
+        &mut self,
+        library: impl AsRef<OsStr>,
+        symbol: &[u8],
+        signature: &FfiSignature,
+    ) -> Result<*const c_void, String> {
+        match self.resolve(library.as_ref(), symbol) {
+            Ok(address) => Ok(address),
+            Err(error) => {
+                let path = PathBuf::from(library.as_ref());
+                if !matches!(
+                    path.extension().and_then(|ext| ext.to_str()),
+                    Some("h" | "hpp")
+                ) {
+                    return Err(error);
+                }
+                let (wrapper_library, wrapper_symbol) =
+                    prepare_header_symbol_wrapper(&path, symbol, signature)?;
+                self.resolve(wrapper_library, &wrapper_symbol)
+                    .map_err(|wrapper_error| format!("{error}; {wrapper_error}"))
+            }
+        }
     }
 }
 
@@ -878,7 +986,8 @@ fn prepare_struct_header_wrapper(
             header
         )
     };
-    std::fs::write(&source, code).map_err(|error| error.to_string())?;
+    write_if_changed(&source, &code)?;
+    let _compile_guard = WRAPPER_COMPILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let stale = !artifact.is_file()
         || std::fs::metadata(&source).and_then(|m| m.modified()).ok()
             > std::fs::metadata(&artifact).and_then(|m| m.modified()).ok();
@@ -894,6 +1003,156 @@ fn prepare_struct_header_wrapper(
             .map_err(|error| error.to_string())?;
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+    }
+    Ok((artifact, wrapper_name.into_bytes()))
+}
+
+/// Serializes generated-wrapper compiles: interpreter-spawned threads each
+/// own an `FfiRegistry`, so two threads can race to build the same cached
+/// artifact (the loser's `ld` fails overwriting a just-written DLL).
+static WRAPPER_COMPILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Writes `content` to `path` only when it differs, so the artifact's
+/// mtime-based staleness check does not force a recompile (and a locked
+/// DLL rewrite failure on Windows) on every FFI call.
+fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
+    if std::fs::read_to_string(path).is_ok_and(|existing| existing == content) {
+        return Ok(());
+    }
+    std::fs::write(path, content).map_err(|error| error.to_string())
+}
+
+/// C type spelling for a marshaled FFI slot. Wider integer slots are
+/// ABI-compatible with the narrower `int`/`size_t` parameters the clib
+/// helpers declare; the wrapper relies on the C implicit conversions.
+fn ffi_c_type(ty: FfiType) -> Result<&'static str, String> {
+    match ty {
+        FfiType::I8 => Ok("int8_t"),
+        FfiType::I16 => Ok("int16_t"),
+        FfiType::I32 => Ok("int32_t"),
+        FfiType::I64 => Ok("int64_t"),
+        FfiType::U8 => Ok("uint8_t"),
+        FfiType::U16 => Ok("uint16_t"),
+        FfiType::U32 => Ok("uint32_t"),
+        FfiType::U64 => Ok("uint64_t"),
+        FfiType::F32 => Ok("float"),
+        FfiType::F64 => Ok("double"),
+        FfiType::Bool => Ok("_Bool"),
+        FfiType::String => Ok("const char*"),
+        FfiType::Opaque => Ok("void*"),
+        FfiType::Void => Ok("void"),
+        _ => Err(format!("unsupported FFI wrapper type {ty:?}")),
+    }
+}
+
+/// Generate and compile a tiny shared library that exports
+/// `__lama_wrap_<symbol>` forwarding to `symbol` declared in `header`.
+/// Used for header-only clib modules whose functions are `static inline`
+/// and therefore absent from the regular object/DLL symbol table.
+fn prepare_header_symbol_wrapper(
+    header: &Path,
+    symbol: &[u8],
+    signature: &FfiSignature,
+) -> Result<(PathBuf, Vec<u8>), String> {
+    let symbol_name =
+        String::from_utf8(symbol.to_vec()).map_err(|_| "invalid C symbol".to_string())?;
+    let safe_symbol: String = symbol_name
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect();
+    let wrapper_name = format!("__lama_wrap_{safe_symbol}");
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let hash = {
+        use std::hash::{Hash, Hasher};
+        header.to_string_lossy().hash(&mut hasher);
+        symbol_name.hash(&mut hasher);
+        for ty in signature.args.iter().chain(std::iter::once(&signature.result)) {
+            format!("{ty:?}").hash(&mut hasher);
+        }
+        format!("{:016x}", hasher.finish())
+    };
+    let cache = std::env::temp_dir().join("lama_ffi_cache");
+    std::fs::create_dir_all(&cache).map_err(|error| error.to_string())?;
+    // Keep the generated source off the `<artifact>.c` sibling path:
+    // `prepare_library_path` would otherwise recompile it without the
+    // platform libraries this wrapper needs.
+    let source = cache.join(format!("{hash}_wrap.c"));
+    let artifact = cache.join(format!("{hash}.dll"));
+
+    // Resolve the header to an absolute-ish path for the generated source.
+    let header_path = if header.is_absolute() {
+        header.to_path_buf()
+    } else {
+        let mut current = std::env::current_dir().map_err(|error| error.to_string())?;
+        loop {
+            let candidate = current.join(header);
+            if candidate.is_file() {
+                break candidate;
+            }
+            if !current.pop() {
+                return Err(format!("header {} was not found", header.display()));
+            }
+        }
+    };
+    let header_inc = header_path.to_string_lossy().replace('\\', "/");
+
+    let params = signature
+        .args
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| {
+            ffi_c_type(*ty).map(|c_ty| format!("{c_ty} a{index}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let result_ty = ffi_c_type(signature.result)?;
+    let call_args = (0..signature.args.len())
+        .map(|index| format!("a{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = if signature.result == FfiType::Void {
+        format!("{symbol_name}({call_args});")
+    } else {
+        format!("return ({result_ty}){symbol_name}({call_args});")
+    };
+    let code = format!(
+        "#include <stdint.h>\n#include \"{header_inc}\"\n__declspec(dllexport) {result_ty} {wrapper_name}({params}) {{ {body} }}\n",
+        params = params.join(", "),
+    );
+    write_if_changed(&source, &code)?;
+    let _compile_guard = WRAPPER_COMPILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = !artifact.is_file()
+        || std::fs::metadata(&source).and_then(|m| m.modified()).ok()
+            > std::fs::metadata(&artifact).and_then(|m| m.modified()).ok();
+    if stale {
+        let mut command = Command::new("gcc");
+        if cfg!(windows) {
+            command.args(["-shared", "-O2"]);
+        } else if cfg!(target_os = "macos") {
+            command.args(["-dynamiclib", "-O2"]);
+        } else {
+            command.args(["-shared", "-fPIC", "-O2"]);
+        }
+        let output = command
+            .current_dir(header_path.parent().unwrap_or(Path::new(".")))
+            .arg(&source)
+            .arg("-o")
+            .arg(&artifact)
+            // Header-only clib modules may wrap winsock/pthread symbols whose
+            // `#pragma comment(lib, ...)` hints are ignored by GCC; libraries
+            // must follow the object on the link line.
+            .args(if cfg!(windows) {
+                vec!["-lws2_32"]
+            } else {
+                vec!["-lpthread"]
+            })
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "failed to compile FFI wrapper for {symbol_name}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
         }
     }
     Ok((artifact, wrapper_name.into_bytes()))

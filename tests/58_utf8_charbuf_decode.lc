@@ -1,0 +1,40 @@
+import std::fmt::*;
+
+fn main() -> void {
+    // char[] -> ustr must decode UTF-8 code points, not widen bytes.
+    // é = C3 A9, 🚀 = F0 9F 9A 80
+    char ok[] = new char[](6);
+    ok[0] = 195 as char; ok[1] = 169 as char;
+    ok[2] = 240 as char; ok[3] = 159 as char; ok[4] = 154 as char; ok[5] = 128 as char;
+    ustr u = ok as ustr;
+    println("ulen: ", u.len);   // EXPECT: ulen: 2
+    println("cp0: ", u[0]);    // EXPECT: cp0: é
+    println("cp1: ", u[1]);    // EXPECT: cp1: 🚀
+
+    // Truncated 2-byte sequence (C3 with no continuation) -> U+FFFD.
+    char bad[] = new char[](3);
+    bad[0] = 'a';
+    bad[1] = 195 as char;
+    bad[2] = 'x';
+    ustr ub = bad as ustr;
+    println("blen: ", ub.len); // EXPECT: blen: 3
+    println("b1: ", ub[1]);    // EXPECT: b1: �
+    println("b2: ", ub[2]);    // EXPECT: b2: x
+
+    // Continuation-byte validation: C3 followed by 'A' (not 0x80-0xBF).
+    char badc[] = new char[](2);
+    badc[0] = 195 as char;
+    badc[1] = 'A';
+    ustr uc = badc as ustr;
+    println("clen: ", uc.len);  // EXPECT: clen: 2
+    println("c0: ", uc[0]);     // EXPECT: c0: �
+    println("c1: ", uc[1]);     // EXPECT: c1: A
+
+    // Truncated 4-byte sequence at end of buffer -> single U+FFFD.
+    char trunc[] = new char[](2);
+    trunc[0] = 'z';
+    trunc[1] = 240 as char;
+    ustr ut = trunc as ustr;
+    println("tlen: ", ut.len);  // EXPECT: tlen: 2
+    println("t1: ", ut[1]);     // EXPECT: t1: �
+}

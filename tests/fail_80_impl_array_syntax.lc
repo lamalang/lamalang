@@ -1,0 +1,12 @@
+// Literal `impl array<T>` syntax is rejected.
+impl array<int32> -> {
+    fn size() -> int32 {
+        return 0;
+    }
+}
+
+fn main() -> int32 {
+    return 0;
+}
+
+// EXPECT_ERROR: 'impl array<...>' is no longer supported

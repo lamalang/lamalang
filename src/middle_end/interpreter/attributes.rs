@@ -1,11 +1,13 @@
 use crate::frontend::parser::ast::{
-    Attribute, BaseType, Decl, EitherBlock, EnumVariantPayload, Expr, Stmt,
+    Attribute, BaseType, Decl, EitherBlock, EnumVariantPayload, Expr, ForeignChunk, Stmt,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AttributeKind {
     Extend,
     Instance,
+    Scoped,
+    Dot,
     Abstract,
     Sealed,
     Override,
@@ -26,6 +28,7 @@ pub enum AttributeTarget {
     Struct,
     Impl,
     ImplFn,
+    ImplConst,
     Fn,
     Enum,
     Macro,
@@ -58,6 +61,20 @@ const SPECS: &[Spec] = &[
         kind: AttributeKind::Instance,
         name: "instance",
         targets: METHOD,
+        min_args: 0,
+        max_args: 0,
+    },
+    Spec {
+        kind: AttributeKind::Scoped,
+        name: "scoped",
+        targets: METHOD,
+        min_args: 0,
+        max_args: 0,
+    },
+    Spec {
+        kind: AttributeKind::Dot,
+        name: "dot",
+        targets: &[AttributeTarget::ImplFn, AttributeTarget::ImplConst],
         min_args: 0,
         max_args: 0,
     },
@@ -265,6 +282,8 @@ impl AttributeRegistry {
                         AttributeKind::Abstract
                             | AttributeKind::Override
                             | AttributeKind::Instance
+                            | AttributeKind::Scoped
+                            | AttributeKind::Dot
                             | AttributeKind::Run
                             | AttributeKind::Test
                     )
@@ -300,6 +319,8 @@ pub fn evaluate_program_attributes(asts: &mut [&mut Vec<Stmt>]) -> Result<(), St
         flatten_structs(ast.as_mut_slice(), &structs, &mut cache)?;
     }
     lower_inherited_impls(asts, &structs)?;
+    lower_impl_member_attributes(asts)?;
+    check_field_method_collisions(asts)?;
     emit_attribute_usage_warnings(asts);
     for ast in asts.iter_mut() {
         clear_builtin_attributes(ast.as_mut_slice());
@@ -349,7 +370,7 @@ fn evaluate_attributes_local(ast: &mut [Stmt]) -> Result<(), String> {
     }
     for stmt in ast {
         if let Stmt::Declaration(decl) = stmt {
-            evaluate_decl(decl, false)?;
+            evaluate_decl(decl, false, false)?;
         }
     }
     Ok(())
@@ -457,7 +478,7 @@ fn expand_decl_aliases(
     Ok(())
 }
 
-fn evaluate_decl(decl: &mut Decl, in_impl: bool) -> Result<(), String> {
+fn evaluate_decl(decl: &mut Decl, in_impl: bool, in_static: bool) -> Result<(), String> {
     match decl {
         Decl::StructDecl {
             attributes,
@@ -490,9 +511,11 @@ fn evaluate_decl(decl: &mut Decl, in_impl: bool) -> Result<(), String> {
                 .chain(private_block)
                 .chain(protected_block)
                 .chain(handle_block)
-                .chain(static_block)
             {
-                evaluate_decl(member, false)?;
+                evaluate_decl(member, false, false)?;
+            }
+            for member in static_block.iter_mut() {
+                evaluate_decl(member, false, true)?;
             }
         }
         Decl::ImplDecl {
@@ -503,8 +526,11 @@ fn evaluate_decl(decl: &mut Decl, in_impl: bool) -> Result<(), String> {
             ..
         } => {
             AttributeRegistry::validate(attributes, AttributeTarget::Impl)?;
-            for member in methods.iter_mut().chain(handle_block).chain(static_block) {
-                evaluate_decl(member, true)?;
+            for member in methods.iter_mut().chain(handle_block) {
+                evaluate_decl(member, true, false)?;
+            }
+            for member in static_block.iter_mut() {
+                evaluate_decl(member, true, true)?;
             }
         }
         Decl::FnDecl {
@@ -516,6 +542,7 @@ fn evaluate_decl(decl: &mut Decl, in_impl: bool) -> Result<(), String> {
             deprecated,
             must_use,
             is_abstract,
+            body,
             ..
         } => {
             let target = if in_impl {
@@ -526,8 +553,49 @@ fn evaluate_decl(decl: &mut Decl, in_impl: bool) -> Result<(), String> {
             AttributeRegistry::validate(attributes, target)?;
             AttributeRegistry::validate_main(name, attributes)?;
             *is_inline = AttributeRegistry::has(attributes, AttributeKind::Inline);
-            if AttributeRegistry::has(attributes, AttributeKind::Instance) {
+            let has_instance = AttributeRegistry::has(attributes, AttributeKind::Instance);
+            let has_scoped = AttributeRegistry::has(attributes, AttributeKind::Scoped);
+            let has_dot = AttributeRegistry::has(attributes, AttributeKind::Dot);
+            if has_instance {
                 *is_instance = true;
+            }
+            if has_instance && has_scoped {
+                return Err(AttributeRegistry::diagnostic(
+                    attributes
+                        .iter()
+                        .find(|a| AttributeRegistry::resolve(&a.name) == Some(AttributeKind::Scoped))
+                        .unwrap(),
+                    "attributes '#[instance]' and '#[scoped]' cannot be combined".to_string(),
+                ));
+            }
+            if has_dot && has_scoped {
+                return Err(AttributeRegistry::diagnostic(
+                    attributes
+                        .iter()
+                        .find(|a| AttributeRegistry::resolve(&a.name) == Some(AttributeKind::Dot))
+                        .unwrap(),
+                    "attributes '#[dot]' and '#[scoped]' cannot be combined".to_string(),
+                ));
+            }
+            if has_scoped && in_static {
+                return Err(AttributeRegistry::diagnostic(
+                    attributes
+                        .iter()
+                        .find(|a| AttributeRegistry::resolve(&a.name) == Some(AttributeKind::Scoped))
+                        .unwrap(),
+                    "attribute '#[scoped]' is not valid on a static item".to_string(),
+                ));
+            }
+            let uses_this = *is_instance || body.iter().any(Stmt::uses_this);
+            if has_dot && uses_this {
+                return Err(AttributeRegistry::diagnostic(
+                    attributes
+                        .iter()
+                        .find(|a| AttributeRegistry::resolve(&a.name) == Some(AttributeKind::Dot))
+                        .unwrap(),
+                    "attribute '#[dot]' is only valid on static methods, not instance methods"
+                        .to_string(),
+                ));
             }
             *extern_name = attributes
                 .iter()
@@ -605,17 +673,20 @@ fn evaluate_decl(decl: &mut Decl, in_impl: bool) -> Result<(), String> {
             AttributeRegistry::validate(attributes, AttributeTarget::Macro)?;
             *sealed |= AttributeRegistry::has(attributes, AttributeKind::Sealed);
         }
+        Decl::ConstDecl { attributes, .. } => {
+            AttributeRegistry::validate(attributes, AttributeTarget::ImplConst)?;
+        }
         Decl::DefineDecl { attributes, .. } => {
             AttributeRegistry::validate(attributes, AttributeTarget::Define)?
         }
         Decl::NamespaceDecl { decls, .. } => {
             for item in decls {
-                evaluate_decl(item, false)?;
+                evaluate_decl(item, false, false)?;
             }
         }
         Decl::CompileDecl { decls, .. } => {
             for item in decls {
-                evaluate_decl(item, false)?;
+                evaluate_decl(item, false, false)?;
             }
         }
         _ => {}
@@ -677,22 +748,106 @@ fn field_names(members: &[Decl]) -> std::collections::HashSet<String> {
         .collect()
 }
 
-fn own_method_names(members: &[Decl]) -> std::collections::HashSet<String> {
-    members
+fn normalized_type_text(ty: &BaseType, generics: &[(String, String)]) -> String {
+    let mut s = ty.as_str();
+    for (from, to) in generics {
+        s = replace_ident(&s, from, to);
+    }
+    s.replace(' ', "")
+        .replace("blueprint::", "")
+        .replace("struct::", "")
+        .replace("enum::", "")
+}
+
+fn replace_ident(text: &str, from: &str, to: &str) -> String {
+    if from.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    let from_chars: Vec<char> = from.chars().collect();
+    while i < chars.len() {
+        let boundary_before = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        let matches = boundary_before
+            && i + from_chars.len() <= chars.len()
+            && chars[i..i + from_chars.len()] == from_chars[..];
+        let boundary_after = matches
+            && (i + from_chars.len() == chars.len()
+                || !(chars[i + from_chars.len()].is_alphanumeric()
+                    || chars[i + from_chars.len()] == '_'));
+        if boundary_after {
+            out.push_str(to);
+            i += from_chars.len();
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn method_sig_info(decl: &Decl) -> Option<(String, Vec<String>, Vec<String>, String)> {
+    let Decl::FnDecl {
+        name,
+        generics,
+        params,
+        return_type,
+        ..
+    } = decl
+    else {
+        return None;
+    };
+    let mut generic_map: Vec<(String, String)> = Vec::new();
+    let mut generic_norm: Vec<String> = Vec::new();
+    for (index, g) in generics.iter().enumerate() {
+        let g_name = match g {
+            BaseType::GenericParam(n) => n.clone(),
+            BaseType::Blueprint { name, .. } => name.clone(),
+            other => other.as_str(),
+        };
+        let token = format!("$G{}", index);
+        generic_map.push((g_name, token.clone()));
+        generic_norm.push(token);
+    }
+    let params_norm: Vec<String> = params
         .iter()
-        .filter_map(|member| match member {
-            Decl::FnDecl { name, .. } => Some(name.clone()),
-            _ => None,
-        })
-        .collect()
+        .map(|p| normalized_type_text(&p.type_node, &generic_map))
+        .collect();
+    let ret_norm = normalized_type_text(return_type, &generic_map);
+    Some((name.clone(), generic_norm, params_norm, ret_norm))
+}
+
+fn method_sig_key(decl: &Decl) -> Option<String> {
+    let (name, generics, params, _) = method_sig_info(decl)?;
+    Some(format!("{}<{}>({})", name, generics.join(","), params.join(",")))
+}
+
+fn method_return_sig(decl: &Decl) -> Option<String> {
+    let (_, _, _, ret) = method_sig_info(decl)?;
+    Some(ret)
+}
+
+fn signature_hash(key: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 fn inherited_members(parent: &[Decl], own: &[Decl]) -> Vec<Decl> {
-    let own_methods = own_method_names(own);
+    let own_sigs: std::collections::HashSet<String> = own
+        .iter()
+        .filter_map(method_sig_key)
+        .collect();
     parent
         .iter()
         .filter(|member| match member {
-            Decl::FnDecl { name, .. } => !own_methods.contains(name),
+            Decl::FnDecl { .. } => method_sig_key(member)
+                .map(|sig| !own_sigs.contains(&sig))
+                .unwrap_or(true),
             _ => true,
         })
         .cloned()
@@ -897,9 +1052,12 @@ fn resolve_impl_methods(
         if name == "init" {
             continue;
         }
-        let inherited_index = inherited
-            .iter()
-            .position(|candidate| method_name(candidate) == Some(name));
+        let own_sig = method_sig_key(method);
+        let inherited_index = own_sig.as_ref().and_then(|sig| {
+            inherited
+                .iter()
+                .position(|candidate| method_sig_key(candidate).as_ref() == Some(sig))
+        });
         let has_override = method_attribute(method, AttributeKind::Override);
         if let Some(index) = inherited_index {
             if !has_override {
@@ -914,10 +1072,23 @@ fn resolve_impl_methods(
                     name
                 ));
             }
+            let parent_ret = method_return_sig(&inherited[index]).unwrap_or_default();
+            let child_ret = method_return_sig(method).unwrap_or_default();
+            if !parent_ret.is_empty()
+                && !child_ret.is_empty()
+                && parent_ret != "unknown"
+                && child_ret != "unknown"
+                && parent_ret != child_ret
+            {
+                return Err(format!(
+                    "Compile-time Error: overriding method '{}' has return type '{}' which is incompatible with inherited return type '{}'",
+                    name, child_ret, parent_ret
+                ));
+            }
             inherited.remove(index);
         } else if has_override {
             return Err(format!(
-                "Compile-time Error: method '{}' has #[override] but no inherited method exists",
+                "Compile-time Error: method '{}' has #[override] but no inherited method with a matching signature exists",
                 name
             ));
         }
@@ -977,24 +1148,16 @@ fn rewrite_super_calls(
 ) {
     match expr {
         Expr::Call { callee, args, .. } => {
-            if let Expr::NamespaceAccess {
-                namespace,
-                property,
-            } = &**callee
-                && namespace == parent
-                && let Expr::Identifier(method) = &**property
-                && let Some(helper) = helper_names.get(method)
-            {
+            let replacement = match &**callee {
+                Expr::PropertyAccess { object, property }
+                    if matches!(&**object, Expr::Super) => helper_names.get(property).cloned(),
+                _ => None,
+            };
+            if let Some(helper) = replacement {
                 **callee = Expr::PropertyAccess {
                     object: Box::new(Expr::This),
-                    property: helper.clone(),
+                    property: helper,
                 };
-                if args.first().is_some_and(|arg| {
-                    matches!(arg, Expr::This)
-                        || matches!(arg, Expr::Identifier(name) if name == "this")
-                }) {
-                    args.remove(0);
-                }
             } else {
                 rewrite_super_calls(callee, parent, helper_names);
             }
@@ -1002,23 +1165,244 @@ fn rewrite_super_calls(
                 rewrite_super_calls(arg, parent, helper_names);
             }
         }
-        Expr::BinaryOp { left, right, .. } => {
-            rewrite_super_calls(left, parent, helper_names);
-            rewrite_super_calls(right, parent, helper_names);
-        }
-        Expr::PropertyAccess { object, .. }
-        | Expr::UnaryOp {
-            operand: object, ..
-        } => rewrite_super_calls(object, parent, helper_names),
-        Expr::NamespaceAccess { property, .. } => {
-            rewrite_super_calls(property, parent, helper_names)
-        }
         Expr::ArrayLiteral(items) => {
             for item in items {
                 rewrite_super_calls(item, parent, helper_names);
             }
         }
-        _ => {}
+        Expr::Spread { operand, .. } => rewrite_super_calls(operand, parent, helper_names),
+        Expr::ObjectLiteral(stmts) => {
+            for stmt in stmts {
+                rewrite_super_stmt(stmt, parent, helper_names);
+            }
+        }
+        Expr::Instantiate { target, args } => {
+            rewrite_super_calls(target, parent, helper_names);
+            for arg in args {
+                rewrite_super_calls(arg, parent, helper_names);
+            }
+        }
+        Expr::ArrayAllocate { size, length, .. } => {
+            rewrite_super_calls(size, parent, helper_names);
+            if let Some(length) = length {
+                rewrite_super_calls(length, parent, helper_names);
+            }
+        }
+        Expr::New { target, .. } => rewrite_super_calls(target, parent, helper_names),
+        Expr::UnaryOp { operand, .. }
+        | Expr::QuestionMark(operand)
+        | Expr::Cast { expr: operand, .. } => rewrite_super_calls(operand, parent, helper_names),
+        Expr::IndexAccess { object, indices } => {
+            rewrite_super_calls(object, parent, helper_names);
+            for index in indices {
+                rewrite_super_calls(index, parent, helper_names);
+            }
+        }
+        Expr::MacroCall { callee, args, .. } => {
+            rewrite_super_calls(callee, parent, helper_names);
+            for arg in args {
+                rewrite_super_calls(arg, parent, helper_names);
+            }
+        }
+        Expr::PropertyAccess { object, .. } => rewrite_super_calls(object, parent, helper_names),
+        Expr::HandleCall { object, args, .. } => {
+            rewrite_super_calls(object, parent, helper_names);
+            for arg in args {
+                rewrite_super_calls(arg, parent, helper_names);
+            }
+        }
+        Expr::NamespaceAccess { property, .. } => {
+            rewrite_super_calls(property, parent, helper_names)
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            rewrite_super_calls(left, parent, helper_names);
+            rewrite_super_calls(right, parent, helper_names);
+        }
+        Expr::PrefixUpdate { right, .. } => rewrite_super_calls(right, parent, helper_names),
+        Expr::PostfixUpdate { left, .. } => rewrite_super_calls(left, parent, helper_names),
+        Expr::Lambda { body, .. } => {
+            for stmt in body {
+                rewrite_super_stmt(stmt, parent, helper_names);
+            }
+        }
+        Expr::IfExpr {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            rewrite_super_calls(condition, parent, helper_names);
+            rewrite_super_calls(then_branch, parent, helper_names);
+            rewrite_super_calls(else_branch, parent, helper_names);
+        }
+        Expr::BlockExpr {
+            statements,
+            final_expr,
+        } => {
+            for stmt in statements {
+                rewrite_super_stmt(stmt, parent, helper_names);
+            }
+            if let Some(final_expr) = final_expr {
+                rewrite_super_calls(final_expr, parent, helper_names);
+            }
+        }
+        Expr::InPlaceBlock { body } => {
+            for stmt in body {
+                rewrite_super_stmt(stmt, parent, helper_names);
+            }
+        }
+        Expr::ForeignBlock { chunks, .. } => {
+            for chunk in chunks {
+                match chunk {
+                    ForeignChunk::Interpolation(expr) => {
+                        rewrite_super_calls(expr, parent, helper_names)
+                    }
+                    ForeignChunk::Statements(stmts) => {
+                        for stmt in stmts {
+                            rewrite_super_stmt(stmt, parent, helper_names);
+                        }
+                    }
+                    ForeignChunk::Static(_) => {}
+                }
+            }
+        }
+        Expr::LiteralInt(_)
+        | Expr::LiteralUInt(_)
+        | Expr::LiteralFloat(_)
+        | Expr::LiteralString(_)
+        | Expr::LiteralUString(_)
+        | Expr::LiteralBool(_)
+        | Expr::LiteralChar(_)
+        | Expr::LiteralUChar(_)
+        | Expr::LiteralVoid
+        | Expr::LiteralUndefined
+        | Expr::Identifier(_)
+        | Expr::Label(_)
+        | Expr::Super
+        | Expr::This
+        | Expr::Global
+        | Expr::Default(_)
+        | Expr::TokenStream(_) => {}
+    }
+}
+
+fn rewrite_super_block(
+    block: &mut EitherBlock,
+    parent: &str,
+    helpers: &std::collections::HashMap<String, String>,
+) {
+    if let EitherBlock::Inline(stmts) = block {
+        for stmt in stmts {
+            rewrite_super_stmt(stmt, parent, helpers);
+        }
+    }
+}
+
+fn rewrite_super_decl(
+    decl: &mut Decl,
+    parent: &str,
+    helpers: &std::collections::HashMap<String, String>,
+) {
+    match decl {
+        Decl::VarDecl { value, .. } | Decl::ConstDecl { value, .. } => {
+            rewrite_super_calls(value, parent, helpers)
+        }
+        Decl::DestructureDecl { assignments, .. } => {
+            for (_, _, value) in assignments {
+                rewrite_super_calls(value, parent, helpers);
+            }
+        }
+        Decl::ObjectDestructureDecl { rhs, .. } => rewrite_super_calls(rhs, parent, helpers),
+        Decl::ArrayDecl { length, value, .. } => {
+            rewrite_super_calls(length, parent, helpers);
+            rewrite_super_calls(value, parent, helpers);
+        }
+        Decl::BlockDecl { statements, .. } => {
+            for stmt in statements {
+                rewrite_super_stmt(stmt, parent, helpers);
+            }
+        }
+        Decl::FnDecl {
+            body,
+            handle_block,
+            labels,
+            ..
+        } => {
+            for stmt in body {
+                rewrite_super_stmt(stmt, parent, helpers);
+            }
+            for decl in handle_block {
+                rewrite_super_decl(decl, parent, helpers);
+            }
+            for decl in labels {
+                rewrite_super_decl(decl, parent, helpers);
+            }
+        }
+        Decl::ImplDecl {
+            methods,
+            handle_block,
+            static_block,
+            ..
+        } => {
+            for member in methods.iter_mut().chain(handle_block).chain(static_block) {
+                rewrite_super_decl(member, parent, helpers);
+            }
+        }
+        Decl::LabelDecl { max_runs, body, .. } => {
+            if let Some(max_runs) = max_runs {
+                rewrite_super_calls(max_runs, parent, helpers);
+            }
+            for stmt in body {
+                rewrite_super_stmt(stmt, parent, helpers);
+            }
+        }
+        Decl::DefineDecl { value, .. } => {
+            if let Some(value) = value {
+                rewrite_super_calls(value, parent, helpers);
+            }
+        }
+        Decl::MacroDecl { body, .. } => {
+            for stmt in body {
+                rewrite_super_stmt(stmt, parent, helpers);
+            }
+        }
+        Decl::NamespaceDecl { decls, .. } | Decl::CompileDecl { decls, .. } => {
+            for decl in decls {
+                rewrite_super_decl(decl, parent, helpers);
+            }
+        }
+        Decl::ExternBlockDecl { decls, .. } => {
+            for decl in decls {
+                rewrite_super_decl(decl, parent, helpers);
+            }
+        }
+        Decl::StructDecl {
+            public_block,
+            private_block,
+            protected_block,
+            handle_block,
+            static_block,
+            ..
+        } => {
+            for member in public_block
+                .iter_mut()
+                .chain(private_block)
+                .chain(protected_block)
+                .chain(handle_block)
+                .chain(static_block)
+            {
+                rewrite_super_decl(member, parent, helpers);
+            }
+        }
+        Decl::EnumDecl { handle_block, .. } => {
+            for decl in handle_block {
+                rewrite_super_decl(decl, parent, helpers);
+            }
+        }
+        Decl::ObjectDecl { .. }
+        | Decl::BlueprintDecl { .. }
+        | Decl::FnAliasDecl { .. }
+        | Decl::ExternFnDecl { .. }
+        | Decl::Import { .. } => {}
     }
 }
 
@@ -1028,21 +1412,61 @@ fn rewrite_super_stmt(
     helpers: &std::collections::HashMap<String, String>,
 ) {
     match stmt {
-        Stmt::ReturnStmt(Some(expr))
-        | Stmt::CallStmt(expr)
-        | Stmt::ExpressionStmt(expr)
-        | Stmt::PanicStmt { value: expr, .. } => rewrite_super_calls(expr, parent, helpers),
-        Stmt::ReassignStmt { target, value, .. } => {
-            rewrite_super_calls(target, parent, helpers);
-            rewrite_super_calls(value, parent, helpers);
-        }
-        Stmt::Declaration(Decl::VarDecl { value, .. }) => {
-            rewrite_super_calls(value, parent, helpers)
-        }
-        Stmt::Block(items) | Stmt::ThisBlock(items) | Stmt::Splice(items) => {
+        Stmt::Splice(items) | Stmt::Block(items) | Stmt::ThisBlock(items) => {
             for item in items {
                 rewrite_super_stmt(item, parent, helpers);
             }
+        }
+        Stmt::Declaration(decl) => rewrite_super_decl(decl, parent, helpers),
+        Stmt::CompileValidation { body, args } => {
+            for item in body {
+                rewrite_super_stmt(item, parent, helpers);
+            }
+            for arg in args {
+                rewrite_super_calls(arg, parent, helpers);
+            }
+        }
+        Stmt::CaseStmt {
+            option,
+            set,
+            body,
+        } => {
+            rewrite_super_calls(option, parent, helpers);
+            rewrite_super_calls(set, parent, helpers);
+            for item in body {
+                rewrite_super_stmt(item, parent, helpers);
+            }
+        }
+        Stmt::SwitchStmt {
+            condition, cases, ..
+        } => {
+            rewrite_super_calls(condition, parent, helpers);
+            for case in cases {
+                rewrite_super_stmt(case, parent, helpers);
+            }
+        }
+        Stmt::ReturnStmt(Some(expr))
+        | Stmt::YieldStmt(Some(expr))
+        | Stmt::CallStmt(expr)
+        | Stmt::ExpressionStmt(expr)
+        | Stmt::PanicStmt { value: expr, .. }
+        | Stmt::AddPropertyStmt { value: expr, .. }
+        | Stmt::GotoStmt(expr)
+        | Stmt::DelStmt { target: expr, .. } => rewrite_super_calls(expr, parent, helpers),
+        Stmt::ForIn {
+            item_decl,
+            iterable,
+            body,
+        } => {
+            rewrite_super_stmt(item_decl, parent, helpers);
+            rewrite_super_calls(iterable, parent, helpers);
+            for item in body {
+                rewrite_super_stmt(item, parent, helpers);
+            }
+        }
+        Stmt::ReassignStmt { target, value, .. } => {
+            rewrite_super_calls(target, parent, helpers);
+            rewrite_super_calls(value, parent, helpers);
         }
         Stmt::IfStmt {
             condition,
@@ -1059,7 +1483,52 @@ fn rewrite_super_stmt(
                 }
             }
         }
-        _ => {}
+        Stmt::LoopStmt { count, body } => {
+            if let Some(count) = count {
+                rewrite_super_calls(count, parent, helpers);
+            }
+            rewrite_super_block(body, parent, helpers);
+        }
+        Stmt::WhileStmt { condition, body } => {
+            rewrite_super_calls(condition, parent, helpers);
+            rewrite_super_block(body, parent, helpers);
+        }
+        Stmt::DoWhileStmt { body, condition } => {
+            rewrite_super_block(body, parent, helpers);
+            rewrite_super_calls(condition, parent, helpers);
+        }
+        Stmt::ForStmt {
+            init,
+            condition,
+            increment,
+            body,
+        } => {
+            if let Some(init) = init {
+                rewrite_super_stmt(init, parent, helpers);
+            }
+            if let Some(condition) = condition {
+                rewrite_super_calls(condition, parent, helpers);
+            }
+            if let Some(increment) = increment {
+                rewrite_super_stmt(increment, parent, helpers);
+            }
+            rewrite_super_block(body, parent, helpers);
+        }
+        Stmt::ForInStmt {
+            item,
+            iterable,
+            body,
+        } => {
+            rewrite_super_stmt(item, parent, helpers);
+            rewrite_super_calls(iterable, parent, helpers);
+            rewrite_super_block(body, parent, helpers);
+        }
+        Stmt::ReturnStmt(None)
+        | Stmt::YieldStmt(None)
+        | Stmt::BreakStmt
+        | Stmt::ContinueStmt
+        | Stmt::LeaveStmt
+        | Stmt::UsingStmt(_) => {}
     }
 }
 
@@ -1097,20 +1566,24 @@ fn lower_inherited_impls(
             &mut cache,
             &mut std::collections::HashSet::new(),
         )?;
-        let own_names = own_methods
+        let own_sigs = own_methods
             .get(&target)
             .into_iter()
             .flatten()
-            .filter_map(method_name)
+            .filter_map(method_sig_key)
             .collect::<std::collections::HashSet<_>>();
         let mut inherited = parent_methods
             .iter()
             .filter(|method| {
-                method_name(method).is_some_and(|name| name != "init" && !own_names.contains(name))
+                method_name(method).is_some_and(|name| name != "init")
+                    && method_sig_key(method)
+                        .map(|sig| !own_sigs.contains(&sig))
+                        .unwrap_or(true)
             })
             .cloned()
             .collect::<Vec<_>>();
-        let mut super_helpers = std::collections::HashMap::new();
+        let mut super_helper_sets: Vec<(String, String, std::collections::HashMap<String, String>)> =
+            Vec::new();
         for own in own_methods.get(&target).into_iter().flatten() {
             let Some(method_ident) = method_name(own) else {
                 continue;
@@ -1121,29 +1594,35 @@ fn lower_inherited_impls(
             if !method_attribute(own, AttributeKind::Override) {
                 continue;
             }
+            let own_sig = method_sig_key(own).unwrap_or_default();
             let Some(base_method) = parent_methods
                 .iter()
-                .find(|candidate| method_name(candidate) == Some(method_ident))
+                .find(|candidate| method_sig_key(candidate).as_deref() == Some(own_sig.as_str()))
             else {
                 continue;
             };
+            let hash = signature_hash(&own_sig);
             let helper_name = format!(
-                "fastlang_base_{}_{}",
+                "fastlang_base_{}_{}_{:016x}",
                 parent.replace("::", "_"),
-                method_ident
+                method_ident,
+                hash
             );
             let mut helper = base_method.clone();
-            if let Decl::FnDecl { name, .. } = &mut helper {
+            if let Decl::FnDecl { name, attributes, .. } = &mut helper {
                 *name = helper_name.clone();
+                attributes.clear();
             }
-            super_helpers.insert(method_ident.to_string(), helper_name);
+            let mut helper_map = std::collections::HashMap::new();
+            helper_map.insert(method_ident.to_string(), helper_name);
+            super_helper_sets.push((own_sig, parent.clone(), helper_map));
             inherited.push(helper);
         }
         if !inherited.is_empty() {
             inherited_by_target.insert(target.clone(), inherited);
         }
-        if !super_helpers.is_empty() {
-            super_helpers_by_target.insert(target, (parent.clone(), super_helpers));
+        if !super_helper_sets.is_empty() {
+            super_helpers_by_target.insert(target, super_helper_sets);
         }
     }
     for ast in asts.iter_mut() {
@@ -1152,7 +1631,7 @@ fn lower_inherited_impls(
                 append_inherited_methods(ast, target, methods.clone());
             }
         }
-        for (target, (parent, helpers)) in &super_helpers_by_target {
+        for (target, helper_sets) in &super_helpers_by_target {
             for stmt in ast.iter_mut() {
                 if let Stmt::Declaration(Decl::ImplDecl {
                     target: impl_target,
@@ -1162,6 +1641,15 @@ fn lower_inherited_impls(
                     && impl_target == target
                 {
                     for method in methods {
+                        let Some(method_sig) = method_sig_key(method) else {
+                            continue;
+                        };
+                        let Some((_, parent, helpers)) = helper_sets
+                            .iter()
+                            .find(|(sig, _, _)| sig == &method_sig)
+                        else {
+                            continue;
+                        };
                         if let Decl::FnDecl { body, .. } = method {
                             for statement in body {
                                 rewrite_super_stmt(statement, parent, helpers);
@@ -1603,6 +2091,1000 @@ fn emit_attribute_usage_warnings(asts: &[&mut Vec<Stmt>]) {
     }
 }
 
+#[derive(Clone)]
+struct ConstInfo {
+    dot: bool,
+    expr: Expr,
+    ty: BaseType,
+}
+
+struct MemberLowerCtx {
+    known_types: std::collections::HashSet<String>,
+    known_namespaces: std::collections::HashSet<String>,
+    scoped_names: std::collections::HashSet<String>,
+    plain_methods: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    dot_methods: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    consts: std::collections::HashMap<(String, String), ConstInfo>,
+}
+
+fn scoped_hidden_name(name: &str) -> String {
+    format!("__fl_scoped_{}", name)
+}
+
+fn collect_member_context_decl(decl: &Decl, ctx: &mut MemberLowerCtx) {
+    match decl {
+        Decl::StructDecl {
+            name,
+            public_block,
+            private_block,
+            protected_block,
+            handle_block,
+            static_block,
+            ..
+        } => {
+            ctx.known_types.insert(name.clone());
+            for member in public_block
+                .iter()
+                .chain(private_block)
+                .chain(protected_block)
+            {
+                if let Decl::FnDecl {
+                    name,
+                    attributes,
+                    ..
+                } = member
+                    && AttributeRegistry::has(attributes, AttributeKind::Scoped)
+                {
+                    ctx.scoped_names.insert(name.clone());
+                }
+            }
+            for member in handle_block.iter().chain(static_block) {
+                if let Decl::ConstDecl {
+                    attributes, name, ..
+                } = member
+                {
+                    ctx.consts.insert(
+                        (name_of_type_decl(decl), name.clone()),
+                        ConstInfo {
+                            dot: AttributeRegistry::has(attributes, AttributeKind::Dot),
+                            expr: match member {
+                                Decl::ConstDecl { value, .. } => value.clone(),
+                                _ => unreachable!(),
+                            },
+                            ty: BaseType::Unknown,
+                        },
+                    );
+                }
+                if let Decl::FnDecl {
+                    name, attributes, ..
+                } = member
+                {
+                    if AttributeRegistry::has(attributes, AttributeKind::Dot) {
+                        ctx.dot_methods
+                            .entry(name_of_type_decl(decl))
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                    if AttributeRegistry::has(attributes, AttributeKind::Scoped) {
+                        ctx.scoped_names.insert(name.clone());
+                    }
+                }
+            }
+        }
+        Decl::EnumDecl {
+            name,
+            handle_block,
+            ..
+        } => {
+            ctx.known_types.insert(name.clone());
+            for member in handle_block {
+                if let Decl::ConstDecl {
+                    attributes, name, ..
+                } = member
+                {
+                    ctx.consts.insert(
+                        (name_of_type_decl(decl), name.clone()),
+                        ConstInfo {
+                            dot: AttributeRegistry::has(attributes, AttributeKind::Dot),
+                            expr: match member {
+                                Decl::ConstDecl { value, .. } => value.clone(),
+                                _ => unreachable!(),
+                            },
+                            ty: BaseType::Unknown,
+                        },
+                    );
+                }
+            }
+        }
+        Decl::BlueprintDecl { name, .. } | Decl::ObjectDecl { name, .. } => {
+            ctx.known_types.insert(name.clone());
+        }
+        Decl::NamespaceDecl { name, decls, .. } => {
+            ctx.known_namespaces.insert(name.clone());
+            for member in decls {
+                collect_member_context_decl(member, ctx);
+            }
+        }
+        Decl::CompileDecl { decls, .. } => {
+            for member in decls {
+                collect_member_context_decl(member, ctx);
+            }
+        }
+        Decl::Import {
+            module_path,
+            alias,
+            ..
+        } => {
+            if let Some(first) = module_path.first() {
+                ctx.known_namespaces.insert(first.clone());
+            }
+            if let Some(alias) = alias {
+                ctx.known_namespaces.insert(alias.clone());
+            }
+        }
+        Decl::ImplDecl {
+            target,
+            methods,
+            handle_block,
+            static_block,
+            ..
+        } => {
+            ctx.known_types.insert(target.clone());
+            for member in methods.iter().chain(handle_block).chain(static_block) {
+                match member {
+                    Decl::ConstDecl {
+                        attributes, name, value,
+                    } => {
+                        ctx.consts.insert(
+                            (target.clone(), name.clone()),
+                            ConstInfo {
+                                dot: AttributeRegistry::has(attributes, AttributeKind::Dot),
+                                expr: value.clone(),
+                                ty: BaseType::Unknown,
+                            },
+                        );
+                    }
+                    Decl::FnDecl {
+                        name, attributes, ..
+                    } => {
+                        if AttributeRegistry::has(attributes, AttributeKind::Scoped) {
+                            ctx.scoped_names.insert(name.clone());
+                        } else {
+                            ctx.plain_methods
+                                .entry(target.clone())
+                                .or_default()
+                                .insert(name.clone());
+                        }
+                        if AttributeRegistry::has(attributes, AttributeKind::Dot) {
+                            ctx.dot_methods
+                                .entry(target.clone())
+                                .or_default()
+                                .insert(name.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn name_of_type_decl(decl: &Decl) -> String {
+    match decl {
+        Decl::StructDecl { name, .. }
+        | Decl::EnumDecl { name, .. }
+        | Decl::BlueprintDecl { name, .. } => name.clone(),
+        _ => String::new(),
+    }
+}
+
+fn infer_const_type(
+    expr: &Expr,
+    consts: &std::collections::HashMap<(String, String), ConstInfo>,
+    visiting: &mut std::collections::HashSet<(String, String)>,
+) -> BaseType {
+    match expr {
+        Expr::Call { callee, .. } => match &**callee {
+            Expr::Identifier(name) => BaseType::from_str(name),
+            Expr::PropertyAccess { object, property } => {
+                if let Expr::Identifier(type_name) = &**object {
+                    let key = (type_name.clone(), property.clone());
+                    if visiting.insert(key.clone())
+                        && let Some(info) = consts.get(&key)
+                    {
+                        let ty = infer_const_type(&info.expr, consts, visiting);
+                        visiting.remove(&key);
+                        return ty;
+                    }
+                }
+                BaseType::Unknown
+            }
+            Expr::NamespaceAccess {
+                namespace,
+                property,
+            } => {
+                if let Expr::Identifier(prop) = &**property {
+                    let key = (namespace.clone(), prop.clone());
+                    if visiting.insert(key.clone())
+                        && let Some(info) = consts.get(&key)
+                    {
+                        let ty = infer_const_type(&info.expr, consts, visiting);
+                        visiting.remove(&key);
+                        return ty;
+                    }
+                }
+                BaseType::Unknown
+            }
+            _ => crate::frontend::parser::ast::type_from_expr(expr),
+        },
+        Expr::Instantiate { target, .. } => match &**target {
+            Expr::Identifier(name) => BaseType::from_str(name),
+            _ => BaseType::Unknown,
+        },
+        Expr::BinaryOp { left, .. } => infer_const_type(left, consts, visiting),
+        Expr::UnaryOp { operand, .. } | Expr::QuestionMark(operand) => {
+            infer_const_type(operand, consts, visiting)
+        }
+        Expr::PropertyAccess { object, property } => {
+            if let Expr::Identifier(type_name) = &**object {
+                let key = (type_name.clone(), property.clone());
+                if visiting.insert(key.clone())
+                    && let Some(info) = consts.get(&key)
+                {
+                    let ty = infer_const_type(&info.expr, consts, visiting);
+                    visiting.remove(&key);
+                    return ty;
+                }
+            }
+            crate::frontend::parser::ast::type_from_expr(expr)
+        }
+        Expr::NamespaceAccess {
+            namespace,
+            property,
+        } => {
+            if let Expr::Identifier(prop) = &**property {
+                let key = (namespace.clone(), prop.clone());
+                if visiting.insert(key.clone())
+                    && let Some(info) = consts.get(&key)
+                {
+                    let ty = infer_const_type(&info.expr, consts, visiting);
+                    visiting.remove(&key);
+                    return ty;
+                }
+            }
+            crate::frontend::parser::ast::type_from_expr(expr)
+        }
+        Expr::ArrayLiteral(items) => BaseType::Array {
+            base_type: Box::new(
+                items
+                    .first()
+                    .map(|item| infer_const_type(item, consts, visiting))
+                    .unwrap_or(BaseType::Unknown),
+            ),
+            size: Box::new(None),
+        },
+        _ => crate::frontend::parser::ast::type_from_expr(expr),
+    }
+}
+
+fn make_const_helper(name: String, value: Expr, return_type: BaseType) -> Decl {
+    Decl::FnDecl {
+        attributes: Vec::new(),
+        is_inline: false,
+        is_instance: false,
+        extern_name: None,
+        deprecated: None,
+        must_use: false,
+        visibility: crate::frontend::parser::ast::Visibility::Public,
+        is_abstract: false,
+        is_prototype: false,
+        name: format!("__const_{}", name),
+        generics: Vec::new(),
+        generic_defaults: Vec::new(),
+        params: Vec::new(),
+        return_type,
+        body: vec![Stmt::ReturnStmt(Some(value))],
+        labels: Vec::new(),
+        handle_block: Vec::new(),
+    }
+}
+
+fn transform_member_list(
+    list: &mut Vec<Decl>,
+    target: &str,
+    helpers: &mut Vec<Decl>,
+    ctx: &MemberLowerCtx,
+) {
+    let old = std::mem::take(list);
+    for mut member in old {
+        match &mut member {
+            Decl::ConstDecl { name, value, .. } => {
+                let key = (target.to_string(), name.clone());
+                let ty = ctx
+                    .consts
+                    .get(&key)
+                    .map(|info| info.ty.clone())
+                    .unwrap_or(BaseType::Unknown);
+                helpers.push(make_const_helper(name.clone(), value.clone(), ty));
+                continue;
+            }
+            Decl::FnDecl {
+                name, attributes, ..
+            } if AttributeRegistry::has(attributes, AttributeKind::Scoped) => {
+                *name = scoped_hidden_name(name);
+            }
+            _ => {}
+        }
+        list.push(member);
+    }
+}
+
+fn transform_impl_members_decl(decl: &mut Decl, ctx: &MemberLowerCtx) {
+    match decl {
+        Decl::ImplDecl {
+            target,
+            methods,
+            handle_block,
+            static_block,
+            ..
+        } => {
+            let target_name = target.clone();
+            let mut helpers = Vec::new();
+            transform_member_list(methods, &target_name, &mut helpers, ctx);
+            transform_member_list(handle_block, &target_name, &mut helpers, ctx);
+            transform_member_list(static_block, &target_name, &mut helpers, ctx);
+            static_block.extend(helpers);
+        }
+        Decl::NamespaceDecl { decls, .. } | Decl::CompileDecl { decls, .. } => {
+            for member in decls {
+                transform_impl_members_decl(member, ctx);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn lower_member_expr(expr: &mut Expr, ctx: &MemberLowerCtx) -> Result<(), String> {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            if let Expr::PropertyAccess { object, property } = &mut **callee
+                && let Expr::Identifier(type_name) = &**object
+                && ctx
+                    .dot_methods
+                    .get(type_name)
+                    .is_some_and(|methods| methods.contains(property))
+            {
+                let namespace = type_name.clone();
+                let method = property.clone();
+                **callee = Expr::NamespaceAccess {
+                    namespace,
+                    property: Box::new(Expr::Identifier(method)),
+                };
+            } else if let Expr::PropertyAccess { property, .. } = &**callee
+                && ctx.scoped_names.contains(property)
+            {
+                return Err(format!(
+                    "Semantic Error: '{}' is a #[scoped] method; call it with 'obj::{}()', not 'obj.{}()'",
+                    property, property, property
+                ));
+            }
+            lower_member_expr(callee, ctx)?;
+            for arg in args {
+                lower_member_expr(arg, ctx)?;
+            }
+        }
+        Expr::PropertyAccess { object, property } => {
+            if let Expr::Identifier(type_name) = &**object
+                && let Some(info) = ctx.consts.get(&(type_name.clone(), property.clone()))
+            {
+                if !info.dot {
+                    return Err(format!(
+                        "Semantic Error: associated const '{}::{}' cannot be accessed with '.'; use '{}::{}' or add '#[dot]'",
+                        type_name, property, type_name, property
+                    ));
+                }
+                let namespace = type_name.clone();
+                let helper = format!("__const_{}", property);
+                *expr = Expr::Call {
+                    callee: Box::new(Expr::NamespaceAccess {
+                        namespace,
+                        property: Box::new(Expr::Identifier(helper)),
+                    }),
+                    generics: Vec::new(),
+                    args: Vec::new(),
+                };
+                return Ok(());
+            }
+            lower_member_expr(object, ctx)?;
+        }
+        Expr::NamespaceAccess {
+            namespace,
+            property,
+        } => {
+            if let Expr::Identifier(prop) = &**property {
+                if ctx
+                    .consts
+                    .contains_key(&(namespace.clone(), prop.clone()))
+                {
+                    let helper = format!("__const_{}", prop);
+                    let namespace = namespace.clone();
+                    *expr = Expr::Call {
+                        callee: Box::new(Expr::NamespaceAccess {
+                            namespace,
+                            property: Box::new(Expr::Identifier(helper)),
+                        }),
+                        generics: Vec::new(),
+                        args: Vec::new(),
+                    };
+                    return Ok(());
+                }
+                if ctx.scoped_names.contains(prop) {
+                    if !ctx.known_types.contains(namespace)
+                        && !ctx.known_namespaces.contains(namespace)
+                    {
+                        let object = namespace.clone();
+                        *expr = Expr::PropertyAccess {
+                            object: Box::new(Expr::Identifier(object)),
+                            property: scoped_hidden_name(prop),
+                        };
+                        return Ok(());
+                    }
+                    if ctx.known_types.contains(namespace)
+                        && !ctx
+                            .plain_methods
+                            .get(namespace)
+                            .is_some_and(|methods| methods.contains(prop))
+                    {
+                        return Err(format!(
+                            "Semantic Error: '{}' is a #[scoped] method of '{}'; call it with 'obj::{}()', not '{}::{}()'",
+                            prop, namespace, prop, namespace, prop
+                        ));
+                    }
+                }
+            }
+            lower_member_expr(property, ctx)?;
+        }
+        Expr::ArrayLiteral(items) => {
+            for item in items {
+                lower_member_expr(item, ctx)?;
+            }
+        }
+        Expr::Spread { operand, .. }
+        | Expr::UnaryOp { operand, .. }
+        | Expr::QuestionMark(operand)
+        | Expr::Cast { expr: operand, .. } => lower_member_expr(operand, ctx)?,
+        Expr::ObjectLiteral(stmts) => {
+            for stmt in stmts {
+                lower_member_stmt(stmt, ctx)?;
+            }
+        }
+        Expr::Instantiate { target, args } => {
+            lower_member_expr(target, ctx)?;
+            for arg in args {
+                lower_member_expr(arg, ctx)?;
+            }
+        }
+        Expr::ArrayAllocate { size, length, .. } => {
+            lower_member_expr(size, ctx)?;
+            if let Some(length) = length {
+                lower_member_expr(length, ctx)?;
+            }
+        }
+        Expr::New { target, .. } => lower_member_expr(target, ctx)?,
+        Expr::IndexAccess { object, indices } => {
+            lower_member_expr(object, ctx)?;
+            for index in indices {
+                lower_member_expr(index, ctx)?;
+            }
+        }
+        Expr::MacroCall { callee, args, .. } => {
+            lower_member_expr(callee, ctx)?;
+            for arg in args {
+                lower_member_expr(arg, ctx)?;
+            }
+        }
+        Expr::HandleCall { object, args, .. } => {
+            lower_member_expr(object, ctx)?;
+            for arg in args {
+                lower_member_expr(arg, ctx)?;
+            }
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            lower_member_expr(left, ctx)?;
+            lower_member_expr(right, ctx)?;
+        }
+        Expr::PrefixUpdate { right, .. } => lower_member_expr(right, ctx)?,
+        Expr::PostfixUpdate { left, .. } => lower_member_expr(left, ctx)?,
+        Expr::Lambda { body, .. } => {
+            for stmt in body {
+                lower_member_stmt(stmt, ctx)?;
+            }
+        }
+        Expr::IfExpr {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            lower_member_expr(condition, ctx)?;
+            lower_member_expr(then_branch, ctx)?;
+            lower_member_expr(else_branch, ctx)?;
+        }
+        Expr::BlockExpr {
+            statements,
+            final_expr,
+        } => {
+            for stmt in statements {
+                lower_member_stmt(stmt, ctx)?;
+            }
+            if let Some(final_expr) = final_expr {
+                lower_member_expr(final_expr, ctx)?;
+            }
+        }
+        Expr::InPlaceBlock { body } => {
+            for stmt in body {
+                lower_member_stmt(stmt, ctx)?;
+            }
+        }
+        Expr::ForeignBlock { chunks, .. } => {
+            for chunk in chunks {
+                match chunk {
+                    ForeignChunk::Interpolation(expr) => lower_member_expr(expr, ctx)?,
+                    ForeignChunk::Statements(stmts) => {
+                        for stmt in stmts {
+                            lower_member_stmt(stmt, ctx)?;
+                        }
+                    }
+                    ForeignChunk::Static(_) => {}
+                }
+            }
+        }
+        Expr::LiteralInt(_)
+        | Expr::LiteralUInt(_)
+        | Expr::LiteralFloat(_)
+        | Expr::LiteralString(_)
+        | Expr::LiteralUString(_)
+        | Expr::LiteralBool(_)
+        | Expr::LiteralChar(_)
+        | Expr::LiteralUChar(_)
+        | Expr::LiteralVoid
+        | Expr::LiteralUndefined
+        | Expr::Identifier(_)
+        | Expr::Label(_)
+        | Expr::Super
+        | Expr::This
+        | Expr::Global
+        | Expr::Default(_)
+        | Expr::TokenStream(_) => {}
+    }
+    Ok(())
+}
+
+fn lower_member_block(
+    block: &mut EitherBlock,
+    ctx: &MemberLowerCtx,
+) -> Result<(), String> {
+    if let EitherBlock::Inline(stmts) = block {
+        for stmt in stmts {
+            lower_member_stmt(stmt, ctx)?;
+        }
+    }
+    Ok(())
+}
+
+fn lower_member_decl(decl: &mut Decl, ctx: &MemberLowerCtx) -> Result<(), String> {
+    match decl {
+        Decl::VarDecl { value, .. }
+        | Decl::ConstDecl { value, .. } => lower_member_expr(value, ctx)?,
+        Decl::DestructureDecl { assignments, .. } => {
+            for (_, _, value) in assignments {
+                lower_member_expr(value, ctx)?;
+            }
+        }
+        Decl::ObjectDestructureDecl { rhs, .. } => lower_member_expr(rhs, ctx)?,
+        Decl::ArrayDecl { length, value, .. } => {
+            lower_member_expr(length, ctx)?;
+            lower_member_expr(value, ctx)?;
+        }
+        Decl::BlockDecl { statements, .. } => {
+            for stmt in statements {
+                lower_member_stmt(stmt, ctx)?;
+            }
+        }
+        Decl::FnDecl {
+            body,
+            labels,
+            handle_block,
+            ..
+        } => {
+            for stmt in body {
+                lower_member_stmt(stmt, ctx)?;
+            }
+            for label in labels {
+                lower_member_decl(label, ctx)?;
+            }
+            for handler in handle_block {
+                lower_member_decl(handler, ctx)?;
+            }
+        }
+        Decl::ImplDecl {
+            methods,
+            handle_block,
+            static_block,
+            ..
+        } => {
+            for member in methods.iter_mut().chain(handle_block).chain(static_block) {
+                lower_member_decl(member, ctx)?;
+            }
+        }
+        Decl::StructDecl {
+            public_block,
+            private_block,
+            protected_block,
+            handle_block,
+            static_block,
+            ..
+        } => {
+            for member in public_block
+                .iter_mut()
+                .chain(private_block)
+                .chain(protected_block)
+                .chain(handle_block)
+                .chain(static_block)
+            {
+                lower_member_decl(member, ctx)?;
+            }
+        }
+        Decl::EnumDecl { handle_block, .. } => {
+            for member in handle_block {
+                lower_member_decl(member, ctx)?;
+            }
+        }
+        Decl::LabelDecl { max_runs, body, .. } => {
+            if let Some(max_runs) = max_runs {
+                lower_member_expr(max_runs, ctx)?;
+            }
+            for stmt in body {
+                lower_member_stmt(stmt, ctx)?;
+            }
+        }
+        Decl::DefineDecl { value, .. } => {
+            if let Some(value) = value {
+                lower_member_expr(value, ctx)?;
+            }
+        }
+        Decl::MacroDecl { body, .. } => {
+            for stmt in body {
+                lower_member_stmt(stmt, ctx)?;
+            }
+        }
+        Decl::NamespaceDecl { decls, .. } | Decl::CompileDecl { decls, .. } => {
+            for member in decls {
+                lower_member_decl(member, ctx)?;
+            }
+        }
+        Decl::ExternBlockDecl { decls, .. } => {
+            for member in decls {
+                lower_member_decl(member, ctx)?;
+            }
+        }
+        Decl::ObjectDecl { .. }
+        | Decl::BlueprintDecl { .. }
+        | Decl::FnAliasDecl { .. }
+        | Decl::ExternFnDecl { .. }
+        | Decl::Import { .. } => {}
+    }
+    Ok(())
+}
+
+fn lower_member_stmt(stmt: &mut Stmt, ctx: &MemberLowerCtx) -> Result<(), String> {
+    match stmt {
+        Stmt::Splice(items) | Stmt::Block(items) | Stmt::ThisBlock(items) => {
+            for item in items {
+                lower_member_stmt(item, ctx)?;
+            }
+        }
+        Stmt::Declaration(decl) => lower_member_decl(decl, ctx)?,
+        Stmt::CompileValidation { body, args } => {
+            for item in body {
+                lower_member_stmt(item, ctx)?;
+            }
+            for arg in args {
+                lower_member_expr(arg, ctx)?;
+            }
+        }
+        Stmt::CaseStmt {
+            option,
+            set,
+            body,
+        } => {
+            lower_member_expr(option, ctx)?;
+            lower_member_expr(set, ctx)?;
+            for item in body {
+                lower_member_stmt(item, ctx)?;
+            }
+        }
+        Stmt::SwitchStmt {
+            condition, cases, ..
+        } => {
+            lower_member_expr(condition, ctx)?;
+            for case in cases {
+                lower_member_stmt(case, ctx)?;
+            }
+        }
+        Stmt::ReturnStmt(Some(expr))
+        | Stmt::YieldStmt(Some(expr))
+        | Stmt::CallStmt(expr)
+        | Stmt::ExpressionStmt(expr)
+        | Stmt::PanicStmt { value: expr, .. }
+        | Stmt::AddPropertyStmt { value: expr, .. }
+        | Stmt::GotoStmt(expr)
+        | Stmt::DelStmt { target: expr, .. } => lower_member_expr(expr, ctx)?,
+        Stmt::ForIn {
+            item_decl,
+            iterable,
+            body,
+        } => {
+            lower_member_stmt(item_decl, ctx)?;
+            lower_member_expr(iterable, ctx)?;
+            for item in body {
+                lower_member_stmt(item, ctx)?;
+            }
+        }
+        Stmt::ReassignStmt { target, value, .. } => {
+            lower_member_expr(target, ctx)?;
+            lower_member_expr(value, ctx)?;
+        }
+        Stmt::IfStmt {
+            condition,
+            then_block,
+            else_block,
+        } => {
+            lower_member_expr(condition, ctx)?;
+            for item in then_block {
+                lower_member_stmt(item, ctx)?;
+            }
+            if let Some(items) = else_block {
+                for item in items {
+                    lower_member_stmt(item, ctx)?;
+                }
+            }
+        }
+        Stmt::LoopStmt { count, body } => {
+            if let Some(count) = count {
+                lower_member_expr(count, ctx)?;
+            }
+            lower_member_block(body, ctx)?;
+        }
+        Stmt::WhileStmt { condition, body } => {
+            lower_member_expr(condition, ctx)?;
+            lower_member_block(body, ctx)?;
+        }
+        Stmt::DoWhileStmt { body, condition } => {
+            lower_member_block(body, ctx)?;
+            lower_member_expr(condition, ctx)?;
+        }
+        Stmt::ForStmt {
+            init,
+            condition,
+            increment,
+            body,
+        } => {
+            if let Some(init) = init {
+                lower_member_stmt(init, ctx)?;
+            }
+            if let Some(condition) = condition {
+                lower_member_expr(condition, ctx)?;
+            }
+            if let Some(increment) = increment {
+                lower_member_stmt(increment, ctx)?;
+            }
+            lower_member_block(body, ctx)?;
+        }
+        Stmt::ForInStmt {
+            item,
+            iterable,
+            body,
+        } => {
+            lower_member_stmt(item, ctx)?;
+            lower_member_expr(iterable, ctx)?;
+            lower_member_block(body, ctx)?;
+        }
+        Stmt::ReturnStmt(None)
+        | Stmt::YieldStmt(None)
+        | Stmt::BreakStmt
+        | Stmt::ContinueStmt
+        | Stmt::LeaveStmt
+        | Stmt::UsingStmt(_) => {}
+    }
+    Ok(())
+}
+
+fn lower_impl_member_attributes(asts: &mut [&mut Vec<Stmt>]) -> Result<(), String> {
+    let mut ctx = MemberLowerCtx {
+        known_types: std::collections::HashSet::new(),
+        known_namespaces: std::collections::HashSet::new(),
+        scoped_names: std::collections::HashSet::new(),
+        plain_methods: std::collections::HashMap::new(),
+        dot_methods: std::collections::HashMap::new(),
+        consts: std::collections::HashMap::new(),
+    };
+    for ast in asts.iter() {
+        for stmt in ast.iter() {
+            if let Stmt::Declaration(decl) = stmt {
+                collect_member_context_decl(decl, &mut ctx);
+            }
+        }
+    }
+    let const_keys: Vec<(String, String)> = ctx.consts.keys().cloned().collect();
+    for key in const_keys {
+        let expr = ctx.consts[&key].expr.clone();
+        let ty = infer_const_type(&expr, &ctx.consts, &mut std::collections::HashSet::new());
+        if let Some(info) = ctx.consts.get_mut(&key) {
+            info.ty = ty;
+        }
+    }
+    for ast in asts.iter_mut() {
+        for stmt in ast.iter_mut() {
+            if let Stmt::Declaration(decl) = stmt {
+                transform_impl_members_decl(decl, &ctx);
+            }
+        }
+    }
+    for ast in asts.iter_mut() {
+        for stmt in ast.iter_mut() {
+            if let Stmt::Declaration(decl) = stmt {
+                lower_member_decl(decl, &ctx)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_field_method_collisions(asts: &mut [&mut Vec<Stmt>]) -> Result<(), String> {
+    struct TypeInfo {
+        fields: std::collections::HashSet<String>,
+        methods: std::collections::HashSet<String>,
+        parent: Option<String>,
+    }
+    fn collect_blocks(
+        blocks: &[&Vec<Decl>],
+        fields: &mut std::collections::HashSet<String>,
+        methods: &mut std::collections::HashSet<String>,
+    ) {
+        for block in blocks {
+            for member in block.iter() {
+                match member {
+                    Decl::VarDecl { name, .. } | Decl::ArrayDecl { name, .. } => {
+                        fields.insert(name.clone());
+                    }
+                    Decl::FnDecl { name, .. } => {
+                        methods.insert(name.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    fn walk_decl(
+        decl: &Decl,
+        types: &mut std::collections::HashMap<String, TypeInfo>,
+    ) {
+        match decl {
+            Decl::StructDecl {
+                name,
+                parent,
+                public_block,
+                private_block,
+                protected_block,
+                layout_fields,
+                static_block,
+                ..
+            } => {
+                let entry = types.entry(name.clone()).or_insert_with(|| TypeInfo {
+                    fields: std::collections::HashSet::new(),
+                    methods: std::collections::HashSet::new(),
+                    parent: parent.clone(),
+                });
+                entry.parent = parent.clone();
+                collect_blocks(
+                    &[public_block, private_block, protected_block, layout_fields],
+                    &mut entry.fields,
+                    &mut entry.methods,
+                );
+                for member in static_block {
+                    if let Decl::FnDecl { name, .. } = member {
+                        entry.methods.insert(name.clone());
+                    }
+                }
+            }
+            Decl::ImplDecl {
+                target,
+                methods,
+                static_block,
+                ..
+            } => {
+                let entry = types.entry(target.clone()).or_insert_with(|| TypeInfo {
+                    fields: std::collections::HashSet::new(),
+                    methods: std::collections::HashSet::new(),
+                    parent: None,
+                });
+                for member in methods.iter().chain(static_block) {
+                    if let Decl::FnDecl { name, .. } = member {
+                        entry.methods.insert(name.clone());
+                    }
+                }
+            }
+            Decl::EnumDecl { name, .. } => {
+                types.entry(name.clone()).or_insert_with(|| TypeInfo {
+                    fields: std::collections::HashSet::new(),
+                    methods: std::collections::HashSet::new(),
+                    parent: None,
+                });
+            }
+            Decl::NamespaceDecl { decls, .. } | Decl::CompileDecl { decls, .. } => {
+                for member in decls {
+                    walk_decl(member, types);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut types = std::collections::HashMap::new();
+    for ast in asts.iter() {
+        for stmt in ast.iter() {
+            if let Stmt::Declaration(decl) = stmt {
+                walk_decl(decl, &mut types);
+            }
+        }
+    }
+    fn ancestor_members(
+        name: &str,
+        types: &std::collections::HashMap<String, TypeInfo>,
+        depth: usize,
+    ) -> (std::collections::HashSet<String>, std::collections::HashSet<String>) {
+        let mut fields = std::collections::HashSet::new();
+        let mut methods = std::collections::HashSet::new();
+        if depth > 64 {
+            return (fields, methods);
+        }
+        if let Some(info) = types.get(name)
+            && let Some(parent) = &info.parent
+        {
+            let (ancestor_fields, ancestor_methods) =
+                ancestor_members(parent, types, depth + 1);
+            fields.extend(ancestor_fields);
+            methods.extend(ancestor_methods);
+            if let Some(parent_info) = types.get(parent) {
+                fields.extend(parent_info.fields.iter().cloned());
+                methods.extend(parent_info.methods.iter().cloned());
+            }
+        }
+        (fields, methods)
+    }
+    for (name, info) in &types {
+        let (inherited_fields, inherited_methods) = ancestor_members(name, &types, 0);
+        let mut all_methods = info.methods.clone();
+        all_methods.extend(inherited_methods);
+        let mut all_fields = info.fields.clone();
+        all_fields.extend(inherited_fields);
+        // This checker only reports field-vs-method collisions. Parent and
+        // child fields flattened onto the same layout are legal; inherited
+        // field-vs-field collisions are handled by the #[extend] lowering.
+        let collision = all_fields
+            .iter()
+            .find(|field| all_methods.contains(*field))
+            .cloned();
+        if let Some(collision) = collision {
+            return Err(format!(
+                "Compile-time Error: field '{}' collides with a method of the same name in '{}'",
+                collision, name
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn clear_builtin_attributes(stmts: &mut [Stmt]) {
     fn clear_decl(decl: &mut Decl) {
         match decl {
@@ -1653,7 +3135,9 @@ fn clear_builtin_attributes(stmts: &mut [Stmt]) {
                     clear_decl(member);
                 }
             }
-            Decl::MacroDecl { attributes, .. } | Decl::DefineDecl { attributes, .. } => {
+            Decl::MacroDecl { attributes, .. }
+            | Decl::DefineDecl { attributes, .. }
+            | Decl::ConstDecl { attributes, .. } => {
                 attributes.retain(|a| AttributeRegistry::resolve(&a.name).is_none())
             }
             Decl::NamespaceDecl { decls, .. } | Decl::CompileDecl { decls, .. } => {

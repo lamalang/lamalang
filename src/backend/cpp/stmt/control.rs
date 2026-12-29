@@ -43,7 +43,7 @@ impl CodeGenerator {
             };
             return format!("{}... {}", base_pack_type, emitted_name);
         }
-        if let Some(ref def_val) = param.default_value {
+        if !self.suppress_param_defaults && let Some(ref def_val) = param.default_value {
             let def_code = self.visit_expression(def_val);
             format!("{} {} = {}", cpp_t, emitted_name, def_code)
         } else {
@@ -141,10 +141,20 @@ impl CodeGenerator {
                     if let Some(_t) = self.match_primitive_target(target, "add_reassign") {
                         self.emit(&format!("{}.add_reassign({});", target_code, val_code));
                     } else if let Some(t) = self.match_primitive_target(target, "add") {
-                        self.emit(&format!(
-                            "{} = fastlang_{}_add({}, {});",
-                            target_code, t, target_code, val_code
-                        ));
+                        if matches!(target, Expr::Identifier(_) | Expr::This) {
+                            self.emit(&format!(
+                                "{} = fastlang_{}_add({}, {});",
+                                target_code, t, target_code, val_code
+                            ));
+                        } else {
+                            self.yield_counter += 1;
+                            let lvalue = format!("__fl_lvalue_{}", self.yield_counter);
+                            self.emit(&format!("auto&& {} = ({});", lvalue, target_code));
+                            self.emit(&format!(
+                                "{} = fastlang_{}_add({}, {});",
+                                lvalue, t, lvalue, val_code
+                            ));
+                        }
                     } else {
                         self.emit(&format!("{} += {};", target_code, val_code));
                     }
@@ -824,7 +834,19 @@ impl CodeGenerator {
                     if let Some(ret) = &self.current_return_type {
                         self.expected_type_name = Some(type_to_cpp(ret));
                     }
-                    let expr_code = self.visit_expression(&expr.clone().unwrap());
+                    let unwrapped = expr.clone().unwrap();
+                    let expr_code = if let Expr::New {
+                        type_node: inner,
+                        target,
+                    } = &unwrapped
+                        && let Some(ret_ty) = &self.current_return_type
+                        && Self::cpp_base_name(&type_to_cpp(ret_ty))
+                            == Self::cpp_base_name(&type_to_cpp(inner))
+                    {
+                        self.visit_new_as_value(inner, target)
+                    } else {
+                        self.visit_expression(&unwrapped)
+                    };
                     self.expected_type_name = old_expected;
                     if expr_code == "this" {
                         self.emit("return *this;");
@@ -925,7 +947,7 @@ impl CodeGenerator {
                 } else {
                     expr_code
                 };
-                let escaped_file = file.replace('\\', "\\\\").replace('"', "\\\"");
+                let escaped_file = crate::backend::cpp::expr::escape_cpp_string(file);
                 self.emit(&format!(
                     "throw __lama_make_panic({}, \"{}\", {}, {});",
                     msg_expr, escaped_file, line, column

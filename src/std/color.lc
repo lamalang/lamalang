@@ -1,3 +1,78 @@
-/*
-that lib will be used in coloring the output in the terminal and in the ui in the future
-*/
+// Lama Standard Library: terminal colors (ANSI TrueColor SGR).
+// Self-contained: no imports, so the same struct runs on the interpreter,
+// C++ and C99 backends. `Color` implements `handle display`, so passing a
+// color to `print` / `println` emits its ANSI escape sequence automatically.
+
+public struct Color -> {
+    public -> {
+        uint8 r = 0;
+        uint8 g = 0;
+        uint8 b = 0;
+        bool is_reset = false;
+    }
+}
+
+impl Color -> {
+    // RESET is distinct from BLACK through `is_reset`.
+    #[dot]
+    const RESET = Color(0, 0, 0, true);
+    #[dot]
+    const BLACK = Color(0, 0, 0, false);
+    #[dot]
+    const RED = Color(255, 0, 0, false);
+    #[dot]
+    const GREEN = Color(0, 255, 0, false);
+    #[dot]
+    const YELLOW = Color(255, 255, 0, false);
+    #[dot]
+    const BLUE = Color(0, 0, 255, false);
+    #[dot]
+    const MAGENTA = Color(255, 0, 255, false);
+    #[dot]
+    const CYAN = Color(0, 255, 255, false);
+    #[dot]
+    const WHITE = Color(255, 255, 255, false);
+
+    fn init(r: uint8, g: uint8, b: uint8) -> Color {
+        this.r = r;
+        this.g = g;
+        this.b = b;
+        this.is_reset = false;
+        return this;
+    }
+
+    fn init(r: uint8, g: uint8, b: uint8, is_reset: bool) -> Color {
+        this.r = r;
+        this.g = g;
+        this.b = b;
+        this.is_reset = is_reset;
+        return this;
+    }
+
+    handle -> {
+        fn display() -> str {
+            return this.to_ansi();
+        }
+    }
+
+    // `\x1b[0m` for RESET, otherwise `\x1b[38;2;r;g;bm`.
+    fn to_ansi() -> str {
+        if (this.is_reset) {
+            return "\x1b[0m";
+        }
+        str prefix = "\x1b[38;2;";
+        str semi = ";";
+        str r = "" + this.r;
+        str g = "" + this.g;
+        str b = "" + this.b;
+        str end = "m";
+        return prefix + r + semi + g + semi + b + end;
+    }
+
+    // Wrap `text` in this color and reset afterwards.
+    fn paint(text: str) -> str {
+        str start = this.to_ansi();
+        str end = Color::RESET.to_ansi();
+        return start + text + end;
+    }
+}

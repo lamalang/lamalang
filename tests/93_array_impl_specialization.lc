@@ -1,0 +1,22 @@
+// Concrete `impl char[]` must win over generic `impl<T> T[]` for the same method.
+import std::fmt::*;
+
+impl<T> T[] -> {
+    fn specialization_tag() -> int32 {
+        return 1;
+    }
+}
+
+impl char[] -> {
+    fn specialization_tag() -> int32 {
+        return 2;
+    }
+}
+
+fn main() -> int32 {
+    int32 nums[] = [1, 2, 3];
+    char letters[] = ['a', 'b', 'c'];
+    println("ints: ", nums.specialization_tag()); // EXPECT: ints: 1
+    println("chars: ", letters.specialization_tag()); // EXPECT: chars: 2
+    return 0;
+}

@@ -706,15 +706,62 @@ impl Interpreter {
                     }
                     _ => "",
                 };
-                if let Some(sigs) = self.fn_overloads.get(fn_name) {
-                    if let Some(sig) = sigs.first() {
-                        return self.resolve_type_str(&sig.return_type.as_str());
+                // Constructor calls like `Color(255, 0, 0, false)` type as the
+                // constructed type.
+                if let Expr::Identifier(id) = &**callee {
+                    let is_type = is_known_type_name(id)
+                        || self.current_env.as_ref().is_some_and(|env| {
+                            env.borrow().lookup_blueprint(id).is_some()
+                        });
+                    if is_type {
+                        let resolved = self.resolve_type_str(id);
+                        if resolved != "unknown" {
+                            return resolved;
+                        }
                     }
                 }
-                if let Some(ref env_rc) = self.current_env {
-                    if let Some(info) = env_rc.borrow().lookup(fn_name) {
-                        if let SymbolKind::Function { return_type, .. } = &info.kind {
-                            return self.resolve_type_str(&return_type.as_str());
+                let qualified_name = match &**callee {
+                    Expr::NamespaceAccess {
+                        namespace,
+                        property,
+                    } => match &**property {
+                        Expr::Identifier(property) => Some(format!("{}::{}", namespace, property)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let mut lookup_names: Vec<String> = Vec::new();
+                if let Some(qualified) = qualified_name {
+                    lookup_names.push(qualified);
+                }
+                lookup_names.push(fn_name.to_string());
+                for name in &lookup_names {
+                    if let Some(sigs) = self.fn_overloads.get(name) {
+                        if let Some(sig) = sigs.first() {
+                            return self.resolve_type_str(&sig.return_type.as_str());
+                        }
+                    }
+                    if let Some(ref env_rc) = self.current_env {
+                        if let Some(info) = env_rc.borrow().lookup(name) {
+                            if let SymbolKind::Function { return_type, .. } = &info.kind {
+                                return self.resolve_type_str(&return_type.as_str());
+                            }
+                        }
+                    }
+                    // Associated-const access lowers to a `<Type>::__const_<name>`
+                    // helper call; infer its type from the helper's returned value.
+                    if name.contains("::__const_") || name.starts_with("__const_") {
+                        let ret_expr = self.functions.get(name).and_then(|(_, _, body)| {
+                            body.iter().find_map(|stmt| match stmt {
+                                Stmt::ReturnStmt(Some(expr)) => Some(expr.clone()),
+                                _ => None,
+                            })
+                        });
+                        if let Some(ret_expr) = ret_expr {
+                            let body_type = self.get_expr_type(&ret_expr);
+                            if body_type != "unknown" {
+                                return self.resolve_type_str(&body_type);
+                            }
                         }
                     }
                 }

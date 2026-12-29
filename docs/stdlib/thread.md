@@ -1,6 +1,6 @@
 # std::thread
 
-Threads, mutexes, and yielding. Native helpers come from `clib/thread.c`; the functions live in the `thread::` namespace.
+Threads, mutexes, and yielding. Native helpers come from `clib/thread.h`; the functions live in the `thread::` namespace. The interpreter runs spawned bodies on a fresh VM thread and currently does not transfer captured locals.
 
 ```rust
 import std::thread::*;
@@ -47,7 +47,7 @@ Private fields: `raw_handle: void*`, `has_joined: bool`. Constructors: `Thread()
 
 | Function | Signature | Notes |
 | --- | --- | --- |
-| `spawn` | `spawn(action: auto) -> Thread` | Starts a native thread that runs `action` |
+| `spawn` | `spawn(action: fn() -> void) -> Thread` | Starts a native thread that runs `action`; interpreter-spawned bodies must not depend on captured locals |
 | `sleep` | `sleep(ms: int32) -> void` | Sleeps for `ms` milliseconds |
 | `thread_yield` | `thread_yield() -> void` | Yields the current time slice |
 

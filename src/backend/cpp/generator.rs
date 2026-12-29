@@ -394,6 +394,7 @@ fn scan_decl_value_types(decl: &Decl, out: &mut Vec<BaseType>) {
             push_value_base_type(type_node, out);
             scan_expr_value_types(value, out);
         }
+        Decl::ConstDecl { value, .. } => scan_expr_value_types(value, out),
         Decl::DestructureDecl {
             type_node,
             assignments,
@@ -548,6 +549,31 @@ fn scan_decl_value_types(decl: &Decl, out: &mut Vec<BaseType>) {
     }
 }
 
+/// Whether a C++ type rendered from `ty` requires a complete user-defined
+/// type (struct/enum/blueprint/block/label) at the point of use. Pointers,
+/// references and function pointers to incomplete types are fine.
+fn cpp_type_needs_complete(ty: &BaseType) -> bool {
+    match ty {
+        BaseType::Struct { .. }
+        | BaseType::Enum { .. }
+        | BaseType::Blueprint { .. }
+        | BaseType::Block { .. }
+        | BaseType::Label { .. }
+        | BaseType::Generic(_) => true,
+        BaseType::Array { base_type, .. } => cpp_type_needs_complete(base_type),
+        BaseType::Tuple(fields) => fields.iter().any(|(_, f)| cpp_type_needs_complete(f)),
+        BaseType::Type(inner) => cpp_type_needs_complete(inner),
+        _ => false,
+    }
+}
+
+/// Whether a tuple type contains a field that requires a complete
+/// user-defined type, meaning the synthetic `__fl_tuple_*` struct cannot be
+/// defined before all type declarations.
+pub(crate) fn cpp_tuple_is_complex(ty: &BaseType) -> bool {
+    matches!(ty, BaseType::Tuple(fields) if fields.iter().any(|(_, f)| cpp_type_needs_complete(f)))
+}
+
 pub struct CodeGenerator {
     pub(crate) output: String,
     pub(crate) indent_level: usize,
@@ -556,6 +582,7 @@ pub struct CodeGenerator {
     pub(crate) payload_enum_types: HashSet<String>,
     pub(crate) simple_enum_types: HashSet<String>,
     pub(crate) enum_variant_defs: HashMap<String, Vec<EnumVariant>>,
+    pub(crate) enum_generic_params: HashMap<String, Vec<String>>,
     pub(crate) pointer_vars: HashSet<String>,
     pub(crate) raw_pointer_vars: HashSet<String>,
     pub(crate) address_vars: HashSet<String>,
@@ -585,6 +612,10 @@ pub struct CodeGenerator {
     pub(crate) target_impl_methods: HashMap<String, Vec<Decl>>,
     pub(crate) target_static_methods: HashMap<String, Vec<Decl>>,
     pub(crate) target_handle_methods: HashMap<String, Vec<Decl>>,
+    /// Handle methods declared in `impl T { handle -> { ... } }` blocks.
+    /// Struct bodies do not receive these through `target_impl_methods`, so
+    /// `visit_struct_decl` merges them into the emitted struct.
+    pub(crate) target_impl_handle_methods: HashMap<String, Vec<Decl>>,
     pub(crate) c_includes: HashSet<String>,
     pub(crate) iter_counter: usize,
     pub(crate) property_access_types: HashSet<String>,
@@ -595,6 +626,20 @@ pub struct CodeGenerator {
     pub(crate) forward_declared_fns: HashSet<String>,
     pub(crate) extern_symbols: HashMap<String, String>,
     pub(crate) tuple_fields: HashMap<String, Vec<String>>,
+    /// Tuple struct types whose fields reference user-defined types; their
+    /// definitions are emitted after all type declarations so member types
+    /// are complete.
+    pub(crate) late_tuple_types: Vec<BaseType>,
+    /// `(type_name, decl)` pairs for methods whose tuple return type is not
+    /// complete inside the class body; definitions are emitted out-of-line
+    /// after the late tuple structs.
+    pub(crate) deferred_methods: Vec<(String, Decl)>,
+    /// `Type::` qualifier prepended to the function name while emitting a
+    /// deferred out-of-line member definition.
+    pub(crate) method_qualifier: Option<String>,
+    /// Suppresses `= default` on parameters of out-of-line member
+    /// definitions (defaults belong on the in-class declaration).
+    pub(crate) suppress_param_defaults: bool,
     pub(crate) current_return_type: Option<BaseType>,
     pub(crate) type_aliases: HashMap<String, String>,
     pub(crate) foreign_types: HashSet<String>,
@@ -631,6 +676,7 @@ impl CodeGenerator {
             payload_enum_types: HashSet::new(),
             simple_enum_types: HashSet::new(),
             enum_variant_defs: HashMap::new(),
+            enum_generic_params: HashMap::new(),
             pointer_vars: HashSet::new(),
             raw_pointer_vars: HashSet::new(),
             address_vars: HashSet::new(),
@@ -658,6 +704,7 @@ impl CodeGenerator {
             target_impl_methods: HashMap::new(),
             target_static_methods: HashMap::new(),
             target_handle_methods: HashMap::new(),
+            target_impl_handle_methods: HashMap::new(),
             c_includes: HashSet::new(),
             iter_counter: 0,
             property_access_types: HashSet::new(),
@@ -667,6 +714,10 @@ impl CodeGenerator {
             forward_declared_fns: HashSet::new(),
             extern_symbols: HashMap::new(),
             tuple_fields: HashMap::new(),
+            late_tuple_types: Vec::new(),
+            deferred_methods: Vec::new(),
+            method_qualifier: None,
+            suppress_param_defaults: false,
             current_return_type: None,
             type_aliases: HashMap::new(),
             foreign_types: HashSet::new(),
@@ -678,6 +729,37 @@ impl CodeGenerator {
             expected_type_name: None,
             emitted_type_defs: HashSet::new(),
             runtime_helpers: BTreeSet::new(),
+        }
+    }
+
+    /// Emits the synthetic `struct __fl_tuple_*` definition for a tuple
+    /// type. Tuple structs whose fields reference user-defined types must be
+    /// emitted only after every type declaration is complete (C++ requires
+    /// complete types for by-value members); those are forward-declared in
+    /// the early pass and queued in `late_tuple_types`.
+    pub(crate) fn emit_tuple_struct_def(&mut self, ty: &BaseType) {
+        if let BaseType::Tuple(fields) = ty {
+            let name = ty.tuple_struct_name().unwrap();
+            let field_names = ty.tuple_field_names();
+            let tuple_guard = format!("FAST_TUPLE_{}", name.to_uppercase());
+            self.emit(&format!("#ifndef {}", tuple_guard));
+            self.emit(&format!("#define {}", tuple_guard));
+            let template_params = ty.tuple_template_params();
+            if !template_params.is_empty() {
+                let tparams: Vec<String> = template_params
+                    .iter()
+                    .map(|p| format!("typename {}", p))
+                    .collect();
+                self.emit(&format!("template <{}>", tparams.join(", ")));
+            }
+            self.emit(&format!("struct {} {{", name));
+            self.indent_level += 1;
+            for ((_, elem_ty), fname) in fields.iter().zip(field_names.iter()) {
+                self.emit(&format!("{} {};", type_to_cpp(elem_ty), fname));
+            }
+            self.indent_level -= 1;
+            self.emit("};");
+            self.emit("#endif");
         }
     }
 
@@ -1115,6 +1197,7 @@ impl CodeGenerator {
                 self.struct_field_order.insert(name.clone(), field_order);
             } else if let Stmt::Declaration(Decl::EnumDecl {
                 name,
+                generics,
                 handle_block,
                 variants,
                 ..
@@ -1123,6 +1206,10 @@ impl CodeGenerator {
                 self.enum_types.insert(name.clone());
                 self.enum_variant_defs
                     .insert(name.clone(), variants.clone());
+                self.enum_generic_params.insert(
+                    name.clone(),
+                    generics.iter().map(BaseType::as_str).collect(),
+                );
                 let has_payload = variants
                     .iter()
                     .any(|v| !matches!(v.payload, EnumVariantPayload::None));
@@ -1225,6 +1312,10 @@ impl CodeGenerator {
                         .entry(target.clone())
                         .or_default()
                         .extend(handle_block.clone());
+                    self.target_impl_handle_methods
+                        .entry(clean_target.clone())
+                        .or_default()
+                        .extend(handle_block.clone());
                     if !*is_handle_impl {
                         self.target_impl_methods
                             .entry(target.clone())
@@ -1256,16 +1347,23 @@ impl CodeGenerator {
             {
                 // Register file-module names as namespaces so qualified
                 // calls (`mod::fn()`) and `using mod;` keep their namespace
-                // (mirrors inline `mod :: {}` registration above).
-                if abi.is_none() && module_path.first().is_some_and(|first| first != "std") {
-                    if let Some(last) = module_path.last() {
+                // (mirrors inline `mod :: {}` registration above). Module
+                // paths may embed '/' inside a single element, so flatten
+                // each element on '/' before sanitizing.
+                let segs: Vec<String> = module_path
+                    .iter()
+                    .flat_map(|s| s.split('/'))
+                    .map(|s| s.replace('-', "_"))
+                    .collect();
+                if abi.is_none() && segs.first().map(String::as_str) != Some("std") {
+                    if let Some(last) = segs.last() {
                         self.namespaces.insert(last.clone());
                     }
-                    if let Some(first) = module_path.first() {
-                        self.namespaces.insert(first.replace('-', "_"));
+                    if let Some(first) = segs.first() {
+                        self.namespaces.insert(first.clone());
                     }
+                    self.namespaces.insert(segs.join("::"));
                     self.namespaces.insert(module_path.join("_"));
-                    self.namespaces.insert(module_path.join("::"));
                     if let Some(alias) = alias {
                         self.namespaces.insert(alias.clone());
                     }
@@ -1422,15 +1520,9 @@ impl CodeGenerator {
             return;
         }
 
-        // Seed with monomorphized decls, then pull in by-value dependencies.
-        let mut needed: HashSet<String> = decls
-            .keys()
-            .filter(|n| n.starts_with("__fl_"))
-            .cloned()
-            .collect();
-        if needed.is_empty() {
-            return;
-        }
+        // Order every concrete type declaration, not just monomorphized
+        // types: inline methods can access complete array element types.
+        let mut needed: HashSet<String> = decls.keys().cloned().collect();
         let mut worklist: Vec<String> = needed.iter().cloned().collect();
         while let Some(name) = worklist.pop() {
             let Some(&idx) = decls.get(&name) else {
@@ -1614,8 +1706,52 @@ impl CodeGenerator {
         self.scan_declarations(&flat_ast);
 
         let prepass = CppPrePass::collect(&flat_ast);
-        self.emit_ordered_type_defs(&flat_ast, &prepass);
-
+        // Pointer fields and template fields may refer to a concrete type
+        // declared later in the source; provide declarations before tuple
+        // wrappers and ordered definitions are emitted.
+        let mut forward_decls = Vec::new();
+        for stmt in &flat_ast {
+            let Stmt::Declaration(decl) = stmt else {
+                continue;
+            };
+            match decl {
+                Decl::StructDecl { name, generics, .. }
+                | Decl::BlueprintDecl { name, generics, .. }
+                    if generics.is_empty() && !self.foreign_types.contains(name) =>
+                {
+                    forward_decls.push(format!("struct {};", name));
+                }
+                Decl::EnumDecl {
+                    name,
+                    generics,
+                    underlying_type,
+                    ..
+                } if generics.is_empty() && !self.foreign_types.contains(name) => {
+                    if self.simple_enum_types.contains(name) {
+                        let underlying = underlying_type
+                            .as_ref()
+                            .filter(|ty| {
+                                ty.is_integer()
+                                    || matches!(ty, BaseType::Char | BaseType::UChar | BaseType::Bool)
+                            })
+                            .map(type_to_cpp)
+                            .map(|ty| format!(" : {}", ty))
+                            .unwrap_or_default();
+                        forward_decls.push(format!("enum class {}{};", name, underlying));
+                    } else {
+                        // Payload enums lower to tagged-value structs in C++.
+                        forward_decls.push(format!("struct {};", name));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !forward_decls.is_empty() {
+            for declaration in forward_decls {
+                self.emit(&declaration);
+            }
+            self.emit("");
+        }
         // Emit synthetic structs for tuple types used in signatures/locals.
         {
             fn collect_tuples_ty(ty: &BaseType, out: &mut Vec<BaseType>) {
@@ -1720,35 +1856,39 @@ impl CodeGenerator {
             }
             let mut tuple_types: Vec<BaseType> = Vec::new();
             collect_tuples_stmts(&flat_ast, &mut tuple_types);
+            let mut seen_tuples: HashSet<String> = HashSet::new();
             for ty in &tuple_types {
-                if let BaseType::Tuple(fields) = ty {
+                if let BaseType::Tuple(_) = ty {
                     let name = ty.tuple_struct_name().unwrap();
                     let field_names = ty.tuple_field_names();
                     self.tuple_fields.insert(name.clone(), field_names.clone());
-                    let tuple_guard = format!("FAST_TUPLE_{}", name.to_uppercase());
-                    self.emit(&format!("#ifndef {}", tuple_guard));
-                    self.emit(&format!("#define {}", tuple_guard));
-                    let template_params = ty.tuple_template_params();
-                    if !template_params.is_empty() {
-                        let tparams: Vec<String> = template_params
-                            .iter()
-                            .map(|p| format!("typename {}", p))
-                            .collect();
-                        self.emit(&format!("template <{}>", tparams.join(", ")));
+                    if !seen_tuples.insert(name.clone()) {
+                        continue;
                     }
-                    self.emit(&format!("struct {} {{", name));
-                    self.indent_level += 1;
-                    for ((_, elem_ty), fname) in fields.iter().zip(field_names.iter()) {
-                        self.emit(&format!("{} {};", type_to_cpp(elem_ty), fname));
+                    if cpp_tuple_is_complex(ty) {
+                        // Fields reference user-defined types that are not
+                        // complete yet: forward-declare the tuple struct now
+                        // and emit its definition after all type declarations.
+                        let template_params = ty.tuple_template_params();
+                        if !template_params.is_empty() {
+                            let tparams: Vec<String> = template_params
+                                .iter()
+                                .map(|p| format!("typename {}", p))
+                                .collect();
+                            self.emit(&format!("template <{}>", tparams.join(", ")));
+                        }
+                        self.emit(&format!("struct {};", name));
+                        self.late_tuple_types.push(ty.clone());
+                    } else {
+                        self.emit_tuple_struct_def(ty);
                     }
-                    self.indent_level -= 1;
-                    self.emit("};");
-                    self.emit("#endif");
                 }
             }
             if !tuple_types.is_empty() {
                 self.emit("");
             }
+
+            self.emit_ordered_type_defs(&flat_ast, &prepass);
         }
 
         // Pre-pass for Blueprints and Impls (collected before the
@@ -1891,6 +2031,100 @@ impl CodeGenerator {
             }
         }
 
+        // 1b. Tuple structs whose fields reference user-defined types can
+        // only be defined now that every type declaration is complete.
+        for ty in self.late_tuple_types.clone() {
+            self.emit_tuple_struct_def(&ty);
+        }
+        if !self.late_tuple_types.is_empty() {
+            self.emit("");
+        }
+
+        // 1c. Forward-declare primitive/array impl methods before top-level
+        // function bodies; their definitions are emitted after user code.
+        for (target, target_generics, methods, handle_block) in &primitive_impls {
+            let clean_target = if target.starts_with("array") {
+                "array".to_string()
+            } else {
+                target.clone()
+            };
+            let target_base_type = if target == "array" || target.starts_with("array<") {
+                if target == "array<char>" {
+                    BaseType::Array {
+                        base_type: Box::new(BaseType::Char),
+                        size: Box::new(None),
+                    }
+                } else {
+                    BaseType::Array {
+                        base_type: Box::new(if target_generics.is_empty() {
+                            BaseType::GenericParam("T".to_string())
+                        } else {
+                            target_generics[0].clone()
+                        }),
+                        size: Box::new(None),
+                    }
+                }
+            } else {
+                BaseType::from_str(target)
+            };
+            let target_cpp = type_to_cpp(&target_base_type);
+            let is_generic = !target_generics.is_empty()
+                && target_generics
+                    .iter()
+                    .any(|g| matches!(g, BaseType::GenericParam(_)));
+            for m in methods.iter().chain(handle_block.iter()) {
+                if let Decl::FnDecl {
+                    name,
+                    params,
+                    return_type,
+                    generics,
+                    ..
+                } = m
+                {
+                    let ret_cpp = type_to_cpp(return_type);
+                    let mut param_cpps = vec![format!("{} __this", target_cpp)];
+                    let mut extra_gen_params = Vec::new();
+                    for (idx, p) in params.iter().enumerate() {
+                        if matches!(p.type_node, BaseType::Lambda { .. }) {
+                            let func_t = format!("__Func{}", idx);
+                            extra_gen_params.push(format!("typename {}", func_t));
+                            param_cpps.push(format!("{} {}", func_t, p.name));
+                        } else {
+                            param_cpps.push(format!("{} {}", type_to_cpp(&p.type_node), p.name));
+                        }
+                    }
+                    let mut all_gen_params: Vec<String> = Vec::new();
+                    for g in generics {
+                        let clean = g.as_str();
+                        let clean = clean.trim_start_matches('.');
+                        let s = format!("typename {}", clean);
+                        if !all_gen_params.contains(&s) {
+                            all_gen_params.push(s);
+                        }
+                    }
+                    if is_generic {
+                        for g in target_generics {
+                            let s = format!("typename {}", g.as_str());
+                            if !all_gen_params.contains(&s) {
+                                all_gen_params.push(s);
+                            }
+                        }
+                    }
+                    all_gen_params.extend(extra_gen_params);
+                    if !all_gen_params.is_empty() {
+                        self.emit(&format!("template <{}>", all_gen_params.join(", ")));
+                    }
+                    self.emit(&format!(
+                        "inline {} fastlang_{}_{}({});",
+                        ret_cpp,
+                        clean_target,
+                        name,
+                        param_cpps.join(", ")
+                    ));
+                }
+            }
+        }
+
         // 2. Emit forward declarations for all top-level functions so forward referencing works seamlessly
         for stmt in ast {
             if let Stmt::Declaration(Decl::FnDecl {
@@ -1968,6 +2202,26 @@ impl CodeGenerator {
             }
         }
 
+        // 2b. Deferred out-of-line member definitions for methods whose
+        // tuple return type references user-defined types. These run after
+        // the late tuple struct definitions (1b) and the function forward
+        // declarations (2) so bodies can use both.
+        if !self.deferred_methods.is_empty() {
+            let deferred = std::mem::take(&mut self.deferred_methods);
+            for (type_name, decl) in deferred {
+                self.current_type_name = Some(type_name.clone());
+                self.in_type_scope = true;
+                self.method_qualifier = Some(format!("{}::", type_name));
+                self.suppress_param_defaults = true;
+                self.visit_declaration(&decl);
+                self.suppress_param_defaults = false;
+                self.method_qualifier = None;
+                self.current_type_name = None;
+                self.in_type_scope = false;
+            }
+            self.emit("");
+        }
+
         // 3. Generate functions, namespaces, globals, imports
         for stmt in ast {
             match &stmt {
@@ -1995,41 +2249,67 @@ impl CodeGenerator {
                 }) => {
                     if abi.is_some() {
                         self.visit_statement(stmt);
-                    } else if let Some(first) = module_path.first() {
-                        if first.ends_with(".h") || first.ends_with(".hpp") {
-                            self.visit_statement(stmt);
-                        } else {
-                            let cpp_namespace = if first == "std" {
-                                "fast_std".to_string()
-                            } else if module_path.len() > 1 {
-                                // Module headers use their first path segment as the
-                                // C++ namespace, so nested imports must match it.
-                                first.replace('-', "_")
+                    } else if module_path
+                        .first()
+                        .is_some_and(|first| first.ends_with(".h") || first.ends_with(".hpp"))
+                    {
+                        self.visit_statement(stmt);
+                    } else {
+                        // Module paths may embed '/' inside a single
+                        // element; flatten so `a/b/mod` becomes the nested
+                        // namespace `a::b::mod` used by the module header.
+                        let segs: Vec<String> = module_path
+                            .iter()
+                            .flat_map(|s| s.split('/'))
+                            .map(|s| s.replace('-', "_"))
+                            .collect();
+                        let is_std_import = segs.first().map(String::as_str) == Some("std");
+                        let cpp_namespace = if is_std_import {
+                            let std_subnamespace = segs[1..].join("::");
+                            if self.is_known_namespace(&std_subnamespace) {
+                                format!("fast_std::{}", std_subnamespace)
                             } else {
-                                let joined = module_path.join("_");
-                                if self.is_known_namespace(&joined) {
-                                    joined
-                                } else if let Some(last) = module_path.last() {
-                                    if self.is_known_namespace(last) {
-                                        last.clone()
-                                    } else {
-                                        joined
-                                    }
+                                "fast_std".to_string()
+                            }
+                        } else if segs.len() > 1 {
+                            segs.join("::")
+                        } else {
+                            let joined = module_path.join("_");
+                            if self.is_known_namespace(&joined) {
+                                joined
+                            } else if let Some(last) = module_path.last() {
+                                if self.is_known_namespace(last) {
+                                    last.clone()
                                 } else {
                                     joined
                                 }
-                            };
-                            if let Some(alias_name) = alias {
+                            } else {
+                                joined
+                            }
+                        };
+                        let last_seg = segs.last().cloned().unwrap_or_default();
+                        if let Some(alias_name) = alias {
+                            self.emit(&format!(
+                                "namespace {} = {};",
+                                alias_name, cpp_namespace
+                            ));
+                        } else if let Some(selected) = imports {
+                            for sym in selected {
+                                self.emit(&format!("using {}::{};", cpp_namespace, sym));
+                            }
+                        } else if cpp_namespace != "fast_std" {
+                            // Expose the module under its short last-segment
+                            // name (`probe_mod::fn`) via a namespace alias,
+                            // then pull its symbols into scope.
+                            if !is_std_import && last_seg != cpp_namespace {
                                 self.emit(&format!(
                                     "namespace {} = {};",
-                                    alias_name, cpp_namespace
+                                    last_seg, cpp_namespace
                                 ));
-                            } else if let Some(selected) = imports {
-                                for sym in selected {
-                                    self.emit(&format!("using {}::{};", cpp_namespace, sym));
-                                }
-                            } else if cpp_namespace != "fast_std"
-                                && self.is_known_namespace(&cpp_namespace)
+                            }
+                            if self.is_known_namespace(&cpp_namespace)
+                                || self.is_known_namespace(&last_seg)
+                                || cpp_namespace.contains("::")
                             {
                                 self.emit(&format!("using namespace {};", cpp_namespace));
                             }

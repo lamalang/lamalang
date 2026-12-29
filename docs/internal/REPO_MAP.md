@@ -1,6 +1,6 @@
 # Lama Repository Map
 
-> Snapshot: branch `master` · commit `0fd7adbdd839294bb7fa554f7a672806bdf2eddc` · 2026-12-27 · package version `0.1.7-g1`.
+> Snapshot: branch `master` · commit `303ad9283571719453a6a3c5da8b0223eeda382a` · 2026-12-28 · package version `0.1.7-g2`.
 > Future AIs: verify every path, symbol, and feature below against current source before making large edits; this map is an index, not authority over code.
 
 ## 1. Snapshot & CLI
@@ -35,7 +35,7 @@ Backend selection detail: standalone `lama run` with no explicit backend, no man
 CLI/path notes:
 
 - Arguments after `--` are passed to the executed program; a file may be supplied directly or after `run`/`build`.
-- `lama test` discovers files in the project `tests/` directory; it does not dispatch only `#[test]` functions.
+- `lama test` recursively discovers project fixtures, honors `EXPECT`, `EXPECT_ERROR`, `COMPILER_EXPECT`, `INPUT`, and `EXPECT_EXIT`, and skips `tests/cranelift/` unless explicitly selected.
 - `--verbose` also enables debug tracing; `CompilerFlag::Verbose` is queried by stdlib compile-time code.
 - A manifest backend is project policy; an explicit `-b` sets `backend_explicit` and disables interpreter-to-C99 fallback.
 - CLI help describes `--target` as a target, but source passes it to `ProjectLoader::load` for module/entry selection.
@@ -63,14 +63,14 @@ docs/
 ├── getting-started/         install, CLI, quickstart
 ├── language/                feature references (attributes, types, macros, FFI, etc.)
 ├── stdlib/                  public stdlib module references
-├── internal/                status ledger, OOP notes, historical todo/examples, this map
+├── internal/                status ledger, OOP notes, actionable todo, raw scratchpad, examples, this map
 └── backends.md, compiler.md, roadmap.md, installation.md, projects.md, ...
 
 tests/
 ├── 01–14                    language basics, memory, macros, modules, compile-time, I/O
 ├── 15–24                    traits/panic, generics, handles, reflection, web/syscalls
 ├── 25–43                    macros, attributes, modules, tuples, variadics, ownership
-├── 52–57                    memory ownership and interpreter-focused probes
+├── 52–63, 90–93             memory, interpreter, parser, C99, and OOP regression fixtures
 ├── fail_*.lc                negative parser/semantic/comptime/ownership fixtures
 ├── fixtures/                support modules and manually reusable macro fixtures
 ├── c99/                     C99 focused and parity fixtures plus helper modules
@@ -133,12 +133,12 @@ Major Rust file sizes are approximate current line counts (use `open`/source for
 | `src/middle_end/semantic/analyzer/mod.rs` | ~503 | analyzer state and `analyze` orchestration |
 | `src/middle_end/monomorphize.rs` | ~4,248 | generic monomorphization/default resolution |
 | `src/middle_end/interpreter/eval/stmt.rs` | ~1,746 | compile-time statement evaluation and macro expansion |
-| `src/middle_end/interpreter/vm.rs` | ~4,842 | runtime Value-based interpreter and native bridge |
-| `src/middle_end/interpreter/ffi.rs` | ~901 | runtime C ABI library/symbol registry |
-| `src/backend/c/generator.rs` | ~6,752 | modular C99 collection and emission |
-| `src/backend/cpp/generator.rs` | ~2,793 | C++20 code generation |
+| `src/middle_end/interpreter/vm.rs` | ~5,248 | runtime Value-based interpreter and native bridge |
+| `src/middle_end/interpreter/ffi.rs` | ~1,160 | runtime C ABI library/symbol registry |
+| `src/backend/c/generator.rs` | ~6,785 | modular C99 collection and emission |
+| `src/backend/cpp/generator.rs` | ~3,064 | C++20 code generation |
 | `src/backend/cranelift/mod.rs` | ~185 | Cranelift JIT entry |
-| `tests/integration_test.rs` | ~2,315 | directory runners, contracts, C99 focused suite |
+| `tests/integration_test.rs` | ~2,333 | directory runners, contracts, C99 focused suite |
 
 ## 3. Compilation Pipeline
 
@@ -199,7 +199,7 @@ States used below: **Implemented**, **Partial / Limited**, **Removed / Not Prese
 | `null` | Removed / Not Present | No Lama null literal; C backends use C `NULL` internally. |
 | `undefined` | Implemented | Lexer literal and `BaseType::Auto` representation; use is still rejected in invalid operations. |
 | `unsafe` block/keyword | Removed / Not Present | No corresponding token/parser construct found. |
-| `const` in `impl` | Partial / Limited | `const` vars/blocks parse, but `ImplDecl` has methods/handles/static blocks, not a dedicated associated-constant member. Verify any proposed syntax against parser. |
+| `const` in `impl` | Implemented | Scalar associated constants and `#[dot]` constant access are exercised by `tests/90_assoc_const_and_dot_attributes.lc`; block-form constants remain unverified. |
 | Legacy `set` statement | Removed / Not Present | Reassignment uses `=`/compound operators; `set` is still usable as an identifier (`tests/34`). |
 | Legacy `method` keyword | Removed / Not Present | Methods are `fn` declarations in `impl`; no `TokenKind::Method`. |
 | `machine` declaration | Removed / Not Present | Function-local labels replace it; no machine AST/token. |
@@ -226,7 +226,7 @@ Additional reality checks:
 
 ## 6. Tests & Verification Commands
 
-The commands below are defined by `tests/integration_test.rs`; **none were run while generating this map**. Pass counts are therefore **not run in this scan**.
+Commands below are defined by `tests/integration_test.rs`. On 2026-12-28, `lama test`, `lama test -b cpp`, and `lama test -b c99` each passed `231/231`; Examples passed `7/7`. The serialized Cargo integration run passed 16 tests, failed the Cranelift AOT test, and ignored 1; that AOT run reported 121 passed and 74 failed on `Failed to define function input`. The 12 Rust unit tests passed.
 
 | Suite | Exact command | Harness notes |
 | --- | --- | --- |
@@ -246,11 +246,11 @@ Runner caveats: `LAMA_FILTER=<substring>` filters filenames; `LAMA_RUN_SYS_TESTS
 - `run_interpreter_parity_tests` explicitly passes `--backend interpreter`; it has one worker to avoid CPU contention.
 - `run_all_c99_tests` compares generated C99 runs with C++ where applicable and separately verifies `tests/c99/*.lc` expected failures.
 - `run_expanded_golden_tests` is marked `#[ignore]`; macro/comptime expectations are covered by regular EXPECT fixtures instead.
-- Do not infer pass counts from `docs/internal/STATUS.md`; this scan did not execute suites or tests.
+- The 2026-12-28 CLI backend counts above are fresh; historical counts elsewhere in `STATUS.md` are not current.
 
 ## 7. Stale Docs / Discrepancies
 
-- `docs/internal/STATUS.md:175` describes the interpreter as having no match/handle dispatch and no VM object destructuring; current `vm.rs` contains match/handle paths and focused fixtures. Its `149`-fixture counts are historical, not a current verification result.
+- Older `docs/internal/STATUS.md` entries describe the interpreter as lacking match/handle dispatch and object destructuring; current `vm.rs` contains these paths. Historical `149`-fixture counts are superseded by the current CLI runs recorded above.
 - `docs/internal/STATUS.md` older “Done” entries still describe `throw`, `handle error`, and `machine` behavior; current parser/AST is panic-based, `fail_104`–`fail_107` reject legacy exception forms, and function-local labels replace machine declarations.
 - `docs/internal/todo.lc` is an old syntax/design draft using `micro`, legacy `method`/`set`, `try/catch`, and `throw`; do not use it as a feature reference.
 - Historical test filenames for removed exception syntax may remain in Git/index history or deleted-file status; use the live filesystem and `git status` before treating search results as current fixtures.

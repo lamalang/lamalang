@@ -1,0 +1,17 @@
+// A #[scoped] method is not a static method: Type::method() must fail.
+struct ScopedStaticCall -> {
+    public int32 value = 4;
+}
+
+impl ScopedStaticCall -> {
+    #[scoped]
+    fn get() -> int32 {
+        return this.value;
+    }
+}
+
+fn main() -> int32 {
+    return ScopedStaticCall::get();
+}
+
+// EXPECT_ERROR: is a #[scoped] method

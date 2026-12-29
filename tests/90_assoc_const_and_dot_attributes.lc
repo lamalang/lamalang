@@ -1,0 +1,43 @@
+// Associated impl constants, #[dot] access, and method chaining on const values.
+import std::fmt::*;
+
+struct Swatch -> {
+    public int32 r = 0;
+    public int32 g = 0;
+    public int32 b = 0;
+}
+
+impl Swatch -> {
+    fn init(r: int32, g: int32, b: int32) -> Swatch {
+        this.r = r;
+        this.g = g;
+        this.b = b;
+        return this;
+    }
+
+    const MAX = 100;
+
+    #[dot]
+    const RED = Swatch(255, 0, 0);
+
+    static -> {
+        #[dot]
+        fn kind() -> int32 {
+            return 42;
+        }
+    }
+
+    fn sum() -> int32 {
+        return this.r + this.g + this.b;
+    }
+}
+
+fn main() -> int32 {
+    println("MAX ns: ", Swatch::MAX); // EXPECT: MAX ns: 100
+    println("RED sum ns: ", Swatch::RED.sum()); // EXPECT: RED sum ns: 255
+    println("RED sum dot: ", Swatch.RED.sum()); // EXPECT: RED sum dot: 255
+    println("kind dot: ", Swatch.kind()); // EXPECT: kind dot: 42
+    int32 total = Swatch::MAX + Swatch::MAX;
+    println("total: ", total); // EXPECT: total: 200
+    return 0;
+}

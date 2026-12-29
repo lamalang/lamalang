@@ -152,6 +152,7 @@ fn sweep_stmt(stmt: &mut Stmt) {
 fn sweep_decl(decl: &mut Decl) {
     match decl {
         Decl::VarDecl { value, .. } => sweep_expr(value),
+        Decl::ConstDecl { value, .. } => sweep_expr(value),
         Decl::DestructureDecl { assignments, .. } => {
             for (_, _, expr) in assignments.iter_mut() {
                 sweep_expr(expr);
@@ -533,6 +534,12 @@ fn check_decl(decl: &Decl, generic: bool) -> Result<(), String> {
             }
         }
         Decl::VarDecl { value, .. } => check_expr(value, generic),
+        Decl::ConstDecl {
+            attributes, value, ..
+        } => {
+            check_attributes(attributes, "const")?;
+            check_expr(value, generic)
+        }
         Decl::DestructureDecl { assignments, .. } => {
             for (_, _, expr) in assignments {
                 check_expr(expr, generic)?;

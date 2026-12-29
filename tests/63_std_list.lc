@@ -1,0 +1,62 @@
+import std::collections::*;
+import std::fmt::*;
+
+fn main() -> int32 {
+    list<int32> li -> [1, 2, 3];
+    li.push(4);
+    println("list: ", li); // EXPECT: list: [4, 3, 2, 1]
+    println("size: ", li.size()); // EXPECT: size: 4
+
+    // as_str leaves the list intact; scope-exit drop must not double-free
+    {
+        list<int32> tmp -> [7, 8];
+        println("tmp str: ", tmp); // EXPECT: tmp str: [8, 7]
+    }
+
+    // as_array must not drain the list and preserves head-first order
+    arr := li.as_array();
+    println("arr len: ", arr.len); // EXPECT: arr len: 4
+    println("arr: ", arr[0], " ", arr[1], " ", arr[2], " ", arr[3]); // EXPECT: arr: 4 3 2 1
+    println("after as_array: ", li); // EXPECT: after as_array: [4, 3, 2, 1]
+    println("size after: ", li.size()); // EXPECT: size after: 4
+
+    // iterator still works after as_str/as_array
+    for v in li -> {
+        print(v, " ");
+    }
+    println(""); // EXPECT: 4 3 2 1
+
+    // remove_first: head, middle, tail, missing
+    list<int32> li2 -> [2, 4, 6];
+    println("li2 init: ", li2, " size ", li2.size()); // EXPECT: li2 init: [6, 4, 2] size 3
+    println("rm middle: ", li2.remove_first(4)); // EXPECT: rm middle: true
+    println("li2 after middle: ", li2, " size ", li2.size()); // EXPECT: li2 after middle: [6, 2] size 2
+    println("rm missing: ", li2.remove_first(99)); // EXPECT: rm missing: false
+    println("li2 after missing: ", li2, " size ", li2.size()); // EXPECT: li2 after missing: [6, 2] size 2
+    println("rm tail: ", li2.remove_first(2)); // EXPECT: rm tail: true
+    println("li2 after tail: ", li2, " size ", li2.size()); // EXPECT: li2 after tail: [6] size 1
+    println("rm head: ", li2.remove_first(6)); // EXPECT: rm head: true
+    println("li2 after head: ", li2, " size ", li2.size()); // EXPECT: li2 after head: [] size 0
+    println("rm empty: ", li2.remove_first(6)); // EXPECT: rm empty: false
+
+    // head removal keeps the remaining tail intact
+    list<int32> li3 -> [1, 2, 3];
+    println("rm head multi: ", li3.remove_first(3)); // EXPECT: rm head multi: true
+    println("li3 after head: ", li3, " size ", li3.size()); // EXPECT: li3 after head: [2, 1] size 2
+
+    // set_head counts only when the list was empty
+    list<int32> lh = new list<int32>();
+    println("lh empty: ", lh.size()); // EXPECT: lh empty: 0
+    lh.set_head(None);
+    println("lh none: ", lh.size()); // EXPECT: lh none: 0
+    mutRef<node<int32>> n1 = new node<int32>(10);
+    n1.claim();
+    lh.set_head(Some(n1));
+    println("lh set: ", lh.size(), " ", lh); // EXPECT: lh set: 1 [10]
+    mutRef<node<int32>> n2 = new node<int32>(20);
+    n2.claim();
+    lh.set_head(Some(n2));
+    println("lh replace: ", lh.size(), " ", lh); // EXPECT: lh replace: 1 [20]
+
+    return 0;
+}

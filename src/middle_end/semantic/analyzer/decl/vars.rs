@@ -455,7 +455,8 @@ impl SemanticAnalyzer {
             ));
         }
 
-        if assign_op == ":=" && self.current_env.borrow().symbols.contains_key(name) {
+        if assign_op == ":=" && name != "_" && self.current_env.borrow().symbols.contains_key(name)
+        {
             return Err(format!(
                 "Semantic Error: Variable '{}' is already defined in this scope. Cannot redeclare using ':='.",
                 name
@@ -731,9 +732,11 @@ impl SemanticAnalyzer {
             is_compilable: false,
             is_uninitialized: is_uninit,
         };
-        self.current_env
-            .borrow_mut()
-            .define(name.to_string(), info)?;
+        if name != "_" {
+            self.current_env
+                .borrow_mut()
+                .define(name.to_string(), info)?;
+        }
         if matches!(value, Expr::Instantiate { .. }) {
             self.memory.heap_allocated_vars.insert(name.to_string());
         }

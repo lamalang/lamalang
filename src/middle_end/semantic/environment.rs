@@ -419,8 +419,7 @@ impl Environment {
             };
             cur = next;
         }
-        let res = cur.borrow().lookup(symbol_name);
-        res
+        cur.borrow().lookup(symbol_name)
     }
 
     pub fn lookup_blueprint_qualified(
@@ -440,8 +439,7 @@ impl Environment {
             };
             cur = next;
         }
-        let res = cur.borrow().lookup_blueprint(bp_name);
-        res
+        cur.borrow().lookup_blueprint(bp_name)
     }
 
     // ── Symbol operations ─────────────────────────────────────────────────

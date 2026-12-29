@@ -167,10 +167,10 @@ pub fn c_type(bt: &BaseType) -> Result<String, String> {
         | BaseType::Expr
         | BaseType::TypeExpr(_)
         | BaseType::New(_) => Ok("void*".to_string()),
-        // `number` ("any numeric") has no single C99 spelling; `int64_t`
-        // preserves the integer results produced by std (`fmt::numberfy`)
-        // and matches the C++ backend's `auto` deduction for those bodies.
-        BaseType::Number => Ok("int64_t".to_string()),
+        // `number` accepts both integer and floating-point values. C needs a
+        // concrete representation, so use double to preserve fractional
+        // results from functions such as `fmt::numberfy`.
+        BaseType::Number => Ok("double".to_string()),
         // Function types lower to C function pointers. `lambda`/`Fn`/
         // `Method` share the `(params..., return)` shape; untyped slots
         // fall back to `int64_t` (lambda expressions infer concrete types

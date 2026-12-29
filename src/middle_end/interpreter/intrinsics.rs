@@ -7,6 +7,8 @@ use crate::frontend::parser::ast::BaseType;
 pub enum NativeIntrinsic {
     Print,
     Println,
+    Eprint,
+    Eprintln,
     Input,
     StringLength,
     ArrayLength,
@@ -38,6 +40,8 @@ pub fn resolve_native_intrinsic(name: &str) -> Option<NativeIntrinsic> {
     match name {
         "@compile::print" => Some(NativeIntrinsic::Print),
         "@compile::print_line" => Some(NativeIntrinsic::Println),
+        "@compile::eprint" => Some(NativeIntrinsic::Eprint),
+        "@compile::eprint_line" => Some(NativeIntrinsic::Eprintln),
         "@compile::input" => Some(NativeIntrinsic::Input),
         "@compile::string_len" => Some(NativeIntrinsic::StringLength),
         "@compile::array_len" => Some(NativeIntrinsic::ArrayLength),
@@ -110,6 +114,20 @@ impl CompilerIntrinsics {
             max_args: usize::MAX,
             return_type: "void",
             description: "Low-level interpreter diagnostic printing with newline",
+        },
+        IntrinsicSignature {
+            name: "eprint",
+            min_args: 1,
+            max_args: usize::MAX,
+            return_type: "void",
+            description: "Compile-time diagnostic printing to stderr",
+        },
+        IntrinsicSignature {
+            name: "eprint_line",
+            min_args: 1,
+            max_args: usize::MAX,
+            return_type: "void",
+            description: "Compile-time diagnostic printing to stderr with newline",
         },
         IntrinsicSignature {
             name: "access",

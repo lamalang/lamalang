@@ -2,7 +2,7 @@
 import std::types::primitives::*;
 import std::types::comptime::*;
 
-public impl array<char> -> {
+public impl char[] -> {
     handle -> {
         fn default() -> char[] {
             return ['\0'];
@@ -192,7 +192,7 @@ public impl array<char> -> {
     }
 }
 
-public impl array<uchar> -> {
+public impl uchar[] -> {
     handle -> {
         fn add(other: uchar[]) -> uchar[] {
             return [...this, ...other];
@@ -315,7 +315,7 @@ public impl array<uchar> -> {
 
 }
 
-public impl array<char[]> -> {
+public impl char[][] -> {
     fn join(separator: char) -> char[] {
         char result[] = [];
         for (usize i = 0; i < this.len; i = i + 1) {
@@ -328,7 +328,7 @@ public impl array<char[]> -> {
     }
 }
 
-public impl array<uchar[]> -> {
+public impl uchar[][] -> {
     fn join(separator: uchar) -> uchar[] {
         uchar result[] = [];
         for (usize i = 0; i < this.len; i = i + 1) {

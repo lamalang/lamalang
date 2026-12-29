@@ -4094,3 +4094,63 @@ fn divide(x : int , y :int) -> int {
   return x/y;
 }
 MAX
+// __FILE__ is not that good and don't fit will
+@compile:: {
+    fn filename() -> str;
+    fn column() -> int;
+    fn line() -> int;
+}
+// lite see line:4047 
+// we will add a way to set types 
+<T : printable> // that genaric must be printable
+<T : printable + primitive> // that genaric must be printable and primitive
+
+// we will add rules for the anchored macros :
+macro puts -> {
+    rule <...T : printable>[ args : ...T] -> {
+        return in {
+            println(args...);
+        }
+    }
+}
+// i think the type model is not that good and we need to make it better :
+type<T> Printable = T where T.printable() == true; // this how to define a generic type with rules
+type<T> Primitive = T where T.primitive() == true;
+macro say -> {
+    rule <...T : Printable>[ ...args : ...T] => { // : means that the T has the type Printable or inherits from it or what ever
+        return in {
+            
+            println(...args);
+        }
+    }
+    _ => {
+        panic("the only allowed syntax for say is : say \"hello\"");
+    }
+}
+// old print
+public fn print<...T>(...args: ...T) -> void {
+    @compile {
+        for arg in args {
+            if (!typeof(arg).printable()) {
+                panic new Error("Argument type is not printable");
+            }
+        }
+    }(args);
+    if (@compile::is_comptime() || @compile::backend() == Backend::Interpreter) {
+        @compile::print(...args);
+    } else {
+        @c::fast_print(...args);
+    }
+}
+// new print
+type<T> Printable = T where T.printable() == true;
+public fn print<...T : Printable>(...args: ...T) -> void {
+    if (@compile::is_comptime() || @compile::backend() == Backend::Interpreter) {
+        @compile::print(...args);
+    } else {
+        @c::fast_print(...args);
+    }
+}
+// type<T> create a generic type so you can't use it normally
+// type<...T> we planing to improve the varadic generics 
+// and make their syntax more readable

@@ -1,0 +1,19 @@
+import std::fmt::*;
+import std::color::*;
+
+fn main() -> int32 {
+    println("red=", Color::RED.to_ansi() == "\x1b[38;2;255;0;0m"); // EXPECT: red=true
+    println("green=", Color::GREEN.to_ansi() == "\x1b[38;2;0;255;0m"); // EXPECT: green=true
+    println("blue=", Color::BLUE.to_ansi() == "\x1b[38;2;0;0;255m"); // EXPECT: blue=true
+    println("black=", Color::BLACK.to_ansi() == "\x1b[38;2;0;0;0m"); // EXPECT: black=true
+    println("reset=", Color::RESET.to_ansi() == "\x1b[0m"); // EXPECT: reset=true
+    println("black_ne_reset=", Color::BLACK.to_ansi() != Color::RESET.to_ansi()); // EXPECT: black_ne_reset=true
+    println("rgb=", Color(10, 200, 30).to_ansi() == "\x1b[38;2;10;200;30m"); // EXPECT: rgb=true
+    println("dot=", Color.MAGENTA.to_ansi() == "\x1b[38;2;255;0;255m"); // EXPECT: dot=true
+    println("paint=", Color::BLUE.paint("hi") == "\x1b[38;2;0;0;255mhi\x1b[0m"); // EXPECT: paint=true
+    println("printable=", typeof(Color::RED).printable()); // EXPECT: printable=true
+    println("has_display=", typeof(Color::RED).has_handle("display")); // EXPECT: has_display=true
+    println("hex_boundary=", "\x1bAB" == "\x1b" + "AB"); // EXPECT: hex_boundary=true
+    println("interp=", "{{Color::RED}}hi{{Color::RESET}}" == "\x1b[38;2;255;0;0mhi\x1b[0m"); // EXPECT: interp=true
+    return 0;
+}

@@ -12,8 +12,7 @@ use indexmap::IndexMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-static INTERPRETER_TIME_START: std::sync::OnceLock<std::time::Instant> =
-    std::sync::OnceLock::new();
+static INTERPRETER_TIME_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 pub struct ValueInterpreter {
     pub tables: Rc<ProgramTables>,
@@ -29,11 +28,27 @@ pub struct ValueInterpreter {
     active_handles: Vec<String>,
     pending_goto: Option<String>,
     lvalue_context_depth: usize,
+    /// Stack of namespaces of the functions currently executing; unqualified
+    /// calls resolve `namespace::name` before the global table.
+    call_namespaces: Vec<Option<String>>,
     ffi: FfiRegistry,
+    /// Program ASTs retained so `thread::spawn` can run a lama closure on a
+    /// fresh interpreter instance inside a real OS thread.
+    main_ast: Vec<Stmt>,
+    module_asts: Vec<(String, Vec<Stmt>)>,
+    /// Join handles for interpreter-spawned threads; the `void*` handle the
+    /// `Thread` wrapper stores is a 1-based index into this vec.
+    threads: Vec<std::thread::JoinHandle<()>>,
 }
 
+/// `FunctionValue` is `!Send` only via `closure_env`. `native_thread_spawn`
+/// rejects closures that reference captured locals and clears the proven
+/// unused environment before wrapping, so no live `Rc` state crosses threads.
+struct SendFunction(FunctionValue);
+unsafe impl Send for SendFunction {}
+
 impl ValueInterpreter {
-    pub fn new(main: &[Stmt], modules: &[Vec<Stmt>]) -> Self {
+    pub fn new(main: &[Stmt], modules: &[(String, Vec<Stmt>)]) -> Self {
         Self {
             tables: ProgramTables::collect(main, modules),
             root: Rc::new(RefCell::new(Frame::default())),
@@ -46,7 +61,11 @@ impl ValueInterpreter {
             active_handles: Vec::new(),
             pending_goto: None,
             lvalue_context_depth: 0,
+            call_namespaces: Vec::new(),
             ffi: FfiRegistry::new(),
+            main_ast: main.to_vec(),
+            module_asts: modules.to_vec(),
+            threads: Vec::new(),
         }
     }
 
@@ -83,10 +102,7 @@ impl ValueInterpreter {
 
     fn run_inner(&mut self) -> Result<Value, InterpreterError> {
         for declaration in self.tables.global_declarations.clone() {
-            match self.eval_stmt(
-                &Stmt::Declaration(declaration),
-                self.root.clone(),
-            )? {
+            match self.eval_stmt(&Stmt::Declaration(declaration), self.root.clone())? {
                 ControlFlow::Normal(_) => {}
                 ControlFlow::Return(_) => {
                     return Err(InterpreterError::new(
@@ -137,25 +153,33 @@ impl ValueInterpreter {
         this_value: Option<Value>,
         args: Vec<Value>,
     ) -> Result<ControlFlow, InterpreterError> {
-        if std::env::var("FL_DEBUG_CALL").is_ok() {
-            eprintln!("[call] {}", function.name);
-        }
         let frame = function
             .closure_env
             .as_ref()
             .map(Frame::child)
             .unwrap_or_else(|| Frame::child(&self.root));
+        let receiver_type_name = this_value.as_ref().and_then(|value| match value.deref() {
+            Value::Struct { type_name, .. }
+            | Value::Enum {
+                enum_name: type_name,
+                ..
+            } => Some(type_name.clone()),
+            Value::Type(type_node) => Some(type_node.as_str()),
+            _ => None,
+        });
         let receiver_type_arguments = this_value
             .as_ref()
             .and_then(|value| match value.deref() {
-                Value::Struct { type_name, .. } | Value::Enum { enum_name: type_name, .. } => {
-                    Some(match BaseType::from_str(&type_name) {
-                        BaseType::Blueprint { generics, .. }
-                        | BaseType::Struct { generics, .. }
-                        | BaseType::Enum { generics, .. } => generics,
-                        _ => Vec::new(),
-                    })
-                }
+                Value::Struct { type_name, .. }
+                | Value::Enum {
+                    enum_name: type_name,
+                    ..
+                } => Some(match BaseType::from_str(&type_name) {
+                    BaseType::Blueprint { generics, .. }
+                    | BaseType::Struct { generics, .. }
+                    | BaseType::Enum { generics, .. } => generics,
+                    _ => Vec::new(),
+                }),
                 Value::Type(type_node) => Some(match type_node {
                     BaseType::Blueprint { generics, .. }
                     | BaseType::Struct { generics, .. }
@@ -165,15 +189,39 @@ impl ValueInterpreter {
                 _ => None,
             })
             .unwrap_or_default();
-        for (generic, actual) in function
-            .generics
-            .iter()
-            .zip(receiver_type_arguments)
-        {
+        for (generic, actual) in function.generics.iter().zip(receiver_type_arguments.iter()) {
             if let BaseType::GenericParam(name) = generic {
                 Frame::define(&frame, name, Value::Type(actual.clone()));
                 if let Some((_, name)) = name.rsplit_once("::") {
-                    Frame::define(&frame, name, Value::Type(actual));
+                    Frame::define(&frame, name, Value::Type(actual.clone()));
+                }
+            }
+        }
+        // Fill omitted trailing generic arguments from declared type defaults
+        // so default-parameter expressions such as `Tag.default()` can bind
+        // the generic parameter `Tag`.
+        if let Some(ref rtn) = receiver_type_name {
+            let base = base_type_name(rtn);
+            let defaults: Vec<(String, BaseType)> = match self.tables.structs.get(base) {
+                Some(Decl::StructDecl { generic_defaults, .. }) => generic_defaults.clone(),
+                _ => match self.tables.blueprints.get(base) {
+                    Some(Decl::BlueprintDecl { generic_defaults, .. }) => generic_defaults.clone(),
+                    _ => Vec::new(),
+                },
+            };
+            for (index, generic) in function.generics.iter().enumerate() {
+                if index < receiver_type_arguments.len() {
+                    continue;
+                }
+                let param_name = match generic {
+                    BaseType::GenericParam(name) => Some(name.as_str()),
+                    BaseType::Blueprint { name, .. } => Some(name.as_str()),
+                    _ => None,
+                };
+                if let Some(param_name) = param_name
+                    && let Some((_, default)) = defaults.iter().find(|(name, _)| name == param_name)
+                {
+                    Frame::define(&frame, param_name, Value::Type(default.clone()));
                 }
             }
         }
@@ -195,23 +243,32 @@ impl ValueInterpreter {
             } else {
                 Value::Undefined
             };
-            // Argument values arrive already owned: call sites run
-            // `eval_owned`/`share_copy_deep` for lvalue arguments, so
-            // parameters bind by move and are released by scope-exit
-            // drops — matching the C99/C++ by-value parameter lowering.
-            // Scalar args are coerced to the declared parameter type
-            // (e.g. `char` -> `int`) like the native call boundary does.
+            // Argument values arrive already owned for structs/enums: call
+            // sites copy lvalue composites, while arrays are copied here so
+            // FFI/extern buffer pass-through (`auto`/pointer parameters) can
+            // still share storage with the caller. Scalar args are coerced to
+            // the declared parameter type (e.g. `char` -> `int`).
+            let value = if matches!(value, Value::Array(_))
+                && !param.is_variadic
+                && !Self::param_shares_array_storage(&param.type_node)
+            {
+                self.share_copy_deep(value, &frame)?
+            } else {
+                value
+            };
             Frame::define(
                 &frame,
                 &param.name,
                 self.coerce_to_type(value, &param.type_node),
             );
         }
+        self.call_namespaces.push(function.namespace.clone());
         let result = if function.labels.is_empty() {
             self.eval_block(&function.body, frame)
         } else {
             self.run_label_state_machine(&function, frame)
         };
+        self.call_namespaces.pop();
         self.current_return_type = saved_return_type;
         result
     }
@@ -366,6 +423,42 @@ impl ValueInterpreter {
             (Value::Int(v), BaseType::Char) => char::from_u32(v as u32)
                 .map(Value::Char)
                 .unwrap_or(Value::Int(v)),
+            // `char[] as ustr`: the buffer holds UTF-8 bytes; decode them
+            // into code points (invalid/truncated sequences become U+FFFD,
+            // matching the C99/C++ runtimes). The interpreter stores `ustr`
+            // as a UTF-8 `Str`, so lossy decoding normalizes correctly.
+            (Value::Array(items), BaseType::UStr) => {
+                let mut bytes: Vec<u8> = Vec::new();
+                for item in items.borrow().iter() {
+                    let byte = match item.deref() {
+                        Value::Char(c) => c as u32 as u8,
+                        Value::Int(v) => v.clamp(0, 255) as u8,
+                        Value::UInt(v) => v.min(255) as u8,
+                        _ => 0,
+                    };
+                    if byte == 0 {
+                        break;
+                    }
+                    bytes.push(byte);
+                }
+                Value::Str(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            // `char[]`/`uchar[]` -> `str`/`ustr`: string arrays decay to the
+            // scalar string representation, stopping at the first NUL.
+            (ref value @ Value::Array(ref items), BaseType::Str)
+                if value.is_string_array() =>
+            {
+                let mut out = String::new();
+                for item in items.borrow().iter() {
+                    match item.deref() {
+                        Value::Char('\0') | Value::Int(0) => break,
+                        Value::Char(c) => out.push(c),
+                        Value::Str(fragment) => out.push_str(&fragment),
+                        _ => {}
+                    }
+                }
+                Value::Str(out)
+            }
             (other, _) => other,
         }
     }
@@ -389,14 +482,15 @@ impl ValueInterpreter {
     ) -> Result<ControlFlow, InterpreterError> {
         let result = self.eval_block_contents(body, frame.clone());
         // Every lexical scope exit runs `drop` handles for share-carrying
-        // locals in reverse declaration order.
-        if std::env::var("FL_NO_DROPS").is_err()
-            && let Err(drop_error) = self.run_scope_drops(&frame, None)
+        // locals in reverse declaration order. A `return`ed local is
+        // protected: the caller now owns the (copied) value.
+        let returned = match &result {
+            Ok(ControlFlow::Return(value)) => Some(value),
+            _ => None,
+        };
+        if let Err(drop_error) = self.run_scope_drops(&frame, returned)
             && result.is_ok()
         {
-            if std::env::var("FL_DEBUG_DROP").is_ok() {
-                eprintln!("[drop-err] {drop_error}");
-            }
             return Err(drop_error);
         }
         result
@@ -459,8 +553,14 @@ impl ValueInterpreter {
     fn same_owned_value(left: &Value, right: &Value) -> bool {
         match (left.deref(), right.deref()) {
             (
-                Value::Struct { type_name: left_type, fields: left },
-                Value::Struct { type_name: right_type, fields: right },
+                Value::Struct {
+                    type_name: left_type,
+                    fields: left,
+                },
+                Value::Struct {
+                    type_name: right_type,
+                    fields: right,
+                },
             ) => {
                 if Rc::ptr_eq(&left, &right) || left_type != right_type {
                     return Rc::ptr_eq(&left, &right);
@@ -499,9 +599,7 @@ impl ValueInterpreter {
         frame: EnvFrame,
     ) -> Result<ControlFlow, InterpreterError> {
         match statement {
-            Stmt::Splice(items) => {
-                self.eval_block_contents(items, frame)
-            }
+            Stmt::Splice(items) => self.eval_block_contents(items, frame),
             Stmt::Block(items) | Stmt::ThisBlock(items) => {
                 self.eval_block(items, Frame::child(&frame))
             }
@@ -517,6 +615,7 @@ impl ValueInterpreter {
                     name,
                     Value::Function(FunctionValue {
                         name: name.clone(),
+                        namespace: self.call_namespaces.last().cloned().flatten(),
                         generics: Vec::new(),
                         params: Vec::new(),
                         body: statements.clone(),
@@ -559,11 +658,16 @@ impl ValueInterpreter {
                     }
                     _ => self.eval_expr(value, frame.clone())?,
                 };
-                if matches!(type_node, BaseType::Enum { .. } | BaseType::Blueprint { .. })
-                    && let Value::Enum { enum_name, .. } = &mut val
+                if matches!(
+                    type_node,
+                    BaseType::Enum { .. } | BaseType::Blueprint { .. }
+                ) && let Value::Enum { enum_name, .. } = &mut val
                 {
                     *enum_name = type_node.as_str();
                 }
+                // Scalar boundary coercions (`char[]` -> `str`, numeric
+                // widening) match the call-parameter path below.
+                val = self.coerce_to_type(val, type_node);
                 // Declaration assign-ops dispatch `*_assign` handles:
                 // `T x -> v` runs `arrow_assign`, `T x = v` runs
                 // `equal_assign` when the rhs is not already the declared
@@ -571,12 +675,11 @@ impl ValueInterpreter {
                 let declared_base = base_type_name(&type_node.as_str()).to_string();
                 let assign_handle = match assign_op.as_str() {
                     "->" => Some("arrow_assign"),
-                    "="
-                        if !matches!(
-                            val.deref(),
-                            Value::Struct { ref type_name, .. }
-                                if base_type_name(type_name) == declared_base
-                        ) =>
+                    "=" if !matches!(
+                        val.deref(),
+                        Value::Struct { ref type_name, .. }
+                            if base_type_name(type_name) == declared_base
+                    ) =>
                     {
                         Some("equal_assign")
                     }
@@ -584,21 +687,15 @@ impl ValueInterpreter {
                 };
                 let mut assign_handled = false;
                 if let Some(handle_name) = assign_handle
-                    && self
-                        .tables
-                        .method(&declared_base, handle_name, 1)
-                        .is_some()
+                    && self.tables.method(&declared_base, handle_name, 1).is_some()
                 {
                     let mut instance = self.eval_default(type_node, frame.clone())?;
-                    let arg = if Self::is_lvalue_expr(value)
-                        && Self::is_composite_value(&val)
-                    {
+                    let arg = if Self::is_lvalue_expr(value) && Self::is_composite_value(&val) {
                         self.share_copy_deep(val.clone(), &frame)?
                     } else {
                         val.clone()
                     };
-                    if let Some(result) =
-                        self.try_handle_call(&instance, handle_name, vec![arg])?
+                    if let Some(result) = self.try_handle_call(&instance, handle_name, vec![arg])?
                         && !matches!(result, Value::Void)
                     {
                         instance = result;
@@ -607,67 +704,67 @@ impl ValueInterpreter {
                     assign_handled = true;
                 }
                 if !assign_handled {
-                // `share`-typed declarations: `new T(...)` / `&x` wrap the
-                // pointee into the RC control block (`__fl_share_from_*`
-                // equivalent); copying an existing wrapper lvalue runs the
-                // share directive (counted copy / unique steal); rvalues
-                // (calls, literals) already carry a counted reference and
-                // are moved into the slot.
-                if self.is_share_typed(type_node) {
-                    let wrapper_name = base_type_name(&type_node.as_str()).to_string();
-                    let is_lvalue_copy = matches!(
-                        value,
-                        Expr::Identifier(_)
-                            | Expr::PropertyAccess { .. }
-                            | Expr::IndexAccess { .. }
-                            | Expr::This
-                    ) || matches!(
-                        value,
-                        Expr::UnaryOp { operator, .. } if operator == "*"
-                    );
-                    let val_is_wrapper = matches!(
-                        val.deref(),
-                        Value::Struct { ref type_name, .. }
-                            if base_type_name(type_name) == wrapper_name
-                    );
-                    if is_lvalue_copy && val_is_wrapper {
-                        val = self.share_copy_value(val, &frame)?;
-                    } else if !val_is_wrapper
-                        && (matches!(value, Expr::New { .. } | Expr::Instantiate { .. })
-                            || matches!(val, Value::Ref { .. })
-                            || matches!(val.deref(), Value::Struct { .. }))
-                    {
-                        val = self.wrap_share_value(val, value, type_node, frame.clone())?;
+                    // `share`-typed declarations: `new T(...)` / `&x` wrap the
+                    // pointee into the RC control block (`__fl_share_from_*`
+                    // equivalent); copying an existing wrapper lvalue runs the
+                    // share directive (counted copy / unique steal); rvalues
+                    // (calls, literals) already carry a counted reference and
+                    // are moved into the slot.
+                    if self.is_share_typed(type_node) {
+                        let wrapper_name = base_type_name(&type_node.as_str()).to_string();
+                        let is_lvalue_copy = matches!(
+                            value,
+                            Expr::Identifier(_)
+                                | Expr::PropertyAccess { .. }
+                                | Expr::IndexAccess { .. }
+                                | Expr::This
+                        ) || matches!(
+                            value,
+                            Expr::UnaryOp { operator, .. } if operator == "*"
+                        );
+                        let val_is_wrapper = matches!(
+                            val.deref(),
+                            Value::Struct { ref type_name, .. }
+                                if base_type_name(type_name) == wrapper_name
+                        );
+                        if is_lvalue_copy && val_is_wrapper {
+                            val = self.share_copy_value(val, &frame)?;
+                        } else if !val_is_wrapper
+                            && (matches!(value, Expr::New { .. } | Expr::Instantiate { .. })
+                                || matches!(val, Value::Ref { .. })
+                                || matches!(val.deref(), Value::Struct { .. }))
+                        {
+                            val = self.wrap_share_value(val, value, type_node, frame.clone())?;
+                        }
                     }
-                }
-                // `T* p = new T(...)` stores a mutable reference to the
-                // freshly allocated pointee.
-                if matches!(type_node, BaseType::RawPointer(_))
-                    && matches!(value, Expr::New { .. })
-                    && !matches!(val, Value::Ref { .. })
-                {
-                    val = Value::Ref {
-                        target: RefTarget::Slot(Rc::new(RefCell::new(val))),
-                        mutable: true,
-                    };
-                }
-                if matches!(type_node, BaseType::Address(_)) {
-                    val = match val {
-                        Value::Ref { target, .. } => Value::Ref {
-                            target,
-                            mutable: false,
-                        },
-                        other => {
-                            let target = self
-                                .try_lvalue_target(value, frame.clone())
-                                .unwrap_or(RefTarget::Slot(Rc::new(RefCell::new(other))));
-                            Value::Ref {
+                    // `T* p = new T(...)` stores a mutable reference to the
+                    // freshly allocated pointee.
+                    if matches!(type_node, BaseType::RawPointer(_))
+                        && matches!(value, Expr::New { .. })
+                        && !matches!(val, Value::Ref { .. })
+                    {
+                        val = Value::Ref {
+                            target: RefTarget::Slot(Rc::new(RefCell::new(val))),
+                            mutable: true,
+                        };
+                    }
+                    if matches!(type_node, BaseType::Address(_)) {
+                        val = match val {
+                            Value::Ref { target, .. } => Value::Ref {
                                 target,
                                 mutable: false,
+                            },
+                            other => {
+                                let target = self
+                                    .try_lvalue_target(value, frame.clone())
+                                    .unwrap_or(RefTarget::Slot(Rc::new(RefCell::new(other))));
+                                Value::Ref {
+                                    target,
+                                    mutable: false,
+                                }
                             }
-                        }
-                    };
-                }
+                        };
+                    }
                 }
                 // Non-`share` composite declarations copy lvalue sources
                 // deeply so nested wrappers own fresh field maps; rvalues
@@ -689,12 +786,7 @@ impl ValueInterpreter {
                 value,
                 ..
             }) => {
-                let value = self.eval_array_decl_value(
-                    type_node,
-                    length,
-                    value,
-                    frame.clone(),
-                )?;
+                let value = self.eval_array_decl_value(type_node, length, value, frame.clone())?;
                 Frame::define(&frame, name, value);
                 Ok(ControlFlow::Normal(Value::Void))
             }
@@ -724,7 +816,11 @@ impl ValueInterpreter {
                 // evaluated struct; `T name;` patterns take the field
                 // default when the struct lacks it.
                 let object = self.eval_owned(rhs, frame.clone())?.deref();
-                let Value::Struct { fields: object_fields, .. } = object else {
+                let Value::Struct {
+                    fields: object_fields,
+                    ..
+                } = object
+                else {
                     return Err(InterpreterError::new(
                         "object destructure requires a struct value",
                     ));
@@ -753,19 +849,48 @@ impl ValueInterpreter {
                     .map(|e| self.eval_expr(e, frame.clone()))
                     .transpose()?
                     .unwrap_or(Value::Void);
-                if matches!(
-                    self.current_return_type.as_ref(),
-                    Some(BaseType::Enum { .. } | BaseType::Blueprint { .. })
-                )
-                    && let Value::Enum { enum_name, .. } = &mut value
+                // Generic return types (`-> T`) resolve through the frame's
+                // generic bindings so `Option<T>`-typed returns restore the
+                // concrete `Option<int32>` name on enum/struct values.
+                let return_type = self.current_return_type.clone().map(|rt| {
+                    let name = rt.as_str();
+                    if !name.contains('<')
+                        && !name.contains("::")
+                        && let Some(bound) = Frame::get(&frame, &name)
+                        && let Value::Type(actual) = bound.deref()
+                    {
+                        return actual;
+                    }
+                    rt
+                });
+                // `-> str`/`-> ustr` returns decay `char[]` buffers to the
+                // scalar string representation like the native backends.
+                if let Some(rt) = return_type.as_ref()
+                    && matches!(rt, BaseType::Str | BaseType::UStr)
                 {
-                    *enum_name = self
-                        .current_return_type
+                    value = self.coerce_to_type(value, rt);
+                }
+                if matches!(
+                    return_type.as_ref(),
+                    Some(
+                        BaseType::Enum { .. }
+                            | BaseType::Blueprint { .. }
+                            | BaseType::Struct { .. }
+                    )
+                ) && let Value::Enum { enum_name, .. } = &mut value
+                {
+                    *enum_name = return_type
                         .as_ref()
                         .map(BaseType::as_str)
                         .unwrap_or_else(|| enum_name.clone());
                 }
-                if let Some(BaseType::Tuple(fields)) = self.current_return_type.as_ref() {
+                if let Value::Struct { type_name, .. } = &mut value
+                    && let Some(rt) = return_type.as_ref()
+                    && base_type_name(type_name) == base_type_name(&rt.as_str())
+                {
+                    *type_name = rt.as_str();
+                }
+                if let Some(BaseType::Tuple(fields)) = return_type.as_ref() {
                     let values = match value.deref() {
                         Value::Array(values) => Some(values.borrow().clone()),
                         Value::Tuple(values) => Some(values),
@@ -778,7 +903,10 @@ impl ValueInterpreter {
                             .iter()
                             .enumerate()
                             .map(|(index, (name, _))| {
-                                (name.clone().unwrap_or_else(|| format!("_{index}")), values[index].clone())
+                                (
+                                    name.clone().unwrap_or_else(|| format!("_{index}")),
+                                    values[index].clone(),
+                                )
                             })
                             .collect::<IndexMap<_, _>>();
                         let type_name = self
@@ -882,10 +1010,7 @@ impl ValueInterpreter {
                 let handle_name = op_to_handle(op);
                 let handle_name = handle_name.as_str();
                 if !handle_name.is_empty()
-                    && matches!(
-                        current.deref(),
-                        Value::Struct { .. } | Value::Enum { .. }
-                    )
+                    && matches!(current.deref(), Value::Struct { .. } | Value::Enum { .. })
                     && let Some(result) =
                         self.try_handle_call(&current, handle_name, vec![rhs.clone()])?
                 {
@@ -1058,8 +1183,16 @@ impl ValueInterpreter {
                         .get(property)
                         .cloned()
                         .unwrap_or(Value::Undefined);
-                    self.drop_single_value(old)?;
-                    rhs
+                    self.drop_single_value(old.clone())?;
+                    // `str` fields decay `char[]` buffers on assignment,
+                    // matching the declaration/parameter boundaries.
+                    if matches!(old.deref(), Value::Str(_))
+                        && matches!(rhs.deref(), Value::Array(_))
+                    {
+                        self.coerce_to_type(rhs, &BaseType::Str)
+                    } else {
+                        rhs
+                    }
                 } else {
                     let current = fields
                         .borrow()
@@ -1098,12 +1231,10 @@ impl ValueInterpreter {
                 let target_ref = target_ref.expect("lvalue target was checked above");
                 let current = target_ref.read().map_err(InterpreterError::new)?;
                 let handle_name = op_to_handle(op).as_str().to_string();
-                if op != "=" && !handle_name.is_empty()
-                    && let Some(result) = self.try_handle_call(
-                        &current,
-                        &handle_name,
-                        vec![rhs.clone()],
-                    )?
+                if op != "="
+                    && !handle_name.is_empty()
+                    && let Some(result) =
+                        self.try_handle_call(&current, &handle_name, vec![rhs.clone()])?
                     && matches!(current.deref(), Value::Struct { .. } | Value::Enum { .. })
                 {
                     if !matches!(result, Value::Void) {
@@ -1243,8 +1374,8 @@ impl ValueInterpreter {
                 // Pattern bindings copy payload storage when the subject
                 // is an lvalue (it stays alive after the arm runs);
                 // rvalue subjects move into the bindings.
-                let copy_bindings = Self::is_lvalue_expr(condition)
-                    && Self::is_composite_value(&subject);
+                let copy_bindings =
+                    Self::is_lvalue_expr(condition) && Self::is_composite_value(&subject);
                 for case in cases {
                     let Stmt::CaseStmt { option, body, .. } = case else {
                         continue;
@@ -1375,18 +1506,15 @@ impl ValueInterpreter {
                 let variant_name = property.as_str();
                 match subject.deref() {
                     Value::Enum {
-                        enum_name,
-                        variant,
-                        ..
+                        enum_name, variant, ..
                     } => Ok(base_type_name(&enum_name) == base_type_name(namespace)
                         && variant == variant_name),
-                    Value::Struct { type_name, .. } => Ok(
-                        base_type_name(&type_name) == variant_name
-                            && self.tables.enums.get(namespace).is_some_and(|decl| {
-                                matches!(decl, Decl::EnumDecl { variants, .. }
+                    Value::Struct { type_name, .. } => Ok(base_type_name(&type_name)
+                        == variant_name
+                        && self.tables.enums.get(namespace).is_some_and(|decl| {
+                            matches!(decl, Decl::EnumDecl { variants, .. }
                                     if variants.iter().any(|variant| variant.name == variant_name))
-                            }),
-                    ),
+                        })),
                     _ => Ok(false),
                 }
             }
@@ -1399,7 +1527,10 @@ impl ValueInterpreter {
                 Ok(subject.deref() == pattern_value.deref())
             }
             Expr::Call { callee, args, .. } => {
-                let variant_name = callee.as_str();
+                let variant_name = match &**callee {
+                    Expr::NamespaceAccess { property, .. } => property.as_str(),
+                    _ => callee.as_str(),
+                };
                 let Value::Enum {
                     enum_name,
                     variant,
@@ -1435,11 +1566,7 @@ impl ValueInterpreter {
                     return Ok(false);
                 };
                 let variant_name = property.as_str();
-                let Value::Struct {
-                    type_name,
-                    fields,
-                } = subject.deref()
-                else {
+                let Value::Struct { type_name, fields } = subject.deref() else {
                     return Ok(false);
                 };
                 if base_type_name(&type_name) != variant_name
@@ -1524,7 +1651,8 @@ impl ValueInterpreter {
         index: usize,
     ) -> Result<Option<Value>, InterpreterError> {
         let enum_name = base_type_name(type_name).to_string();
-        let Some(Decl::EnumDecl { variants, .. }) = self.tables.enums.get(&enum_name).cloned() else {
+        let Some(Decl::EnumDecl { variants, .. }) = self.tables.enums.get(&enum_name).cloned()
+        else {
             return Ok(None);
         };
         let mut next_discriminant = 0i128;
@@ -1594,7 +1722,8 @@ impl ValueInterpreter {
         variant_name: &str,
     ) -> Result<Option<Value>, InterpreterError> {
         let enum_name = base_type_name(type_name).to_string();
-        let Some(Decl::EnumDecl { variants, .. }) = self.tables.enums.get(&enum_name).cloned() else {
+        let Some(Decl::EnumDecl { variants, .. }) = self.tables.enums.get(&enum_name).cloned()
+        else {
             return Ok(None);
         };
         let Some((index, variant)) = variants
@@ -1746,35 +1875,33 @@ impl ValueInterpreter {
                     (candidates.len() == 1).then(|| candidates[0].clone())
                 });
                 let v = function_value
-                .map(Value::Function)
-                .or_else(|| {
-                    // Bare enum variant (`None`) constructs a payload-less
-                    // `Value::Enum`.
-                    self.enum_variant(name).map(|(enum_name, variant)| Value::Enum {
-                        enum_name,
-                        variant,
-                        payload: Vec::new(),
+                    .map(Value::Function)
+                    .or_else(|| {
+                        // Bare enum variant (`None`) constructs a payload-less
+                        // `Value::Enum`.
+                        self.enum_variant(name)
+                            .map(|(enum_name, variant)| Value::Enum {
+                                enum_name,
+                                variant,
+                                payload: Vec::new(),
+                            })
                     })
-                })
-                .or_else(|| {
-                    // Bare type names (`int32`, `Record`) evaluate to a
-                    // `type<T>` descriptor so `typeof(x) == T` comparisons
-                    // and `type t = typeof(x)` aliases work at runtime.
-                    let clean = base_type_name(name);
-                    if Self::is_primitive_type_name(clean)
-                        || self.tables.structs.contains_key(clean)
-                        || self.tables.blueprints.contains_key(clean)
-                        || self.tables.enums.contains_key(clean)
-                    {
-                        Some(Value::Type(BaseType::from_str(clean)))
-                    } else {
-                        None
-                    }
-                })
-                .ok_or_else(|| InterpreterError::new(format!("undefined name '{name}'")))?;
-                if std::env::var("FL_DEBUG_VM").is_ok() && name == "mr" {
-                    eprintln!("[vm] get mr -> {v:?}");
-                }
+                    .or_else(|| {
+                        // Bare type names (`int32`, `Record`) evaluate to a
+                        // `type<T>` descriptor so `typeof(x) == T` comparisons
+                        // and `type t = typeof(x)` aliases work at runtime.
+                        let clean = base_type_name(name);
+                        if Self::is_primitive_type_name(clean)
+                            || self.tables.structs.contains_key(clean)
+                            || self.tables.blueprints.contains_key(clean)
+                            || self.tables.enums.contains_key(clean)
+                        {
+                            Some(Value::Type(BaseType::from_str(clean)))
+                        } else {
+                            None
+                        }
+                    })
+                    .ok_or_else(|| InterpreterError::new(format!("undefined name '{name}'")))?;
                 Ok(v)
             }
             Expr::NamespaceAccess {
@@ -1881,18 +2008,16 @@ impl ValueInterpreter {
                             .ok_or_else(|| InterpreterError::new("pointer index out of bounds"))
                     }
                     other => match other.deref() {
-                        Value::Array(_) => {
-                            self.try_handle_call(&other, "index_access", idx_values.clone())?
-                                .ok_or_else(|| {
-                                    InterpreterError::new("array has no index_access result")
-                                })
-                        }
-                        Value::Str(_) => {
-                            self.try_handle_call(&other, "index_access", idx_values.clone())?
-                                .ok_or_else(|| {
-                                    InterpreterError::new("string has no index_access result")
-                                })
-                        }
+                        Value::Array(_) => self
+                            .try_handle_call(&other, "index_access", idx_values.clone())?
+                            .ok_or_else(|| {
+                                InterpreterError::new("array has no index_access result")
+                            }),
+                        Value::Str(_) => self
+                            .try_handle_call(&other, "index_access", idx_values.clone())?
+                            .ok_or_else(|| {
+                                InterpreterError::new("string has no index_access result")
+                            }),
                         deref_value => {
                             // Handle-first: structs/enums implementing
                             // `index_access` dispatch to user code with
@@ -1904,11 +2029,9 @@ impl ValueInterpreter {
                             )? {
                                 return Ok(result);
                             }
-                            Err(InterpreterError::new(
-                                format!(
-                                    "index access requires an array, pointer, string, or a type implementing 'handle fn index_access()'; got {deref_value:?} while indexing {object:?}"
-                                ),
-                            ))
+                            Err(InterpreterError::new(format!(
+                                "index access requires an array, pointer, string, or a type implementing 'handle fn index_access()'; got {deref_value:?} while indexing {object:?}"
+                            )))
                         }
                     },
                 }
@@ -1933,7 +2056,9 @@ impl ValueInterpreter {
                     match value {
                         Value::Ref { target, .. } => target.read().map_err(InterpreterError::new),
                         other => {
-                            if let Some(value) = self.try_handle_call(&other, "deref", Vec::new())? {
+                            if let Some(value) =
+                                self.try_handle_call(&other, "deref", Vec::new())?
+                            {
                                 return Ok(value.deref());
                             }
                             if let Value::Struct { fields, .. } = other.deref()
@@ -2001,23 +2126,21 @@ impl ValueInterpreter {
                 statements,
                 final_expr,
             } => self.eval_block_expr(statements, final_expr.as_deref(), frame),
-            Expr::InPlaceBlock { body } => {
-                match self.eval_block(body, Frame::child(&frame))? {
-                    ControlFlow::Normal(value) => Ok(value),
-                    ControlFlow::Return(_) => Err(InterpreterError::new(
-                        "return cannot escape from an in-place expression",
-                    )),
-                    ControlFlow::Break => Err(InterpreterError::new(
-                        "break cannot escape from an in-place expression",
-                    )),
-                    ControlFlow::Continue => Err(InterpreterError::new(
-                        "continue cannot escape from an in-place expression",
-                    )),
-                    ControlFlow::Throw(value) => Err(InterpreterError::new(format!(
-                        "uncaught exception: {value}"
-                    ))),
-                }
-            }
+            Expr::InPlaceBlock { body } => match self.eval_block(body, Frame::child(&frame))? {
+                ControlFlow::Normal(value) => Ok(value),
+                ControlFlow::Return(_) => Err(InterpreterError::new(
+                    "return cannot escape from an in-place expression",
+                )),
+                ControlFlow::Break => Err(InterpreterError::new(
+                    "break cannot escape from an in-place expression",
+                )),
+                ControlFlow::Continue => Err(InterpreterError::new(
+                    "continue cannot escape from an in-place expression",
+                )),
+                ControlFlow::Throw(value) => Err(InterpreterError::new(format!(
+                    "uncaught exception: {value}"
+                ))),
+            },
             Expr::ForeignBlock { kind, chunks } => match kind {
                 ForeignKind::Safe | ForeignKind::Raw => {
                     let mut output = String::new();
@@ -2040,7 +2163,10 @@ impl ValueInterpreter {
                 )),
             },
             Expr::Call { callee, args, .. } => {
-                if let Expr::NamespaceAccess { namespace, property } = &**callee
+                if let Expr::NamespaceAccess {
+                    namespace,
+                    property,
+                } = &**callee
                     && namespace == "@sys"
                     && matches!(&**property, Expr::Identifier(name) if name == "exit")
                 {
@@ -2059,6 +2185,56 @@ impl ValueInterpreter {
                     };
                     return Err(InterpreterError::exit(code));
                 }
+                // `@sys::name(...)` lowers to the `fast_name` C runtime helper
+                // on native backends; route it through the same clib/io.h FFI
+                // boundary here.
+                if let Expr::NamespaceAccess {
+                    namespace,
+                    property,
+                } = &**callee
+                    && namespace == "@sys"
+                    && let Expr::Identifier(member) = &**property
+                {
+                    let signature = match member.as_str() {
+                        "alloc" => FfiSignature {
+                            args: vec![FfiType::U64],
+                            result: FfiType::Opaque,
+                        },
+                        "free" => FfiSignature {
+                            args: vec![FfiType::Opaque],
+                            result: FfiType::Void,
+                        },
+                        "open" => FfiSignature {
+                            args: vec![FfiType::String, FfiType::I64, FfiType::I64],
+                            result: FfiType::I64,
+                        },
+                        "close" => FfiSignature {
+                            args: vec![FfiType::I64],
+                            result: FfiType::I64,
+                        },
+                        "read" | "write" => FfiSignature {
+                            args: vec![
+                                FfiType::I64,
+                                FfiType::Opaque,
+                                FfiType::U64,
+                            ],
+                            result: FfiType::U64,
+                        },
+                        _ => {
+                            return Err(InterpreterError::unsupported(format!(
+                                "interpreter does not support @sys::{member}"
+                            )));
+                        }
+                    };
+                    let values = self.eval_call_args(args, frame.clone(), true)?;
+                    let library = Self::resolve_ffi_library(Some("clib/io.h"))?;
+                    return self.ffi.call(
+                        library,
+                        format!("fast_{member}").as_bytes(),
+                        &signature,
+                        &values,
+                    );
+                }
                 if let Expr::IndexAccess { object, indices } = &**callee
                     && let Some(index_expr) = indices.first()
                 {
@@ -2071,25 +2247,30 @@ impl ValueInterpreter {
                             .contains_key(base_type_name(&enum_type_name))
                         {
                             let index = self.eval_expr(index_expr, frame.clone())?;
-                            let selected = match index.deref() {
-                                Value::Str(tag) => self
-                                    .enum_variant_for_tag(&enum_type_name, &tag),
+                            let index = index.deref();
+                            let index = if matches!(index, Value::Array(_))
+                                && index.is_string_array()
+                            {
+                                Value::Str(index.as_string())
+                            } else {
+                                index
+                            };
+                            let selected = match index {
+                                Value::Str(tag) => self.enum_variant_for_tag(&enum_type_name, &tag),
                                 Value::Int(_) | Value::UInt(_) => {
                                     let index = Self::value_to_usize(&index).ok_or_else(|| {
                                         InterpreterError::new(
                                             "enum type index must be a non-negative integer",
                                         )
                                     })?;
-                                    self.enum_variant_at(&enum_type_name, index)?
-                                        .and_then(|value| match value {
+                                    self.enum_variant_at(&enum_type_name, index)?.and_then(
+                                        |value| match value {
                                             Value::Enum { variant, .. } => self
-                                                .enum_variant_payload(
-                                                    &enum_type_name,
-                                                    &variant,
-                                                )
+                                                .enum_variant_payload(&enum_type_name, &variant)
                                                 .map(|payload| (variant, payload)),
                                             _ => None,
-                                        })
+                                        },
+                                    )
                                 }
                                 _ => None,
                             };
@@ -2145,9 +2326,6 @@ impl ValueInterpreter {
                 // `obj.method(args)` — instance method dispatch. The object
                 // value's type name resolves `Type::method` in the tables.
                 if let Expr::PropertyAccess { object, property } = &**callee {
-                    if std::env::var("FL_DEBUG_VM").is_ok() {
-                        eprintln!("[vm] method call expr: {expr:?}");
-                    }
                     let object_value = self.eval_expr(object, frame.clone())?;
                     let values = self.eval_call_args(args, frame.clone(), true)?;
                     return self.call_method_value(&object_value, property, values);
@@ -2163,16 +2341,11 @@ impl ValueInterpreter {
                     // handle with the stored arguments.
                     if matches!(callee_deref, Value::Struct { .. } | Value::Enum { .. }) {
                         let values = self.eval_call_args(args, frame.clone(), true)?;
-                        if let Some(result) =
-                            self.try_handle_call(&callee_deref, "call", values)?
-                        {
+                        if let Some(result) = self.try_handle_call(&callee_deref, "call", values)? {
                             return Ok(result);
                         }
                     }
-                    if matches!(
-                        callee_deref,
-                        Value::Function(_) | Value::NativeFn(_)
-                    ) {
+                    if matches!(callee_deref, Value::Function(_) | Value::NativeFn(_)) {
                         // Native callees never drop parameters, so their
                         // arguments stay un-copied; `Value::Function`
                         // (lambda/parameter) binds by value.
@@ -2181,22 +2354,19 @@ impl ValueInterpreter {
                         match callee_deref {
                             Value::Function(function) => {
                                 return match self.invoke_function(function, None, values)? {
-                                    ControlFlow::Normal(value)
-                                    | ControlFlow::Return(value) => Ok(value),
-                                    ControlFlow::Throw(value) => Err(
-                                        InterpreterError::new(format!(
-                                            "uncaught exception: {value}"
-                                        )),
-                                    ),
+                                    ControlFlow::Normal(value) | ControlFlow::Return(value) => {
+                                        Ok(value)
+                                    }
+                                    ControlFlow::Throw(value) => Err(InterpreterError::new(
+                                        format!("uncaught exception: {value}"),
+                                    )),
                                     ControlFlow::Break | ControlFlow::Continue => {
-                                        Err(InterpreterError::new(
-                                            "loop control escaped function",
-                                        ))
+                                        Err(InterpreterError::new("loop control escaped function"))
                                     }
                                 };
                             }
                             Value::NativeFn(native) => {
-                                return self.call_named(&native, values);
+                                return self.call_named(&native, values, frame.clone());
                             }
                             _ => unreachable!(),
                         }
@@ -2230,6 +2400,28 @@ impl ValueInterpreter {
                         return self.construct_struct(type_name, args, frame);
                     }
                 }
+                // `Enum::Variant(args)` qualified enum constructor.
+                if let Expr::NamespaceAccess {
+                    namespace,
+                    property,
+                } = &**callee
+                    && let Expr::Identifier(variant_name) = &**property
+                    && self
+                        .tables
+                        .enums
+                        .get(base_type_name(namespace))
+                        .is_some_and(|decl| matches!(decl, Decl::EnumDecl { variants, .. } if variants.iter().any(|variant| variant.name == *variant_name)))
+                {
+                    let mut payload = Vec::new();
+                    for arg in args {
+                        payload.push(self.store_container_value(arg, frame.clone())?);
+                    }
+                    return Ok(Value::Enum {
+                        enum_name: namespace.clone(),
+                        variant: variant_name.clone(),
+                        payload,
+                    });
+                }
                 let name = match &**callee {
                     Expr::Identifier(name) => name.clone(),
                     Expr::NamespaceAccess {
@@ -2247,21 +2439,20 @@ impl ValueInterpreter {
                         return match callee_value.deref() {
                             Value::Function(function) => {
                                 match self.invoke_function(function, None, values)? {
-                                    ControlFlow::Normal(value)
-                                    | ControlFlow::Return(value) => Ok(value),
-                                    ControlFlow::Throw(value) => Err(
-                                        InterpreterError::new(format!(
-                                            "uncaught exception: {value}"
-                                        )),
-                                    ),
-                                    ControlFlow::Break | ControlFlow::Continue => Err(
-                                        InterpreterError::new(
-                                            "loop control escaped function",
-                                        ),
-                                    ),
+                                    ControlFlow::Normal(value) | ControlFlow::Return(value) => {
+                                        Ok(value)
+                                    }
+                                    ControlFlow::Throw(value) => Err(InterpreterError::new(
+                                        format!("uncaught exception: {value}"),
+                                    )),
+                                    ControlFlow::Break | ControlFlow::Continue => {
+                                        Err(InterpreterError::new("loop control escaped function"))
+                                    }
                                 }
                             }
-                            Value::NativeFn(native) => self.call_named(&native, values),
+                            Value::NativeFn(native) => {
+                                self.call_named(&native, values, frame.clone())
+                            }
                             other => Err(InterpreterError::new(format!(
                                 "value of type '{}' is not callable",
                                 Self::value_kind_name(&other)
@@ -2269,12 +2460,25 @@ impl ValueInterpreter {
                         };
                     }
                 };
-                // Native intrinsics never drop parameters; user/module
-                // functions bind arguments by value.
-                let owned = crate::middle_end::interpreter::resolve_native_intrinsic(&name)
-                    .is_none();
+                // Native intrinsics and `extern` declarations never drop
+                // parameters; user/module functions bind arguments by
+                // value. Externs additionally need shared array storage so
+                // FFI write-backs (e.g. `net::read` into a `char[]`) reach
+                // the caller's buffer instead of a deep copy.
+                let is_extern = self
+                    .tables
+                    .extern_functions
+                    .contains_key(&name)
+                    || name
+                        .rsplit_once("::")
+                        .is_some_and(|(_, local)| {
+                            self.tables.extern_functions.contains_key(local)
+                        });
+                let owned =
+                    crate::middle_end::interpreter::resolve_native_intrinsic(&name).is_none()
+                        && !is_extern;
                 let values = self.eval_call_args(args, frame.clone(), owned)?;
-                self.call_named(&name, values)
+                self.call_named(&name, values, frame)
             }
             Expr::HandleCall {
                 object,
@@ -2292,6 +2496,7 @@ impl ValueInterpreter {
                 ..
             } => Ok(Value::Function(FunctionValue {
                 name: "<lambda>".to_string(),
+                namespace: self.call_namespaces.last().cloned().flatten(),
                 generics: Vec::new(),
                 params: params.clone(),
                 body: body.clone(),
@@ -2303,7 +2508,8 @@ impl ValueInterpreter {
             Expr::Cast { expr, target_type } => {
                 let mut value = self.eval_expr(expr, frame.clone())?;
                 let source_type = match value.deref() {
-                    Value::Struct { type_name, .. } | Value::Enum {
+                    Value::Struct { type_name, .. }
+                    | Value::Enum {
                         enum_name: type_name,
                         ..
                     } => Some(type_name),
@@ -2315,11 +2521,7 @@ impl ValueInterpreter {
                     let generic_frame = Frame::child(&frame);
                     for generic in &function.generics {
                         if let BaseType::GenericParam(name) = generic {
-                            Frame::define(
-                                &generic_frame,
-                                name,
-                                Value::Type(target_type.clone()),
-                            );
+                            Frame::define(&generic_frame, name, Value::Type(target_type.clone()));
                             if let Some((_, name)) = name.rsplit_once("::") {
                                 Frame::define(
                                     &generic_frame,
@@ -2335,9 +2537,9 @@ impl ValueInterpreter {
                         ControlFlow::Throw(value) => Err(InterpreterError::new(format!(
                             "uncaught exception in cast handle: {value}"
                         ))),
-                        ControlFlow::Break | ControlFlow::Continue => Err(
-                            InterpreterError::new("loop control escaped a cast handle"),
-                        ),
+                        ControlFlow::Break | ControlFlow::Continue => {
+                            Err(InterpreterError::new("loop control escaped a cast handle"))
+                        }
                     };
                 }
                 if self.is_share_typed(target_type)
@@ -2357,12 +2559,9 @@ impl ValueInterpreter {
                         | BaseType::USize
                         | BaseType::Float(_)
                 ) && let Value::Enum {
-                    enum_name,
-                    variant,
-                    ..
+                    enum_name, variant, ..
                 } = value.deref()
-                    && let Some(discriminant) =
-                        self.enum_discriminant(&enum_name, &variant)?
+                    && let Some(discriminant) = self.enum_discriminant(&enum_name, &variant)?
                 {
                     return Ok(self.coerce_to_type(discriminant, target_type));
                 }
@@ -2518,7 +2717,10 @@ impl ValueInterpreter {
                 .chain(protected_block.iter())
             {
                 if let Decl::VarDecl {
-                    name, type_node, value, ..
+                    name,
+                    type_node,
+                    value,
+                    ..
                 } = field_decl
                 {
                     // `T field;` carries `Default(None)` — materialize the
@@ -2541,12 +2743,8 @@ impl ValueInterpreter {
                     ..
                 } = field_decl
                 {
-                    let field_value = self.eval_array_decl_value(
-                        type_node,
-                        length,
-                        value,
-                        frame.clone(),
-                    )?;
+                    let field_value =
+                        self.eval_array_decl_value(type_node, length, value, frame.clone())?;
                     fields.insert(name.clone(), field_value);
                 }
             }
@@ -2622,7 +2820,11 @@ impl ValueInterpreter {
         frame: EnvFrame,
     ) -> Result<Value, InterpreterError> {
         if !matches!(value, Expr::Default(None)) {
-            return self.eval_expr(value, frame);
+            let result = self.eval_expr(value, frame.clone())?;
+            if Self::is_lvalue_expr(value) && Self::is_composite_value(&result) {
+                return self.share_copy_deep(result, &frame);
+            }
+            return Ok(result);
         }
         let length = if matches!(length, Expr::Default(None)) {
             0
@@ -2819,7 +3021,9 @@ impl ValueInterpreter {
     }
 
     fn resolve_ffi_library(header: Option<&str>) -> Result<String, InterpreterError> {
-        let Some(header) = header else { return Ok(String::new()) };
+        let Some(header) = header else {
+            return Ok(String::new());
+        };
         [
             std::path::PathBuf::from(header),
             std::path::PathBuf::from("src/std").join(header),
@@ -2830,13 +3034,91 @@ impl ValueInterpreter {
         .or_else(|| {
             // System headers are compile-time declarations; their symbols
             // are resolved from the host process/runtime by FfiRegistry.
-            (std::path::Path::new(header).extension().and_then(|ext| ext.to_str()) == Some("h"))
-                .then(String::new)
+            (std::path::Path::new(header)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                == Some("h"))
+            .then(String::new)
         })
-        .ok_or_else(|| InterpreterError::unsupported(format!("interpreter cannot resolve extern C header '{header}'")))
+        .ok_or_else(|| {
+            InterpreterError::unsupported(format!(
+                "interpreter cannot resolve extern C header '{header}'"
+            ))
+        })
     }
 
-    fn call_named(&mut self, name: &str, args: Vec<Value>) -> Result<Value, InterpreterError> {
+    /// `fast_thread_spawn(action)`: run the lama closure on a fresh
+    /// interpreter inside a real OS thread (the C++ template path cannot
+    /// accept a VM function value). Returns a 1-based handle index.
+    fn native_thread_spawn(&mut self, args: &[Value]) -> Result<Value, InterpreterError> {
+        let Some(Value::Function(mut function)) = args.first().map(Value::deref) else {
+            return Err(InterpreterError::unsupported(
+                "interpreter thread::spawn requires a function value",
+            ));
+        };
+        // Captured environments are `Rc`-based and cannot cross threads.
+        // Reject closures that actually reference captured locals instead of
+        // silently dropping their values. Capture-free closures may keep an
+        // unused frame reference, which is cleared below after the check.
+        if self.closure_captures_locals(&function) {
+            return Err(InterpreterError::new(
+                "interpreter cannot send a closure that captures local variables across threads yet",
+            ));
+        }
+        function.closure_env = None;
+        let function = SendFunction(function);
+        let main_ast = self.main_ast.clone();
+        let module_asts = self.module_asts.clone();
+        let handle = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || Self::run_spawned_thread(function, main_ast, module_asts))
+            .map_err(|error| {
+                InterpreterError::new(format!("failed to spawn interpreter thread: {error}"))
+            })?;
+        self.threads.push(handle);
+        Ok(Value::UInt(self.threads.len() as u128))
+    }
+
+    /// `fast_thread_join(handle)`: waits for a spawned interpreter thread.
+    fn native_thread_join(&mut self, args: &[Value]) -> Result<Value, InterpreterError> {
+        let index = args
+            .first()
+            .and_then(|value| match value.deref() {
+                Value::UInt(n) => usize::try_from(n).ok(),
+                Value::Int(n) => usize::try_from(n).ok(),
+                _ => None,
+            })
+            .ok_or_else(|| InterpreterError::new("thread join requires a handle"))?;
+        if index == 0 || index > self.threads.len() {
+            return Err(InterpreterError::new("invalid interpreter thread handle"));
+        }
+        let handle = self.threads.remove(index - 1);
+        match handle.join() {
+            Ok(()) => Ok(Value::Int(0)),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    /// Entry point for `thread::spawn`: runs the closure on a fresh
+    /// interpreter with its own AST tables and root frame.
+    fn run_spawned_thread(
+        function: SendFunction,
+        main_ast: Vec<Stmt>,
+        module_asts: Vec<(String, Vec<Stmt>)>,
+    ) {
+        let mut vm = ValueInterpreter::new(&main_ast, &module_asts);
+        let result = vm.call_function(function.0, Vec::new());
+        if let Err(error) = result {
+            eprintln!("interpreter thread failed: {}", error.message);
+        }
+    }
+
+    fn call_named(
+        &mut self,
+        name: &str,
+        args: Vec<Value>,
+        frame: EnvFrame,
+    ) -> Result<Value, InterpreterError> {
         // Compile-time intrinsics that remain meaningful at runtime:
         // `typeof` yields a `type<T>` descriptor, `sizeof` its byte size.
         let intrinsic_name = name
@@ -2870,20 +3152,28 @@ impl ValueInterpreter {
         match crate::middle_end::interpreter::resolve_native_intrinsic(name) {
             Some(
                 crate::middle_end::interpreter::NativeIntrinsic::Print
-                | crate::middle_end::interpreter::NativeIntrinsic::Println,
+                | crate::middle_end::interpreter::NativeIntrinsic::Println
+                | crate::middle_end::interpreter::NativeIntrinsic::Eprint
+                | crate::middle_end::interpreter::NativeIntrinsic::Eprintln,
             ) => {
                 let mut parts = Vec::with_capacity(args.len());
                 for arg in &args {
                     parts.push(self.printable_string(arg)?);
                 }
                 let text = parts.join("");
-                if matches!(
-                    crate::middle_end::interpreter::resolve_native_intrinsic(name),
-                    Some(crate::middle_end::interpreter::NativeIntrinsic::Println)
-                ) {
-                    println!("{text}");
-                } else {
-                    print!("{text}");
+                match crate::middle_end::interpreter::resolve_native_intrinsic(name) {
+                    Some(crate::middle_end::interpreter::NativeIntrinsic::Println) => {
+                        println!("{text}");
+                    }
+                    Some(crate::middle_end::interpreter::NativeIntrinsic::Eprint) => {
+                        crate::middle_end::interpreter::write_stderr_colored(&text, false);
+                    }
+                    Some(crate::middle_end::interpreter::NativeIntrinsic::Eprintln) => {
+                        crate::middle_end::interpreter::write_stderr_colored(&text, true);
+                    }
+                    _ => {
+                        print!("{text}");
+                    }
                 }
                 return Ok(Value::Void);
             }
@@ -2915,28 +3205,56 @@ impl ValueInterpreter {
                 };
             }
             Some(crate::middle_end::interpreter::NativeIntrinsic::MathPow) => {
-                let base = args.first().map(Value::as_string).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-                let exponent = args.get(1).map(Value::as_string).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let base = args
+                    .first()
+                    .map(Value::as_string)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let exponent = args
+                    .get(1)
+                    .map(Value::as_string)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
                 return Ok(Value::Float(base.powf(exponent)));
             }
             Some(crate::middle_end::interpreter::NativeIntrinsic::MathSin) => {
-                let value = args.first().map(Value::as_string).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let value = args
+                    .first()
+                    .map(Value::as_string)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
                 return Ok(Value::Float(value.sin()));
             }
             Some(crate::middle_end::interpreter::NativeIntrinsic::MathCos) => {
-                let value = args.first().map(Value::as_string).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let value = args
+                    .first()
+                    .map(Value::as_string)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
                 return Ok(Value::Float(value.cos()));
             }
             Some(crate::middle_end::interpreter::NativeIntrinsic::MathTan) => {
-                let value = args.first().map(Value::as_string).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let value = args
+                    .first()
+                    .map(Value::as_string)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
                 return Ok(Value::Float(value.tan()));
             }
             Some(crate::middle_end::interpreter::NativeIntrinsic::MathFloor) => {
-                let value = args.first().map(Value::as_string).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let value = args
+                    .first()
+                    .map(Value::as_string)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
                 return Ok(Value::Float(value.floor()));
             }
             Some(crate::middle_end::interpreter::NativeIntrinsic::MathCeil) => {
-                let value = args.first().map(Value::as_string).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let value = args
+                    .first()
+                    .map(Value::as_string)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
                 return Ok(Value::Float(value.ceil()));
             }
             Some(crate::middle_end::interpreter::NativeIntrinsic::FsRead) => {
@@ -3085,6 +3403,14 @@ impl ValueInterpreter {
                 .into_iter()
                 .find(|candidate| candidate.params.len() == args.len())
         {
+            // `fast_thread_spawn`/`fast_thread_join` are C++-only templates in
+            // clib/thread.h: a lama closure cannot be a C callback. Run the
+            // closure on a fresh interpreter inside a real OS thread instead.
+            match external.symbol.as_str() {
+                "fast_thread_spawn" => return self.native_thread_spawn(&args),
+                "fast_thread_join" => return self.native_thread_join(&args),
+                _ => {}
+            }
             let library = Self::resolve_ffi_library(external.library.as_deref())?;
             let signature = FfiSignature {
                 args: external.params.iter().map(Self::ffi_type).collect(),
@@ -3101,7 +3427,10 @@ impl ValueInterpreter {
                 let mut ordered_fields: Vec<_> = fields.iter().collect();
                 ordered_fields.sort_by_key(|(field_name, field_type)| {
                     let kind = match field_type {
-                        BaseType::Int(_) | BaseType::UInt(_) | BaseType::ISize | BaseType::USize => 0,
+                        BaseType::Int(_)
+                        | BaseType::UInt(_)
+                        | BaseType::ISize
+                        | BaseType::USize => 0,
                         BaseType::Float(_) => 1,
                         _ => 2,
                     };
@@ -3123,7 +3452,10 @@ impl ValueInterpreter {
                         .position(compatible)
                         .map(|position| remaining.remove(position))
                         .or_else(|| values.get(index).cloned())
-                        .unwrap_or_else(|| self.eval_default(field_type, self.root.clone()).unwrap_or(Value::Undefined));
+                        .unwrap_or_else(|| {
+                            self.eval_default(field_type, self.root.clone())
+                                .unwrap_or(Value::Undefined)
+                        });
                     output.insert(field_name.clone(), field_value);
                 }
                 return Ok(Value::Struct {
@@ -3142,11 +3474,23 @@ impl ValueInterpreter {
             name.rsplit_once("::")
                 .and_then(|(_, local)| self.pick_function(local, &args))
         });
+        let mut init_receiver = None;
         let function = function.or_else(|| {
             // `Type::method(args)` static dispatch: the method tables
             // key impl/static-block functions as `Type::method`.
             name.rsplit_once("::")
-                .and_then(|(ty, method)| self.pick_method(ty, method, &args))
+                .and_then(|(ty, method)| {
+                    self.pick_method(ty, method, &args).map(|function| {
+                        // `Type::init(args)` is the constructor convention:
+                        // bind a default-constructed instance as `this` so
+                        // field writes inside `init` have a receiver.
+                        if method == "init" {
+                            init_receiver =
+                                self.construct_struct(ty, &[], frame.clone()).ok();
+                        }
+                        function
+                    })
+                })
         });
         let Some(function) = function else {
             // `extern fn puts(char[])` — body-less libc prototypes have no
@@ -3162,7 +3506,11 @@ impl ValueInterpreter {
                 "function '{name}' is not available in the interpreter"
             )));
         };
-        match self.call_function(function, args)? {
+        let flow = match init_receiver {
+            Some(instance) => self.invoke_function(function, Some(instance), args)?,
+            None => self.call_function(function, args)?,
+        };
+        match flow {
             ControlFlow::Normal(value) | ControlFlow::Return(value) => Ok(value),
             ControlFlow::Throw(value) => Err(InterpreterError::new(format!(
                 "uncaught exception: {value}"
@@ -3238,27 +3586,36 @@ impl ValueInterpreter {
             {
                 0
             }
+            // `char[]` buffers decay to `str` at call boundaries, matching
+            // the `char[] -> str` coercion applied at declarations/returns.
+            (Value::Array(_), BaseType::Str | BaseType::UStr) => 1,
             (Value::Array(_), BaseType::Array { .. }) => 0,
             (
                 Value::Function(_),
                 BaseType::Function { .. } | BaseType::Lambda { .. } | BaseType::Fn { .. },
             ) => 0,
             (_, BaseType::GenericParam(_)) => 2,
-            (_, BaseType::Unknown) => 2,
+            (_, BaseType::Unknown | BaseType::Auto) => 2,
             (Value::Iterator { .. }, BaseType::Blueprint { name, .. })
                 if base_type_name(name) == "iterator" =>
             {
                 0
             }
             (Value::Struct { type_name, .. }, BaseType::Struct { name, .. })
-            | (Value::Enum {
-                enum_name: type_name,
-                ..
-            }, BaseType::Enum { name, .. })
-            | (Value::Enum {
-                enum_name: type_name,
-                ..
-            }, BaseType::Blueprint { name, .. })
+            | (
+                Value::Enum {
+                    enum_name: type_name,
+                    ..
+                },
+                BaseType::Enum { name, .. },
+            )
+            | (
+                Value::Enum {
+                    enum_name: type_name,
+                    ..
+                },
+                BaseType::Blueprint { name, .. },
+            )
             | (Value::Struct { type_name, .. }, BaseType::Blueprint { name, .. })
             | (Value::Struct { type_name, .. }, BaseType::Enum { name, .. }) => {
                 if base_type_name(type_name) == base_type_name(name) {
@@ -3267,20 +3624,18 @@ impl ValueInterpreter {
                     3
                 }
             }
+            // Pointer-typed slots (`void*` handles, `T*`) carry integer
+            // stand-ins in the VM (`thread` handles, FFI results).
+            (
+                Value::Int(_) | Value::UInt(_) | Value::Undefined,
+                BaseType::RawPointer(_) | BaseType::Address(_),
+            ) => 1,
             // Scalar conversions the native call boundary performs:
             // char <-> any numeric, int/uint <-> float, sign widening.
-            (v, BaseType::Int(_) | BaseType::ISize)
-                if matches!(v, Value::Char(_) | Value::UInt(_)) =>
-            {
-                1
-            }
-            (v, BaseType::UInt(_) | BaseType::USize)
-                if matches!(v, Value::Char(_) | Value::Int(_)) =>
-            {
-                1
-            }
-            (v, BaseType::Float(_)) if numeric(v) => 1,
-            (v, BaseType::Char | BaseType::UChar) if matches!(v, Value::Int(_)) => 1,
+            (Value::Char(_) | Value::UInt(_), BaseType::Int(_) | BaseType::ISize) => 1,
+            (Value::Char(_) | Value::Int(_), BaseType::UInt(_) | BaseType::USize) => 1,
+            (Value::Int(_) | Value::UInt(_) | Value::Char(_), BaseType::Float(_)) => 1,
+            (Value::Int(_), BaseType::Char | BaseType::UChar) => 1,
             (Value::Undefined, _) => 1,
             _ if numeric(&deref)
                 && matches!(
@@ -3365,6 +3720,20 @@ impl ValueInterpreter {
             .get(name)
             .map(String::as_str)
             .unwrap_or(name);
+        // Unqualified calls inside a namespaced function resolve against
+        // that namespace first (e.g. `helper()` inside `other_mod` must not
+        // bind to `probe_mod`'s private `helper`).
+        if !target.contains("::")
+            && let Some(namespace) = self.call_namespaces.last().and_then(|n| n.as_deref())
+        {
+            let qualified = format!("{namespace}::{target}");
+            if let Some(function) = Self::pick_overload(
+                self.tables.functions_named(&qualified).iter().cloned(),
+                args,
+            ) {
+                return Some(function);
+            }
+        }
         Self::pick_overload(self.tables.functions_named(target).iter().cloned(), args)
     }
 
@@ -3380,10 +3749,7 @@ impl ValueInterpreter {
         } else {
             method_name
         };
-        Self::pick_overload(
-            self.tables.methods_named(type_name, method_name),
-            args,
-        )
+        Self::pick_overload(self.tables.methods_named(type_name, method_name), args)
     }
 
     /// Numeric kinds eligible for mixed-type arithmetic promotion.
@@ -3399,6 +3765,37 @@ impl ValueInterpreter {
             value,
             Value::Int(_) | Value::UInt(_) | Value::Float(_) | Value::Bool(_) | Value::Char(_)
         )
+    }
+
+    fn array_element_type_name(value: &Value) -> String {
+        match value.deref() {
+            Value::Int(_) => "int32".to_string(),
+            Value::UInt(_) => "uint32".to_string(),
+            Value::Float(_) => "float64".to_string(),
+            Value::Bool(_) => "bool".to_string(),
+            Value::Char(_) => "char".to_string(),
+            Value::Str(_) => "str".to_string(),
+            Value::Struct { type_name, .. } => base_type_name(type_name.as_str()).to_string(),
+            Value::Enum { enum_name, .. } => base_type_name(enum_name.as_str()).to_string(),
+            Value::Array(items) => {
+                let inner = items
+                    .borrow()
+                    .first()
+                    .map(Self::array_element_type_name)
+                    .unwrap_or_else(|| "unknown".to_string());
+                format!("array<{}>", inner)
+            }
+            _ => "unknown".to_string(),
+        }
+    }
+
+    fn array_receiver_type(items: &Rc<RefCell<Vec<Value>>>) -> String {
+        let elem = items
+            .borrow()
+            .first()
+            .map(Self::array_element_type_name)
+            .unwrap_or_else(|| "unknown".to_string());
+        format!("array<{}>", elem)
     }
 
     fn value_kind_name(value: &Value) -> &'static str {
@@ -3488,12 +3885,12 @@ impl ValueInterpreter {
                 let Some(function) = self.pick_method(type_name, handle_name, &args) else {
                     return Ok(None);
                 };
-                return self.invoke_handle_result(function, deref.clone(), args);
+                self.invoke_handle_result(function, deref.clone(), args)
             }
             Value::Array(items) => match handle_name {
                 "index_access" => {
-                    if let Some(function) =
-                        self.pick_method("array", handle_name, &args)
+                    let array_type = Self::array_receiver_type(items);
+                    if let Some(function) = self.pick_method(&array_type, handle_name, &args)
                         && !self.active_handles.contains(&function.name)
                     {
                         return self.invoke_handle_result(function, deref.clone(), args);
@@ -3518,15 +3915,12 @@ impl ValueInterpreter {
                     }
                     Ok(Some(Value::Void))
                 }
-                "pop" => Ok(Some(
-                    items.borrow_mut().pop().unwrap_or(Value::Undefined),
-                )),
+                "pop" => Ok(Some(items.borrow_mut().pop().unwrap_or(Value::Undefined))),
                 _ => {
-                    // `impl array<T>` methods (`is_empty`, `first`, `map`,
+                    // `impl<T> T[]` methods (`is_empty`, `first`, `map`,
                     // `slice`, ...) dispatch with `this` bound to the array.
-                    let Some(function) =
-                        self.pick_method("array", handle_name, &args)
-                    else {
+                    let array_type = Self::array_receiver_type(items);
+                    let Some(function) = self.pick_method(&array_type, handle_name, &args) else {
                         return Ok(None);
                     };
                     self.invoke_handle_result(function, deref.clone(), args)
@@ -3557,55 +3951,55 @@ impl ValueInterpreter {
             },
             Value::Str(s) => {
                 match handle_name {
-                "index_access" => {
-                    if let Some(function) = self.pick_method("str", handle_name, &args)
-                        && !self.active_handles.contains(&function.name)
-                    {
-                        return self.invoke_handle_result(function, deref.clone(), args);
+                    "index_access" => {
+                        if let Some(function) = self.pick_method("str", handle_name, &args)
+                            && !self.active_handles.contains(&function.name)
+                        {
+                            return self.invoke_handle_result(function, deref.clone(), args);
+                        }
+                        let idx = args.first().and_then(Self::value_to_usize).ok_or_else(|| {
+                            InterpreterError::new("index_access requires an integer index")
+                        })?;
+                        s.chars()
+                            .nth(idx)
+                            .map(Value::Char)
+                            .map(Some)
+                            .ok_or_else(|| {
+                                InterpreterError::new(format!("string index {idx} out of bounds"))
+                            })
                     }
-                    let idx = args.first().and_then(Self::value_to_usize).ok_or_else(|| {
-                        InterpreterError::new("index_access requires an integer index")
-                    })?;
-                    s.chars()
-                        .nth(idx)
-                        .map(Value::Char)
-                        .map(Some)
-                        .ok_or_else(|| {
-                            InterpreterError::new(format!("string index {idx} out of bounds"))
-                        })
-                }
-                "iter" => {
-                    let chars: Vec<Value> = s.chars().map(Value::Char).collect();
-                    Ok(Some(Value::Iterator {
-                        items: Rc::new(RefCell::new(chars)),
-                        index: Rc::new(RefCell::new(0)),
-                    }))
-                }
-                "len" => Ok(Some(Value::Int(s.chars().count() as i128))),
-                _ => {
-                    // String arithmetic/equality use the interpreter's
-                    // primitive semantics.  Only ordinary array methods are
-                    // delegated to the canonical `array<char>` stdlib impl;
-                    // do not let its generic `add` handle turn scalars into
-                    // character arrays.
-                    if HandleMethods::from_str(handle_name)
-                        .as_cpp_operator()
-                        .is_some()
-                    {
-                        return Ok(None);
+                    "iter" => {
+                        let chars: Vec<Value> = s.chars().map(Value::Char).collect();
+                        Ok(Some(Value::Iterator {
+                            items: Rc::new(RefCell::new(chars)),
+                            index: Rc::new(RefCell::new(0)),
+                        }))
                     }
-                    // `str` is the interpreter's scalar representation of a
-                    // `char[]`.  Resolve its ordinary methods through the
-                    // canonical `array<T>` stdlib implementation instead of
-                    // maintaining a second string-specific method table.
-                    let array_value = Value::Array(Rc::new(RefCell::new(
-                        s.chars().map(Value::Char).collect(),
-                    )));
-                    let Some(function) = self.pick_method("array", handle_name, &args) else {
-                        return Ok(None);
-                    };
-                    self.invoke_handle_result(function, array_value, args)
-                }
+                    "len" => Ok(Some(Value::Int(s.chars().count() as i128))),
+                    _ => {
+                        // String arithmetic/equality use the interpreter's
+                        // primitive semantics.  Only ordinary array methods are
+                        // delegated to the canonical `array<char>` stdlib impl;
+                        // do not let its generic `add` handle turn scalars into
+                        // character arrays.
+                        if HandleMethods::from_str(handle_name)
+                            .as_cpp_operator()
+                            .is_some()
+                        {
+                            return Ok(None);
+                        }
+                        // `str` is the interpreter's scalar representation of a
+                        // `char[]`.  Resolve its ordinary methods through the
+                        // canonical `array<T>` stdlib implementation instead of
+                        // maintaining a second string-specific method table.
+                        let array_value = Value::Array(Rc::new(RefCell::new(
+                            s.chars().map(Value::Char).collect(),
+                        )));
+                        let Some(function) = self.pick_method("array<char>", handle_name, &args) else {
+                            return Ok(None);
+                        };
+                        self.invoke_handle_result(function, array_value, args)
+                    }
                 }
             }
             // `typeof(x).prop()` / `type<T>` reflection: properties on a
@@ -3618,23 +4012,43 @@ impl ValueInterpreter {
                     if !self.tables.enums.contains_key(base_type_name(&type_name)) {
                         return Ok(None);
                     }
-                    let index = args.first().and_then(Self::value_to_usize).ok_or_else(|| {
-                        InterpreterError::new("enum type index must be an integer")
-                    })?;
-                    self.enum_variant_at(&type_name, index)
+                    // `Enum[tag]` accepts a string discriminant (e.g.
+                    // `Document["html"]`) as well as a numeric index. The tag
+                    // may arrive as `char[]`, which stringifies identically.
+                    let index_value = args.first().map(Value::deref).map(|value| {
+                        if matches!(value, Value::Array(_)) && value.is_string_array() {
+                            Value::Str(value.as_string())
+                        } else {
+                            value
+                        }
+                    });
+                    match index_value {
+                        Some(Value::Str(tag)) => Ok(self
+                            .enum_variant_for_tag(&type_name, &tag)
+                            .map(|(variant, _)| Value::Enum {
+                                enum_name: type_name.clone(),
+                                variant,
+                                payload: Vec::new(),
+                            })),
+                        Some(index) => {
+                            let index = Self::value_to_usize(&index).ok_or_else(|| {
+                                InterpreterError::new(format!(
+                                    "enum type index must be an integer, got {index:?} for {type_name}"
+                                ))
+                            })?;
+                            self.enum_variant_at(&type_name, index)
+                        }
+                        None => Err(InterpreterError::new(
+                            "enum type index must be an integer",
+                        )),
+                    }
                 }
                 "has_handle" | "has_method" | "has_field" => {
-                    let member = args
-                        .first()
-                        .map(|v| v.as_string())
-                        .unwrap_or_default();
+                    let member = args.first().map(|v| v.as_string()).unwrap_or_default();
                     let type_name = base.as_str();
                     let found = match handle_name {
                         "has_handle" => self.tables.has_handle(&type_name, &member),
-                        "has_method" => self
-                            .tables
-                            .method(&type_name, &member, 0)
-                            .is_some(),
+                        "has_method" => self.tables.method(&type_name, &member, 0).is_some(),
                         _ => false,
                     };
                     Ok(Some(Value::Bool(found)))
@@ -3645,9 +4059,7 @@ impl ValueInterpreter {
             // stringify through `as_string`.
             Value::Bool(_) => match handle_name {
                 "copy" | "clone" => Ok(Some(deref.clone())),
-                "display" | "as_str" => {
-                    Ok(Some(Value::Str(deref.as_string())))
-                }
+                "display" | "as_str" => Ok(Some(Value::Str(deref.as_string()))),
                 _ => {
                     let Some(function) = self.pick_method("bool", handle_name, &args) else {
                         return Ok(None);
@@ -3657,9 +4069,7 @@ impl ValueInterpreter {
             },
             Value::Char(_) => match handle_name {
                 "copy" | "clone" => Ok(Some(deref.clone())),
-                "display" | "as_str" => {
-                    Ok(Some(Value::Str(deref.as_string())))
-                }
+                "display" | "as_str" => Ok(Some(Value::Str(deref.as_string()))),
                 _ => {
                     let Some(function) = self.pick_method("char", handle_name, &args) else {
                         return Ok(None);
@@ -3667,15 +4077,11 @@ impl ValueInterpreter {
                     self.invoke_handle_result(function, deref.clone(), args)
                 }
             },
-            Value::Int(_) | Value::UInt(_) | Value::Float(_) => {
-                match handle_name {
-                    "copy" | "clone" => Ok(Some(deref.clone())),
-                   "display" | "as_str" => {
-                        Ok(Some(Value::Str(deref.as_string())))
-                    }
-                    _ => Ok(None),
-                }
-            }
+            Value::Int(_) | Value::UInt(_) | Value::Float(_) => match handle_name {
+                "copy" | "clone" => Ok(Some(deref.clone())),
+                "display" | "as_str" => Ok(Some(Value::Str(deref.as_string()))),
+                _ => Ok(None),
+            },
             _ => Ok(None),
         }
     }
@@ -3723,14 +4129,12 @@ impl ValueInterpreter {
         method_name: &str,
         args: Vec<Value>,
     ) -> Result<Value, InterpreterError> {
-        if std::env::var("FL_DEBUG_VM").is_ok() {
-            eprintln!("[vm] call_method_value {method_name} on {object_value:?}");
-        }
         if let Some(result) = self.try_handle_call(object_value, method_name, args.clone())? {
             return Ok(result);
         }
         let receiver_type = match object_value.deref() {
-            Value::Struct { type_name, .. } | Value::Enum {
+            Value::Struct { type_name, .. }
+            | Value::Enum {
                 enum_name: type_name,
                 ..
             } => Some(type_name),
@@ -3741,9 +4145,9 @@ impl ValueInterpreter {
         {
             return match self.invoke_function(function, Some(object_value.clone()), args)? {
                 ControlFlow::Normal(value) | ControlFlow::Return(value) => Ok(value),
-                ControlFlow::Throw(value) => {
-                    Err(InterpreterError::new(format!("uncaught exception: {value}")))
-                }
+                ControlFlow::Throw(value) => Err(InterpreterError::new(format!(
+                    "uncaught exception: {value}"
+                ))),
                 ControlFlow::Break | ControlFlow::Continue => {
                     Err(InterpreterError::new("loop control escaped method"))
                 }
@@ -3755,13 +4159,27 @@ impl ValueInterpreter {
         if let Some(function) = self.pick_function(method_name, &ufcs_args) {
             return match self.invoke_function(function, None, ufcs_args)? {
                 ControlFlow::Normal(value) | ControlFlow::Return(value) => Ok(value),
-                ControlFlow::Throw(value) => {
-                    Err(InterpreterError::new(format!("uncaught exception: {value}")))
-                }
+                ControlFlow::Throw(value) => Err(InterpreterError::new(format!(
+                    "uncaught exception: {value}"
+                ))),
                 ControlFlow::Break | ControlFlow::Continue => {
                     Err(InterpreterError::new("loop control escaped function"))
                 }
             };
+        }
+        // Smart-pointer forwarding: `mutRef<T>`/`ref<T>`/`unique<T>`/
+        // `pointer<T>` delegate methods they do not implement to `*ptr`,
+        // matching the `operator->` lowering on native backends.
+        if let Value::Struct { type_name, fields, .. } = &object_value.deref() {
+            let base = base_type_name(type_name);
+            if matches!(base, "mutRef" | "ref" | "unique" | "pointer")
+                && let Some(ptr) = fields.borrow().get("ptr")
+            {
+                let pointee = ptr.deref().deref();
+                if !matches!(pointee, Value::Undefined) {
+                    return self.call_method_value(&pointee, method_name, args);
+                }
+            }
         }
         self.call_handle_value(object_value, method_name, args)
     }
@@ -3882,10 +4300,10 @@ impl ValueInterpreter {
         // everything else is a shallow value copy.
         let new_fields = source_fields.borrow().clone();
         // Bump the counter's `owners` through its `share` handle.
-        if let Some(counter) = new_fields.get(&directive.target_field).cloned() {
-            if let Value::Struct { .. } | Value::Ref { .. } = counter.deref() {
-                let _ = self.try_handle_call(&counter, "share", Vec::new())?;
-            }
+        if let Some(counter) = new_fields.get(&directive.target_field).cloned()
+            && let Value::Struct { .. } | Value::Ref { .. } = counter.deref()
+        {
+            let _ = self.try_handle_call(&counter, "share", Vec::new())?;
         }
         let new_value = Value::Struct {
             type_name,
@@ -3908,6 +4326,47 @@ impl ValueInterpreter {
             }
         }
         Ok(new_value)
+    }
+
+    /// Parameters typed `auto`/`unknown` or pointer/reference wrappers act
+    /// as FFI buffer pass-throughs, so array storage is shared instead of
+    /// copied at the call boundary. Typed arrays keep value semantics.
+    fn param_shares_array_storage(ty: &BaseType) -> bool {
+        match ty {
+            BaseType::Auto | BaseType::Unknown => true,
+            BaseType::RawPointer(_) | BaseType::Address(_) => true,
+            BaseType::Blueprint { name, .. } | BaseType::Struct { name, .. } => matches!(
+                base_type_name(name),
+                "ref" | "mutRef" | "unique" | "pointer"
+            ),
+            _ => false,
+        }
+    }
+
+    /// True when the closure has a captured environment frame that contains
+    /// local bindings referenced by its body. Used to reject captured
+    /// closures sent to another OS thread.
+    fn closure_captures_locals(&self, function: &FunctionValue) -> bool {
+        let Some(env) = &function.closure_env else {
+            return false;
+        };
+        let mut names = std::collections::HashSet::new();
+        let mut current = Some(env.clone());
+        while let Some(frame) = current {
+            if Rc::ptr_eq(&frame, &self.root) {
+                break;
+            }
+            let borrowed = frame.borrow();
+            for name in borrowed.values.keys() {
+                names.insert(name.clone());
+            }
+            current = borrowed.parent.clone();
+        }
+        !names.is_empty()
+            && function
+                .body
+                .iter()
+                .any(|stmt| stmt.references_any_name(&names))
     }
 
     /// Evaluates `expr` and, when it denotes an existing lvalue, returns a
@@ -3961,7 +4420,18 @@ impl ValueInterpreter {
                     other => values.push(other),
                 }
             } else if owned {
-                values.push(self.eval_owned(arg, frame.clone())?);
+                let value = self.eval_expr(arg, frame.clone())?;
+                // Arrays are copied per parameter type in `invoke_function`
+                // so FFI buffer (`auto`/pointer) parameters can alias the
+                // caller's storage while typed array parameters copy.
+                if Self::is_lvalue_expr(arg)
+                    && Self::is_composite_value(&value)
+                    && !matches!(value, Value::Array(_))
+                {
+                    values.push(self.share_copy_deep(value, &frame)?);
+                } else {
+                    values.push(value);
+                }
             } else {
                 values.push(self.eval_expr(arg, frame.clone())?);
             }
@@ -3997,20 +4467,11 @@ impl ValueInterpreter {
         match value {
             Value::Struct { type_name, fields } => {
                 if self.tables.share_directive(&type_name).is_some() {
-                    return self.share_copy_value(
-                        Value::Struct {
-                            type_name,
-                            fields,
-                        },
-                        frame,
-                    );
+                    return self.share_copy_value(Value::Struct { type_name, fields }, frame);
                 }
                 let mut new_fields = IndexMap::new();
                 for (name, field) in fields.borrow().iter() {
-                    new_fields.insert(
-                        name.clone(),
-                        self.share_copy_deep(field.clone(), frame)?,
-                    );
+                    new_fields.insert(name.clone(), self.share_copy_deep(field.clone(), frame)?);
                 }
                 Ok(Value::Struct {
                     type_name,
@@ -4033,6 +4494,9 @@ impl ValueInterpreter {
                 })
             }
             Value::Array(items) => {
+                // Ordinary copies keep value semantics for arrays, including
+                // scalar arrays. FFI/extern buffer sharing is handled at the
+                // call boundary for `auto`/pointer parameters instead.
                 let mut new_items = Vec::with_capacity(items.borrow().len());
                 for item in items.borrow().iter() {
                     new_items.push(self.share_copy_deep(item.clone(), frame)?);
@@ -4049,9 +4513,6 @@ impl ValueInterpreter {
     /// `Ref`s are non-owning and are never followed.
     fn drop_value_deep(&mut self, value: &Value) -> Result<(), InterpreterError> {
         self.drop_depth += 1;
-        if std::env::var("FL_DEBUG_DEPTH").is_ok() {
-            eprintln!("[depth] {}", self.drop_depth);
-        }
         if self.drop_depth > 60 {
             panic!("drop_value_deep recursion too deep: {value:?}");
         }
@@ -4061,26 +4522,14 @@ impl ValueInterpreter {
     }
 
     fn drop_value_deep_inner(&mut self, value: &Value) -> Result<(), InterpreterError> {
-        if std::env::var("FL_DEBUG_DROP").is_ok() {
-            eprintln!("[drop d{}] {}", self.drop_depth, match value {
-                Value::Struct { type_name, fields } => {
-                    format!("struct {type_name}@{:p}", Rc::as_ptr(fields))
-                }
-                Value::Enum { enum_name, variant, .. } => format!("enum {enum_name}::{variant}"),
-                Value::Array(items) => format!("array@{:p}", Rc::as_ptr(items)),
-                other => format!("{:?}", std::mem::discriminant(other)),
-            });
-        }
         match value {
             Value::Struct { type_name, fields } => {
                 if self.tables.method(type_name, "drop", 0).is_some() {
                     self.call_handle_value(value, "drop", Vec::new())?;
                 }
-                if std::env::var("FL_NO_FIELD_DROP").is_err() {
-                    let nested: Vec<Value> = fields.borrow().values().cloned().collect();
-                    for item in nested {
-                        self.drop_value_deep(&item)?;
-                    }
+                let nested: Vec<Value> = fields.borrow().values().cloned().collect();
+                for item in nested {
+                    self.drop_value_deep(&item)?;
                 }
             }
             Value::Enum { payload, .. } => {
@@ -4229,16 +4678,14 @@ impl ValueInterpreter {
         value_expr: &Expr,
         frame: EnvFrame,
     ) -> Result<Value, InterpreterError> {
-        if let Expr::New { target, .. } | Expr::Instantiate { target, .. } = value_expr {
-            if let Expr::Call { args, .. } = &**target {
-                if let Some(first) = args.first() {
-                    return self.eval_expr(first, frame);
-                }
-            }
+        if let Expr::New { target, .. } | Expr::Instantiate { target, .. } = value_expr
+            && let Expr::Call { args, .. } = &**target
+            && let Some(first) = args.first()
+        {
+            return self.eval_expr(first, frame);
         }
         Ok(Value::Undefined)
     }
-
 
     /// Materializes the default value of `type_node`: primitives get their
     /// zero value, structs/blueprints get field defaults, enums their first
@@ -4248,7 +4695,21 @@ impl ValueInterpreter {
         type_node: &BaseType,
         frame: EnvFrame,
     ) -> Result<Value, InterpreterError> {
-        if let Some(function) = self.pick_method(&type_node.as_str(), "default", &[]) {
+        // Array type receivers have no backing storage. Resolve only a
+        // concrete `impl elem[]` default (for example `char[] -> ['\0']`).
+        // The generic `array<T>::default()` inspects `this.len` and must not
+        // run with a `Value::Type` receiver; other arrays default to empty.
+        let default_method = match type_node {
+            BaseType::Array { base_type, .. } => {
+                let key = format!("array<{}>::default", base_type.as_str());
+                self.tables
+                    .methods
+                    .get(&key)
+                    .and_then(|candidates| Self::pick_overload(candidates.iter().cloned(), &[]))
+            }
+            _ => self.pick_method(&type_node.as_str(), "default", &[]),
+        };
+        if let Some(function) = default_method {
             let receiver = Some(Value::Type(type_node.clone()));
             return match self.invoke_function(function, receiver, Vec::new())? {
                 ControlFlow::Normal(value) | ControlFlow::Return(value) => Ok(value),
@@ -4597,10 +5058,8 @@ impl ValueInterpreter {
                     "^" => a ^ b,
                     _ => unreachable!(),
                 };
-                if char_mixed {
-                    if let Some(c) = u32::try_from(result).ok().and_then(char::from_u32) {
-                        return Ok(Value::Char(c));
-                    }
+                if char_mixed && let Some(c) = u32::try_from(result).ok().and_then(char::from_u32) {
+                    return Ok(Value::Char(c));
                 }
                 Ok(Value::Int(result))
             }
@@ -4645,9 +5104,7 @@ impl ValueInterpreter {
             // Mixed numeric kinds (char <-> int, int <-> uint, anything
             // <-> float) promote to a common domain before comparing.
             _ if Self::is_numeric_kind(&left) && Self::is_numeric_kind(&right) => {
-                let ord = if matches!(left, Value::Float(_))
-                    || matches!(right, Value::Float(_))
-                {
+                let ord = if matches!(left, Value::Float(_)) || matches!(right, Value::Float(_)) {
                     let to_f = |v: &Value| match v {
                         Value::Int(n) => *n as f64,
                         Value::UInt(n) => *n as f64,
@@ -4665,15 +5122,19 @@ impl ValueInterpreter {
                     };
                     Some(to_i(&left).cmp(&to_i(&right)))
                 };
-                let result = match (operator, ord) {
+                let result = matches!(
+                    (operator, ord),
                     ("<", Some(std::cmp::Ordering::Less))
-                    | ("<=", Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal))
-                    | (">", Some(std::cmp::Ordering::Greater))
-                    | (">=", Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)) => {
-                        true
-                    }
-                    _ => false,
-                };
+                        | (
+                            "<=",
+                            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                        )
+                        | (">", Some(std::cmp::Ordering::Greater))
+                        | (
+                            ">=",
+                            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                        )
+                );
                 return Ok(Value::Bool(result));
             }
             _ => {
@@ -4770,9 +5231,7 @@ impl ValueInterpreter {
                     .or_else(|| self.tables.functions.get(name)?.first().cloned())
                 {
                     return Ok(Value::Ref {
-                        target: RefTarget::Slot(Rc::new(RefCell::new(Value::Function(
-                            function,
-                        )))),
+                        target: RefTarget::Slot(Rc::new(RefCell::new(Value::Function(function)))),
                         mutable: true,
                     });
                 }

@@ -52,8 +52,21 @@ static char* __fl_as_str_primitive(__fl_as_str_value value, int kind) {
                 r#"/* Dynamic array runtime: length stored in a header word
  * immediately before the element data (same layout as the C++ backend's
  * fastlang_array_alloc), so `T*` values can report `.len` and be freed. */
+static size_t __fl_array_size_add(size_t a, size_t b) {
+    if (b > (size_t)-1 - a) abort();
+    return a + b;
+}
+static size_t __fl_array_size_mul(size_t a, size_t b) {
+    if (a != 0 && b > (size_t)-1 / a) {
+        fprintf(stderr, "lama: array allocation size overflow\n");
+        abort();
+    }
+    return a * b;
+}
 static void* __fl_array_alloc(size_t elem_size, size_t count) {
-    size_t total = sizeof(size_t) + (count + 1) * elem_size;
+    size_t count_with_header = __fl_array_size_add(count, 1);
+    size_t bytes = __fl_array_size_mul(count_with_header, elem_size);
+    size_t total = __fl_array_size_add(sizeof(size_t), bytes);
     size_t* raw = (size_t*)calloc(1, total);
     if (raw == NULL) return NULL;
     raw[0] = count;
@@ -86,10 +99,13 @@ static void* __fl_array_create(size_t count, size_t elem_size, ...) {
 static void* __fl_array_concat(const void* a, const void* b, size_t elem_size) {
     size_t na = (a != NULL) ? ((const size_t*)a)[-1] : 0;
     size_t nb = (b != NULL) ? ((const size_t*)b)[-1] : 0;
-    void* out = __fl_array_alloc(elem_size, na + nb);
+    size_t total_count = __fl_array_size_add(na, nb);
+    void* out = __fl_array_alloc(elem_size, total_count);
     if (out == NULL) return NULL;
-    if (na != 0) memcpy(out, a, na * elem_size);
-    if (nb != 0) memcpy((char*)out + na * elem_size, b, nb * elem_size);
+    size_t na_bytes = __fl_array_size_mul(na, elem_size);
+    size_t nb_bytes = __fl_array_size_mul(nb, elem_size);
+    if (na != 0) memcpy(out, a, na_bytes);
+    if (nb != 0) memcpy((char*)out + na_bytes, b, nb_bytes);
     return out;
 }
 "#
@@ -97,12 +113,20 @@ static void* __fl_array_concat(const void* a, const void* b, size_t elem_size) {
             Self::StrConcat => {
                 r#"/* `str + str` / `str + char` concatenation. Results are
  * malloc'd NUL-terminated strings; callers own them (leak-tolerant). */
+static size_t __fl_str_size_add(size_t a, size_t b) {
+    if (b > (size_t)-1 - a) {
+        fprintf(stderr, "lama: string concatenation size overflow\n");
+        abort();
+    }
+    return a + b;
+}
 static char* __fl_str_cat(const char* a, const char* b) {
     if (a == NULL) a = "";
     if (b == NULL) b = "";
     size_t la = strlen(a);
     size_t lb = strlen(b);
-    char* out = (char*)malloc(la + lb + 1);
+    size_t total = __fl_str_size_add(__fl_str_size_add(la, lb), 1);
+    char* out = (char*)malloc(total);
     if (out == NULL) abort();
     memcpy(out, a, la);
     memcpy(out + la, b, lb + 1);
@@ -140,26 +164,47 @@ static void __fl_free(void* ptr) {
  * `uint32_t` array of UTF-32 code points (same layout as
  * `array<uchar>`), and `uchar` is a single `uint32_t` code point.
  * Conversion helpers bridge UTF-8 `str` values. */
-static uint32_t __fl_utf8_decode(const unsigned char** pp) {
+/* Decode one UTF-8 code point starting at `*pp`, never reading at or past
+ * `end`. Truncated sequences, invalid lead bytes and bad continuation bytes
+ * (`(b & 0xC0) != 0x80`) each consume a single byte and yield U+FFFD, so a
+ * malformed `str` can never overread the buffer or emit out-of-range code
+ * points. */
+static uint32_t __fl_utf8_decode(const unsigned char** pp, const unsigned char* end) {
     const unsigned char* p = *pp;
     uint32_t cp;
-    if (p[0] < 0x80) {
-        cp = p[0];
+    unsigned char b0 = p[0];
+    if (b0 < 0x80) {
+        cp = b0;
         p += 1;
-    } else if ((p[0] & 0xE0) == 0xC0) {
-        cp = ((uint32_t)(p[0] & 0x1F) << 6) | (uint32_t)(p[1] & 0x3F);
-        p += 2;
-    } else if ((p[0] & 0xF0) == 0xE0) {
-        cp = ((uint32_t)(p[0] & 0x0F) << 12)
-           | ((uint32_t)(p[1] & 0x3F) << 6)
-           | (uint32_t)(p[2] & 0x3F);
-        p += 3;
     } else {
-        cp = ((uint32_t)(p[0] & 0x07) << 18)
-           | ((uint32_t)(p[1] & 0x3F) << 12)
-           | ((uint32_t)(p[2] & 0x3F) << 6)
-           | (uint32_t)(p[3] & 0x3F);
-        p += 4;
+        int need = ((b0 & 0xE0) == 0xC0) ? 2
+                 : ((b0 & 0xF0) == 0xE0) ? 3
+                 : ((b0 & 0xF8) == 0xF0) ? 4
+                 : 0;
+        int valid = need > 0 && (size_t)(end - p) >= (size_t)need;
+        if (valid) {
+            for (int i = 1; i < need; ++i) {
+                if ((p[i] & 0xC0) != 0x80) { valid = 0; break; }
+            }
+        }
+        if (!valid) {
+            cp = 0xFFFD;
+            p += 1;
+        } else if (need == 2) {
+            cp = ((uint32_t)(b0 & 0x1F) << 6) | (uint32_t)(p[1] & 0x3F);
+            p += 2;
+        } else if (need == 3) {
+            cp = ((uint32_t)(b0 & 0x0F) << 12)
+               | ((uint32_t)(p[1] & 0x3F) << 6)
+               | (uint32_t)(p[2] & 0x3F);
+            p += 3;
+        } else {
+            cp = ((uint32_t)(b0 & 0x07) << 18)
+               | ((uint32_t)(p[1] & 0x3F) << 12)
+               | ((uint32_t)(p[2] & 0x3F) << 6)
+               | (uint32_t)(p[3] & 0x3F);
+            p += 4;
+        }
     }
     *pp = p;
     return cp;
@@ -190,18 +235,20 @@ static size_t __fl_utf8_encode(uint32_t cp, char* out) {
  * `uint32_t` array with a trailing NUL code point. */
 static uint32_t* __fl_ustr_create(const char* utf8) {
     if (utf8 == NULL) utf8 = "";
-    const unsigned char* p = (const unsigned char*)utf8;
+    const unsigned char* start = (const unsigned char*)utf8;
+    const unsigned char* end = start + strlen(utf8);
+    const unsigned char* p = start;
     size_t count = 0;
-    while (*p != 0) {
-        (void)__fl_utf8_decode(&p);
+    while (p < end) {
+        (void)__fl_utf8_decode(&p, end);
         count++;
     }
     /* `__fl_array_alloc` reserves one spare zeroed element past `count`,
      * which doubles as the NUL terminator without inflating `.len`. */
     uint32_t* data = (uint32_t*)__fl_array_alloc(sizeof(uint32_t), count);
     if (data == NULL) abort();
-    p = (const unsigned char*)utf8;
-    for (size_t i = 0; i < count; ++i) data[i] = __fl_utf8_decode(&p);
+    p = start;
+    for (size_t i = 0; i < count; ++i) data[i] = __fl_utf8_decode(&p, end);
     data[count] = 0;
     return data;
 }
@@ -247,17 +294,27 @@ static char* __fl_charbuf_create(const char* s) {
     memcpy(data, s, len);
     return data;
 }
-/* Convert a headered `char*` buffer to a `ustr` (`uint32_t*`); the
- * trailing NUL is a terminator, not an element. */
+/* Convert a headered `char*` buffer to a `ustr` (`uint32_t*`), decoding
+ * UTF-8 code points (invalid/truncated bytes become U+FFFD). The buffer may
+ * hold an embedded NUL terminator before `len`; decoding stops there. */
 static uint32_t* __fl_charbuf_to_ustr(const char* s) {
     if (s == NULL) return __fl_ustr_create("");
     size_t len = __fl_array_len(s);
     size_t n = 0;
     while (n < len && s[n] != '\0') n++;
-    uint32_t* data = (uint32_t*)__fl_array_alloc(sizeof(uint32_t), n);
+    const unsigned char* start = (const unsigned char*)s;
+    const unsigned char* end = start + n;
+    const unsigned char* p = start;
+    size_t count = 0;
+    while (p < end) {
+        (void)__fl_utf8_decode(&p, end);
+        count++;
+    }
+    uint32_t* data = (uint32_t*)__fl_array_alloc(sizeof(uint32_t), count);
     if (data == NULL) abort();
-    for (size_t i = 0; i < n; ++i) data[i] = (uint32_t)(unsigned char)s[i];
-    data[n] = 0;
+    p = start;
+    for (size_t i = 0; i < count; ++i) data[i] = __fl_utf8_decode(&p, end);
+    data[count] = 0;
     return data;
 }
 /* Single-code-point `ustr` (`ustr u = 'x'`). */
@@ -284,8 +341,19 @@ static uint32_t* __fl_ustr_from_codepoint(uint32_t cp) {
         match self {
             Self::StrEq => &["<stddef.h>"],
             Self::AsStr => &["<stddef.h>", "<stdio.h>", "<stdlib.h>"],
-            Self::Array => &["<stddef.h>", "<stdlib.h>", "<stdarg.h>", "<string.h>"],
-            Self::StrConcat => &["<stddef.h>", "<stdlib.h>", "<string.h>"],
+            Self::Array => &[
+                "<stddef.h>",
+                "<stdio.h>",
+                "<stdlib.h>",
+                "<stdarg.h>",
+                "<string.h>",
+            ],
+            Self::StrConcat => &[
+                "<stddef.h>",
+                "<stdio.h>",
+                "<stdlib.h>",
+                "<string.h>",
+            ],
             Self::Heap => &["<stddef.h>", "<stdlib.h>", "<string.h>"],
             Self::Ustr => &["<stddef.h>", "<stdint.h>", "<stdlib.h>", "<string.h>"],
         }
@@ -576,4 +644,69 @@ pub fn emit_runtime_header(used: &BTreeSet<C99RuntimeHelper>) -> String {
         "\n#if defined(__GNUC__) || defined(__clang__)\n#pragma GCC diagnostic pop\n#endif\n\n#endif\n",
     );
     output
+}
+
+#[cfg(test)]
+mod h3_overflow_tests {
+    use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn compile_harness(name: &str, source: &str) -> (PathBuf, PathBuf) {
+        let compiler = std::env::var("CC").unwrap_or_else(|_| "gcc".to_string());
+        let dir = std::env::temp_dir().join(format!(
+            "lamac_h3_{}_{}",
+            name,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create harness directory");
+        let source_path = dir.join("harness.c");
+        let exe_path = dir.join(if cfg!(windows) {
+            "harness.exe"
+        } else {
+            "harness"
+        });
+        fs::write(&source_path, source).expect("write harness source");
+        let output = Command::new(compiler)
+            .args(["-std=c99", "-O0", "-o"])
+            .arg(&exe_path)
+            .arg(&source_path)
+            .output()
+            .expect("run C compiler");
+        assert!(
+            output.status.success(),
+            "C harness compile failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (dir, exe_path)
+    }
+
+    fn assert_case(exe: &Path, case: &str, expect_success: bool) {
+        let output = Command::new(exe).arg(case).output().expect("run harness");
+        assert_eq!(
+            output.status.success(),
+            expect_success,
+            "case '{case}' produced unexpected status {:?} (stderr: {})",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn h3_checked_size_helpers_reject_overflow() {
+        let helpers = C99RuntimeHelper::Array.code();
+        let source = format!(
+            "#include <stddef.h>\n#include <stdlib.h>\n#include <stdio.h>\n#include <stdarg.h>\n#include <string.h>\n{helpers}\nint main(int argc, char **argv) {{\n    if (argc != 2) return 2;\n    if (strcmp(argv[1], \"add_wrap\") == 0) {{\n        volatile size_t a = (size_t)-1;\n        volatile size_t b = 1;\n        return (int)(__fl_array_size_add(a, b) & 1);\n    }}\n    if (strcmp(argv[1], \"concat_wrap\") == 0) {{\n        volatile size_t a = (size_t)-1 - 1;\n        volatile size_t b = 2;\n        return (int)(__fl_array_size_add(a, b) & 1);\n    }}\n    if (strcmp(argv[1], \"mul_elem\") == 0) {{\n        volatile size_t a = (size_t)4;\n        volatile size_t b = (size_t)-1 / 4 + 1;\n        return (int)(__fl_array_size_mul(a, b) & 1);\n    }}\n    if (strcmp(argv[1], \"mul_sizemax\") == 0) {{\n        volatile size_t a = (size_t)-1;\n        volatile size_t b = 2;\n        return (int)(__fl_array_size_mul(a, b) & 1);\n    }}\n    if (strcmp(argv[1], \"ok_add\") == 0) return __fl_array_size_add(1, 2) == 3 ? 0 : 1;\n    if (strcmp(argv[1], \"ok_mul\") == 0) return __fl_array_size_mul(3, 4) == 12 ? 0 : 1;\n    if (strcmp(argv[1], \"ok_mul_zero\") == 0) return __fl_array_size_mul(0, (size_t)-1) == 0 ? 0 : 1;\n    return 2;\n}}\n"
+        );
+        let (dir, exe) = compile_harness("c_checked", &source);
+        for case in ["add_wrap", "concat_wrap", "mul_elem", "mul_sizemax"] {
+            assert_case(&exe, case, false);
+        }
+        for case in ["ok_add", "ok_mul", "ok_mul_zero"] {
+            assert_case(&exe, case, true);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

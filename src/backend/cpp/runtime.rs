@@ -81,6 +81,20 @@ static inline void fast_free(void* ptr) {
     }
 }
 #endif
+static inline size_t fastlang_checked_add(size_t a, size_t b) {
+    if (b > (size_t)-1 - a) {
+        std::fprintf(stderr, "lama: size overflow\n");
+        std::abort();
+    }
+    return a + b;
+}
+static inline size_t fastlang_checked_mul(size_t a, size_t b) {
+    if (a != 0 && b > (size_t)-1 / a) {
+        std::fprintf(stderr, "lama: size overflow\n");
+        std::abort();
+    }
+    return a * b;
+}
 
 template <typename Ret, typename... Args>
 struct fastlang_fn_ptr {
@@ -154,7 +168,9 @@ using type = const char*;
 
 template <typename T>
 inline T* fastlang_array_alloc(size_t len) {
-    size_t total_bytes = sizeof(size_t) + (len + 1) * sizeof(T);
+    size_t count_with_header = fastlang_checked_add(len, 1);
+    size_t payload_bytes = fastlang_checked_mul(count_with_header, sizeof(T));
+    size_t total_bytes = fastlang_checked_add(sizeof(size_t), payload_bytes);
     void* mem = fast_alloc(total_bytes);
     if (!mem) return nullptr;
     size_t* raw = reinterpret_cast<size_t*>(mem);
@@ -194,7 +210,9 @@ inline auto fastlang_array_len(const T& arr) {
 template <typename T>
 inline T* fastlang_array_create(std::initializer_list<T> list) {
     size_t len = list.size();
-    size_t total_bytes = sizeof(size_t) + (len + 1) * sizeof(T);
+    size_t count_with_header = fastlang_checked_add(len, 1);
+    size_t payload_bytes = fastlang_checked_mul(count_with_header, sizeof(T));
+    size_t total_bytes = fastlang_checked_add(sizeof(size_t), payload_bytes);
     void* mem = fast_alloc(total_bytes);
     if (!mem) return nullptr;
     size_t* raw = reinterpret_cast<size_t*>(mem);
@@ -214,7 +232,7 @@ inline char* fastlang_string_create(std::initializer_list<char> list) {
     if (len > 0 && *(first + len - 1) == '\0') {
         len -= 1;
     }
-    size_t total_bytes = sizeof(size_t) + len + 1;
+    size_t total_bytes = fastlang_checked_add(fastlang_checked_add(sizeof(size_t), len), 1);
     void* mem = fast_alloc(total_bytes);
     if (!mem) return nullptr;
     size_t* raw = reinterpret_cast<size_t*>(mem);
@@ -231,7 +249,7 @@ inline char* fastlang_string_create(std::initializer_list<char> list) {
 inline char* fastlang_string_create_from_ptr(const char* s) {
     if (!s) s = "";
     size_t len = std::strlen(s);
-    size_t total_bytes = sizeof(size_t) + len + 1;
+    size_t total_bytes = fastlang_checked_add(fastlang_checked_add(sizeof(size_t), len), 1);
     void* mem = fast_alloc(total_bytes);
     if (!mem) return nullptr;
     size_t* raw = reinterpret_cast<size_t*>(mem);
@@ -245,7 +263,9 @@ inline char32_t* fastlang_ustring_create_from_ptr(const char32_t* s) {
     if (!s) s = U"";
     size_t len = 0;
     while (s[len] != 0) ++len;
-    size_t total_bytes = sizeof(size_t) + (len + 1) * sizeof(char32_t);
+    size_t count_with_header = fastlang_checked_add(len, 1);
+    size_t payload_bytes = fastlang_checked_mul(count_with_header, sizeof(char32_t));
+    size_t total_bytes = fastlang_checked_add(sizeof(size_t), payload_bytes);
     void* mem = fast_alloc(total_bytes);
     if (!mem) return nullptr;
     size_t* raw = reinterpret_cast<size_t*>(mem);
@@ -279,7 +299,7 @@ struct fastlang_strbuf {
 
     char* finalize() {
         if (!data) return fastlang_string_create_from_ptr("");
-        size_t total_bytes = sizeof(size_t) + length + 1;
+        size_t total_bytes = fastlang_checked_add(fastlang_checked_add(sizeof(size_t), length), 1);
         void* mem = fast_alloc(total_bytes);
         if (!mem) { fast_free(data); return nullptr; }
         size_t* raw = reinterpret_cast<size_t*>(mem);
@@ -439,7 +459,7 @@ inline char* fastlang_uchar_to_utf8(const char32_t* u_str) {
         else if (val <= 0xFFFF) byte_count += 3;
         else byte_count += 4;
     }
-    size_t total_bytes = sizeof(size_t) + byte_count + 1;
+    size_t total_bytes = fastlang_checked_add(fastlang_checked_add(sizeof(size_t), byte_count), 1);
     void* mem = fast_alloc(total_bytes);
     if (!mem) return nullptr;
     size_t* raw = reinterpret_cast<size_t*>(mem);
@@ -471,46 +491,72 @@ inline char* fastlang_uchar_to_utf8(const char32_t* u_str) {
 inline char* fastlang_as_str(char32_t* s) { return fastlang_uchar_to_utf8(s); }
 inline char* fastlang_as_str(const char32_t* s) { return fastlang_uchar_to_utf8(s); }
 
+/* Decode one UTF-8 code point at `p` (which must be `< end`), advancing
+ * `*pp`. Truncated sequences, invalid lead bytes and bad continuation
+ * bytes (`(b & 0xC0) != 0x80`) each consume a single byte and yield U+FFFD,
+ * so malformed input can never overread or emit garbage code points. */
+inline char32_t fastlang_utf8_decode_step(const unsigned char** pp, const unsigned char* end) {
+    const unsigned char* p = *pp;
+    unsigned char b0 = p[0];
+    char32_t cp;
+    if (b0 < 0x80) {
+        cp = (char32_t)b0;
+        p += 1;
+    } else {
+        int need = ((b0 & 0xE0) == 0xC0) ? 2
+                 : ((b0 & 0xF0) == 0xE0) ? 3
+                 : ((b0 & 0xF8) == 0xF0) ? 4
+                 : 0;
+        bool valid = need > 0 && (size_t)(end - p) >= (size_t)need;
+        if (valid) {
+            for (int i = 1; i < need; ++i) {
+                if ((p[i] & 0xC0) != 0x80) { valid = false; break; }
+            }
+        }
+        if (!valid) {
+            cp = 0xFFFD;
+            p += 1;
+        } else if (need == 2) {
+            cp = ((char32_t)(b0 & 0x1F) << 6) | (char32_t)(p[1] & 0x3F);
+            p += 2;
+        } else if (need == 3) {
+            cp = ((char32_t)(b0 & 0x0F) << 12)
+               | ((char32_t)(p[1] & 0x3F) << 6)
+               | (char32_t)(p[2] & 0x3F);
+            p += 3;
+        } else {
+            cp = ((char32_t)(b0 & 0x07) << 18)
+               | ((char32_t)(p[1] & 0x3F) << 12)
+               | ((char32_t)(p[2] & 0x3F) << 6)
+               | (char32_t)(p[3] & 0x3F);
+            p += 4;
+        }
+    }
+    *pp = p;
+    return cp;
+}
+
 inline char32_t* fastlang_utf8_to_uchar(const char* s) {
     if (!s) return fastlang_ustring_create_from_ptr(U"");
-    size_t s_len = std::strlen(s);
-    size_t total_bytes = sizeof(size_t) + (s_len + 1) * sizeof(char32_t);
+    const unsigned char* start = (const unsigned char*)s;
+    const unsigned char* end = start + std::strlen(s);
+    const unsigned char* p = start;
+    size_t count = 0;
+    while (p < end) {
+        (void)fastlang_utf8_decode_step(&p, end);
+        count++;
+    }
+    size_t total_bytes = fastlang_checked_add(sizeof(size_t), fastlang_checked_mul(fastlang_checked_add(count, 1), sizeof(char32_t)));
     void* mem = fast_alloc(total_bytes);
     if (!mem) return nullptr;
     size_t* raw = reinterpret_cast<size_t*>(mem);
     char32_t* buf = reinterpret_cast<char32_t*>(raw + 1);
-    size_t out_idx = 0;
-    size_t i = 0;
-    while (i < s_len) {
-        unsigned char c = (unsigned char)s[i];
-        if (c < 0x80) {
-            buf[out_idx++] = (char32_t)c;
-            i += 1;
-        } else if ((c >> 5) == 0x06) {
-            uint32_t code = (c & 0x1F) << 6;
-            if (i + 1 < s_len) code |= ((unsigned char)s[i + 1] & 0x3F);
-            buf[out_idx++] = (char32_t)code;
-            i += 2;
-        } else if ((c >> 4) == 0x0E) {
-            uint32_t code = (c & 0x0F) << 12;
-            if (i + 1 < s_len) code |= (((unsigned char)s[i + 1] & 0x3F) << 6);
-            if (i + 2 < s_len) code |= ((unsigned char)s[i + 2] & 0x3F);
-            buf[out_idx++] = (char32_t)code;
-            i += 3;
-        } else if ((c >> 3) == 0x1E) {
-            uint32_t code = (c & 0x07) << 18;
-            if (i + 1 < s_len) code |= (((unsigned char)s[i + 1] & 0x3F) << 12);
-            if (i + 2 < s_len) code |= (((unsigned char)s[i + 2] & 0x3F) << 6);
-            if (i + 3 < s_len) code |= ((unsigned char)s[i + 3] & 0x3F);
-            buf[out_idx++] = (char32_t)code;
-            i += 4;
-        } else {
-            buf[out_idx++] = (char32_t)c;
-            i += 1;
-        }
+    p = start;
+    for (size_t i = 0; i < count; ++i) {
+        buf[i] = fastlang_utf8_decode_step(&p, end);
     }
-    buf[out_idx] = 0;
-    raw[0] = out_idx;
+    buf[count] = 0;
+    raw[0] = count;
     return buf;
 }
 
@@ -659,7 +705,7 @@ struct fastlang_spread_acc {
         if (needed <= capacity) return;
         size_t new_cap = (capacity == 0) ? 8 : (capacity * 2);
         while (new_cap < needed) new_cap *= 2;
-        size_t new_bytes = sizeof(size_t) + (new_cap + 1) * sizeof(T);
+        size_t new_bytes = fastlang_checked_add(sizeof(size_t), fastlang_checked_mul(fastlang_checked_add(new_cap, 1), sizeof(T)));
         void* new_mem = fast_alloc(new_bytes);
         if (!new_mem) return;
         size_t* raw = reinterpret_cast<size_t*>(new_mem);
@@ -778,6 +824,17 @@ inline T fastlang_type_default() {
 "#.to_string()
 }
 
+/// Removes a `#ifndef`-guarded block starting at `start`, including its
+/// closing `#endif` (unlike `remove_section`, whose end marker is exclusive).
+fn remove_guarded_block(output: &mut String, start: &str) {
+    if let Some(start_index) = output.find(start)
+        && let Some(end_relative) = output[start_index..].find("#endif")
+    {
+        let end_index = start_index + end_relative + "#endif".len();
+        output.replace_range(start_index..end_index, "");
+    }
+}
+
 fn remove_section(output: &mut String, start: &str, end: &str) {
     if let Some(start_index) = output.find(start)
         && let Some(end_relative) = output[start_index..].find(end)
@@ -816,6 +873,27 @@ pub fn generate_runtime_header(used: &BTreeSet<CppRuntimeHelper>) -> String {
             "template <typename T>\ninline void fastlang_array_free",
         );
     }
+    // ArrayString must be pruned before Primitive/Copy/Equality: its removal
+    // ranges end at markers (`struct fastlang_unit_t`, `has_tag_member`,
+    // `fastlang_array_partial_equal`) that those later passes may delete,
+    // which would silently skip the removal and leave orphaned code.
+    if !expanded.contains(&CppRuntimeHelper::ArrayString) {
+        // Remove only the `FASTLANG_ALLOC_DEFINED` guard block
+        // (`fast_alloc`/`fast_free`). The previous range ran to
+        // `using type = const char*;` and also deleted `fastlang_fn_ptr`,
+        // breaking function pointers in programs without arrays/strings.
+        remove_guarded_block(&mut output, "#ifndef FASTLANG_ALLOC_DEFINED");
+        remove_section(
+            &mut output,
+            "template <typename T>\ninline T* fastlang_array_alloc",
+            "\nstruct fastlang_unit_t",
+        );
+        remove_section(
+            &mut output,
+            "namespace fast_std {\ntemplate <typename T>\nbool fastlang_array_partial_equal",
+            "template <typename T, typename = void>\nstruct has_tag_member",
+        );
+    }
     if !expanded.contains(&CppRuntimeHelper::Primitive) {
         remove_section(
             &mut output,
@@ -835,23 +913,6 @@ pub fn generate_runtime_header(used: &BTreeSet<CppRuntimeHelper>) -> String {
             &mut output,
             "template <typename A, typename B>\ninline bool fastlang_eq",
             "#ifndef FASTLANG_HAS_DISPLAY_DEFINED",
-        );
-    }
-    if !expanded.contains(&CppRuntimeHelper::ArrayString) {
-        remove_section(
-            &mut output,
-            "#ifndef FASTLANG_ALLOC_DEFINED",
-            "using type = const char*;",
-        );
-        remove_section(
-            &mut output,
-            "template <typename T>\ninline T* fastlang_array_alloc",
-            "\nstruct fastlang_unit_t",
-        );
-        remove_section(
-            &mut output,
-            "namespace fast_std {\ntemplate <typename T>\nbool fastlang_array_partial_equal",
-            "template <typename T, typename = void>\nstruct has_tag_member",
         );
     }
     if !expanded.contains(&CppRuntimeHelper::MatchEq) {
@@ -887,4 +948,81 @@ pub fn generate_runtime_header(used: &BTreeSet<CppRuntimeHelper>) -> String {
     );
     output.push_str("\n#endif // FASTLANG_RUNTIME_HPP\n");
     output
+}
+
+#[cfg(test)]
+mod h3_overflow_tests {
+    use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn checked_helpers_source() -> String {
+        let header = full_runtime_header();
+        let start = header
+            .find("static inline size_t fastlang_checked_add")
+            .expect("checked add helper is present in the C++ runtime header");
+        let end = header[start..]
+            .find("template <typename Ret")
+            .map(|offset| start + offset)
+            .expect("checked helpers end before the function-pointer template");
+        header[start..end].to_string()
+    }
+
+    fn compile_harness(name: &str, source: &str) -> (PathBuf, PathBuf) {
+        let compiler = std::env::var("CXX").unwrap_or_else(|_| "g++".to_string());
+        let dir = std::env::temp_dir().join(format!(
+            "lamac_h3_{}_{}",
+            name,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create harness directory");
+        let source_path = dir.join("harness.cpp");
+        let exe_path = dir.join(if cfg!(windows) {
+            "harness.exe"
+        } else {
+            "harness"
+        });
+        fs::write(&source_path, source).expect("write harness source");
+        let output = Command::new(compiler)
+            .args(["-std=c++17", "-O0", "-o"])
+            .arg(&exe_path)
+            .arg(&source_path)
+            .output()
+            .expect("run C++ compiler");
+        assert!(
+            output.status.success(),
+            "C++ harness compile failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (dir, exe_path)
+    }
+
+    fn assert_case(exe: &Path, case: &str, expect_success: bool) {
+        let output = Command::new(exe).arg(case).output().expect("run harness");
+        assert_eq!(
+            output.status.success(),
+            expect_success,
+            "case '{case}' produced unexpected status {:?} (stderr: {})",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn h3_checked_size_helpers_reject_overflow() {
+        let helpers = checked_helpers_source();
+        let source = format!(
+            "#include <cstddef>\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n{helpers}\nint main(int argc, char **argv) {{\n    if (argc != 2) return 2;\n    if (strcmp(argv[1], \"add_wrap\") == 0) {{\n        volatile size_t a = (size_t)-1;\n        volatile size_t b = 1;\n        return (int)(fastlang_checked_add(a, b) & 1);\n    }}\n    if (strcmp(argv[1], \"concat_wrap\") == 0) {{\n        volatile size_t a = (size_t)-1 - 1;\n        volatile size_t b = 2;\n        return (int)(fastlang_checked_add(a, b) & 1);\n    }}\n    if (strcmp(argv[1], \"mul_elem\") == 0) {{\n        volatile size_t a = (size_t)4;\n        volatile size_t b = (size_t)-1 / 4 + 1;\n        return (int)(fastlang_checked_mul(a, b) & 1);\n    }}\n    if (strcmp(argv[1], \"mul_sizemax\") == 0) {{\n        volatile size_t a = (size_t)-1;\n        volatile size_t b = 2;\n        return (int)(fastlang_checked_mul(a, b) & 1);\n    }}\n    if (strcmp(argv[1], \"ok_add\") == 0) return fastlang_checked_add(1, 2) == 3 ? 0 : 1;\n    if (strcmp(argv[1], \"ok_mul\") == 0) return fastlang_checked_mul(3, 4) == 12 ? 0 : 1;\n    if (strcmp(argv[1], \"ok_mul_zero\") == 0) return fastlang_checked_mul(0, (size_t)-1) == 0 ? 0 : 1;\n    return 2;\n}}\n"
+        );
+        let (dir, exe) = compile_harness("cpp_checked", &source);
+        for case in ["add_wrap", "concat_wrap", "mul_elem", "mul_sizemax"] {
+            assert_case(&exe, case, false);
+        }
+        for case in ["ok_add", "ok_mul", "ok_mul_zero"] {
+            assert_case(&exe, case, true);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

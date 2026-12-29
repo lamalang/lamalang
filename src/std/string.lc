@@ -1,79 +1,700 @@
-// Lama Standard Library: string (Dynamic Heap String)
+// Lama Standard Library: string (Dynamic Heap UTF-8 Byte String)
+//
+// Notes:
+// - Stores UTF-8 bytes in a NUL-terminated buffer (`buffer[length] == 0`).
+// - Uses `usize` for lengths, indices, and capacities (safe against negative
+//   indices; loops decrement safely without unsigned underflow).
+// - Fallible lookups and slicing return named tuples `(..., ok: bool)`,
+//   matching `Option<T>::get() -> (val: T, ok: bool)`.
+// - Under the current runtimes (`fastlang_array_len` in C++, `strlen` in C99),
+//   `as_str()` returns an exact-length copy so `s.as_str().len == s.len()`
+//   matches across backends; `display()` returns the internal NUL-terminated
+//   buffer directly to avoid leaking in print helpers. Once `{ data, len }`
+//   fat slices land, `as_str()` can return a zero-copy view.
+
 public struct string -> {
     private -> {
         char buffer[] = [];
-        int32 length = 0;
-        int32 capacity = 8;
-    }
+        usize length = 0;
+        usize capacity = 0;
 
-    public -> {
-        fn get_buffer() -> char[] {
-            return this.buffer;
-        }
-        fn size() -> int32 {
-            return this.length;
-        }
-        fn len() -> int32 {
-            return this.length;
-        }
-        fn cap() -> int32 {
-            return this.capacity;
-        }
-        fn as_str() -> str {
-            return this.buffer;
-        }
-        fn is_empty() -> bool {
-            return this.length == 0;
-        }
-        fn push(c: char) -> void {
-            if (this.length + 1 >= this.capacity) {
-                int32 new_cap = this.capacity * 2;
-                if (new_cap < 8) {
-                    new_cap = 8;
+        fn calc_grow_cap(min_cap: usize) -> usize {
+            usize target = min_cap;
+            if (target < 8) {
+                target = 8;
+            }
+            usize new_cap = this.capacity;
+            if (new_cap < 8) {
+                new_cap = 8;
+            }
+            while (new_cap < target) {
+                usize doubled = new_cap * 2;
+                // Unsigned wraparound check (works on both 32-bit and 64-bit).
+                if (doubled <= new_cap) {
+                    return target;
                 }
+                new_cap = doubled;
+            }
+            return new_cap;
+        }
+
+        fn grow_to(min_cap: usize) -> void {
+            usize target = min_cap;
+            if (target < 8) {
+                target = 8;
+            }
+            if (target <= this.capacity) {
+                return;
+            }
+            usize new_cap = this.calc_grow_cap(target);
+            char new_buf[] = new char[](new_cap);
+            for (usize i = 0; i < this.length; i = i + 1) {
+                new_buf[i] = this.buffer[i];
+            }
+            new_buf[this.length] = '\0';
+            if (this.capacity > 0) {
+                del this.buffer;
+            }
+            this.buffer = new_buf;
+            this.capacity = new_cap;
+        }
+
+        fn assign_bytes(src: char[], src_len: usize) -> void {
+            if (src_len + 1 > this.capacity) {
+                usize new_cap = this.calc_grow_cap(src_len + 1);
                 char new_buf[] = new char[](new_cap);
-                for (int32 i = 0; i < this.length; i = i + 1) {
-                    new_buf[i] = this.buffer[i];
+                for (usize i = 0; i < src_len; i = i + 1) {
+                    new_buf[i] = src[i];
+                }
+                new_buf[src_len] = '\0';
+                if (this.capacity > 0) {
+                    del this.buffer;
                 }
                 this.buffer = new_buf;
                 this.capacity = new_cap;
+                this.length = src_len;
+                return;
+            }
+            for (usize i = 0; i < src_len; i = i + 1) {
+                this.buffer[i] = src[i];
+            }
+            this.length = src_len;
+            this.buffer[this.length] = '\0';
+        }
+
+        fn append_bytes(src: char[], src_len: usize) -> void {
+            if (src_len == 0) {
+                return;
+            }
+            usize new_len = this.length + src_len;
+            // Reallocate and copy both halves before freeing the old buffer so
+            // self-append (`s.push_string(s)`) cannot read freed memory.
+            if (new_len + 1 > this.capacity) {
+                usize new_cap = this.calc_grow_cap(new_len + 1);
+                char new_buf[] = new char[](new_cap);
+                for (usize i = 0; i < this.length; i = i + 1) {
+                    new_buf[i] = this.buffer[i];
+                }
+                for (usize j = 0; j < src_len; j = j + 1) {
+                    new_buf[this.length + j] = src[j];
+                }
+                new_buf[new_len] = '\0';
+                if (this.capacity > 0) {
+                    del this.buffer;
+                }
+                this.buffer = new_buf;
+                this.capacity = new_cap;
+                this.length = new_len;
+                return;
+            }
+            for (usize j = 0; j < src_len; j = j + 1) {
+                this.buffer[this.length + j] = src[j];
+            }
+            this.length = new_len;
+            this.buffer[this.length] = '\0';
+        }
+
+        fn is_valid_range(start: usize, end: usize) -> bool {
+            return start <= end && end <= this.length;
+        }
+
+        fn copy_range_to_str(start: usize, end: usize) -> str {
+            usize out_len = end - start;
+            char out[] = new char[](out_len);
+            for (usize i = 0; i < out_len; i = i + 1) {
+                out[i] = this.buffer[start + i];
+            }
+            return out;
+        }
+
+        fn slice_unchecked(start: usize, end: usize) -> string {
+            usize slice_len = end - start;
+            string out = new string(slice_len + 1);
+            for (usize i = 0; i < slice_len; i = i + 1) {
+                out.push(this.buffer[start + i]);
+            }
+            return out;
+        }
+
+        fn is_ascii_space(c: char) -> bool {
+            return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+        }
+    }
+
+    public -> {
+        // --- Metadata & Views ---
+
+        fn len() -> usize {
+            return this.length;
+        }
+
+        fn byte_len() -> usize {
+            return this.length;
+        }
+
+        fn size() -> usize {
+            return this.length;
+        }
+
+        fn cap() -> usize {
+            return this.capacity;
+        }
+
+        fn is_empty() -> bool {
+            return this.length == 0;
+        }
+
+        fn char_len() -> usize {
+            // Count UTF-8 leading bytes (continuation bytes match 10xxxxxx).
+            usize count = 0;
+            for (usize i = 0; i < this.length; i = i + 1) {
+                int32 b = this.buffer[i];
+                if (b < 0) {
+                     b = b + 256;
+                 }
+                 if (b < 128 || b >= 192) {
+                     count = count + 1;
+                 } 
+            }
+            return count;
+        }
+
+        // Raw NUL-terminated buffer view (length header reflects capacity).
+        // Useful for `extern @c` calls reading until '\0' without allocating.
+        fn get_buffer() -> char[] {
+            return this.buffer;
+        }
+
+        // Exact-length `str` snapshot (`result.len == this.length`).
+        fn as_str() -> str {
+            return this.copy_range_to_str(0, this.length);
+        }
+
+        fn to_str() -> str {
+            return this.copy_range_to_str(0, this.length);
+        }
+
+        fn get(index: usize) -> (val: char, ok: bool) {
+            if (index >= this.length) {
+                return (0, false);
+            }
+            return (this.buffer[index], true);
+        }
+
+        // Bounds-checked byte access for `index_access` (`s[i]`).
+        fn byte_at(index: usize) -> char {
+            if (index >= this.length) {
+                panic "string index out of bounds";
+            }
+            return this.buffer[index];
+        }
+
+        fn set_byte(index: usize, c: char) -> bool {
+            if (index >= this.length) {
+                return false;
+            }
+            this.buffer[index] = c;
+            return true;
+        }
+
+        fn first() -> (val: char, ok: bool) {
+            if (this.length == 0) {
+                return (0, false);
+            }
+            return (this.buffer[0], true);
+        }
+
+        fn last() -> (val: char, ok: bool) {
+            if (this.length == 0) {
+                return (0, false);
+            }
+            return (this.buffer[this.length - 1], true);
+        }
+
+        // --- Capacity Management ---
+
+        fn reserve(additional: usize) -> void {
+            if (additional == 0) {
+                return;
+            }
+            this.grow_to(this.length + additional + 1);
+        }
+
+        fn clear() -> void {
+            this.length = 0;
+            if (this.capacity > 0) {
+                this.buffer[0] = '\0';
+            }
+        }
+
+        fn truncate(new_len: usize) -> void {
+            if (new_len < this.length) {
+                this.length = new_len;
+                this.buffer[this.length] = '\0';
+            }
+        }
+
+        fn shrink_to_fit() -> void {
+            usize target_cap = this.length + 1;
+            if (target_cap < 8) {
+                target_cap = 8;
+            }
+            if (target_cap >= this.capacity) {
+                return;
+            }
+            char new_buf[] = new char[](target_cap);
+            for (usize i = 0; i < this.length; i = i + 1) {
+                new_buf[i] = this.buffer[i];
+            }
+            new_buf[this.length] = '\0';
+            if (this.capacity > 0) {
+                del this.buffer;
+            }
+            this.buffer = new_buf;
+            this.capacity = target_cap;
+        }
+
+        fn clone() -> string {
+            usize cap_needed = this.length + 1;
+            if (cap_needed < 8) {
+                cap_needed = 8;
+            }
+            string out = new string(cap_needed);
+            out.append_bytes(this.buffer, this.length);
+            return out;
+        }
+
+        // --- Mutation ---
+
+        fn push(c: char) -> void {
+            if (this.length + 2 > this.capacity) {
+                this.grow_to(this.length + 2);
             }
             this.buffer[this.length] = c;
             this.length = this.length + 1;
-            this.buffer[this.length] = 0;
+            this.buffer[this.length] = '\0';
+        }
+
+        fn pop() -> (val: char, ok: bool) {
+            if (this.length == 0) {
+                return (0, false);
+            }
+            this.length = this.length - 1;
+            char removed = this.buffer[this.length];
+            this.buffer[this.length] = '\0';
+            return (removed, true);
+        }
+
+        fn push_str(s: str) -> void {
+            this.append_bytes(s, s.len);
+        }
+
+        fn push_string(other: string) -> void {
+            this.append_bytes(other.buffer, other.length);
+        }
+
+        fn insert_char(index: usize, c: char) -> bool {
+            if (index > this.length) {
+                return false;
+            }
+            if (this.length + 2 > this.capacity) {
+                this.grow_to(this.length + 2);
+            }
+            usize i = this.length;
+            while (i > index) {
+                this.buffer[i] = this.buffer[i - 1];
+                i = i - 1;
+            }
+            this.buffer[index] = c;
+            this.length = this.length + 1;
+            this.buffer[this.length] = '\0';
+            return true;
+        }
+
+        // Safe on self-insert when growing; in-place path assumes `s` does not
+        // alias `this.buffer` when `index < this.length`.
+        fn insert_str(index: usize, s: str) -> bool {
+            if (index > this.length) {
+                return false;
+            }
+            usize add_len = s.len;
+            if (add_len == 0) {
+                return true;
+            }
+            if (index == this.length) {
+                this.append_bytes(s, add_len);
+                return true;
+            }
+            usize new_len = this.length + add_len;
+            if (new_len + 1 > this.capacity) {
+                usize new_cap = this.calc_grow_cap(new_len + 1);
+                char new_buf[] = new char[](new_cap);
+                for (usize i = 0; i < index; i = i + 1) {
+                    new_buf[i] = this.buffer[i];
+                }
+                for (usize j = 0; j < add_len; j = j + 1) {
+                    new_buf[index + j] = s[j];
+                }
+                for (usize k = index; k < this.length; k = k + 1) {
+                    new_buf[k + add_len] = this.buffer[k];
+                }
+                new_buf[new_len] = '\0';
+                if (this.capacity > 0) {
+                    del this.buffer;
+                }
+                this.buffer = new_buf;
+                this.capacity = new_cap;
+                this.length = new_len;
+                return true;
+            }
+            usize i = this.length;
+            while (i > index) {
+                i = i - 1;
+                this.buffer[i + add_len] = this.buffer[i];
+            }
+            for (usize j = 0; j < add_len; j = j + 1) {
+                this.buffer[index + j] = s[j];
+            }
+            this.length = new_len;
+            this.buffer[this.length] = '\0';
+            return true;
+        }
+
+        fn remove_at(index: usize) -> (val: char, ok: bool) {
+            if (index >= this.length) {
+                return (0, false);
+            }
+            char removed = this.buffer[index];
+            for (usize i = index; i < this.length - 1; i = i + 1) {
+                this.buffer[i] = this.buffer[i + 1];
+            }
+            this.length = this.length - 1;
+            this.buffer[this.length] = '\0';
+            return (removed, true);
+        }
+
+        fn remove_range(start: usize, end: usize) -> bool {
+            if (!this.is_valid_range(start, end)) {
+                return false;
+            }
+            usize count = end - start;
+            if (count == 0) {
+                return true;
+            }
+            for (usize i = end; i < this.length; i = i + 1) {
+                this.buffer[i - count] = this.buffer[i];
+            }
+            this.length = this.length - count;
+            this.buffer[this.length] = '\0';
+            return true;
+        }
+
+        // Byte-level reverse (ASCII-safe; reverses multi-byte UTF-8 raw).
+        fn reverse_bytes() -> void {
+            if (this.length < 2) {
+                return;
+            }
+            usize left = 0;
+            usize right = this.length - 1;
+            while (left < right) {
+                char tmp = this.buffer[left];
+                this.buffer[left] = this.buffer[right];
+                this.buffer[right] = tmp;
+                left = left + 1;
+                right = right - 1;
+            }
+        }
+
+        // --- Comparison & Search ---
+
+        fn equals_str(s: str) -> bool {
+            usize s_len = s.len;
+            if (s_len != this.length) {
+                return false;
+            }
+            for (usize i = 0; i < this.length; i = i + 1) {
+                if (this.buffer[i] != s[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        fn equals(other: string) -> bool {
+            if (other.length != this.length) {
+                return false;
+            }
+            for (usize i = 0; i < this.length; i = i + 1) {
+                if (this.buffer[i] != other.buffer[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        fn starts_with(prefix: str) -> bool {
+            usize p_len = prefix.len;
+            if (p_len > this.length) {
+                return false;
+            }
+            for (usize i = 0; i < p_len; i = i + 1) {
+                if (this.buffer[i] != prefix[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        fn ends_with(suffix: str) -> bool {
+            usize s_len = suffix.len;
+            if (s_len > this.length) {
+                return false;
+            }
+            usize offset = this.length - s_len;
+            for (usize i = 0; i < s_len; i = i + 1) {
+                if (this.buffer[offset + i] != suffix[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        fn find_char_from(c: char, start: usize) -> (idx: usize, ok: bool) {
+            for (usize i = start; i < this.length; i = i + 1) {
+                if (this.buffer[i] == c) {
+                    return (i, true);
+                }
+            }
+            return (0, false);
+        }
+
+        fn find_char(c: char) -> (idx: usize, ok: bool) {
+            return this.find_char_from(c, 0);
+        }
+
+        fn rfind_char(c: char) -> (idx: usize, ok: bool) {
+            usize i = this.length;
+            while (i > 0) {
+                i = i - 1;
+                if (this.buffer[i] == c) {
+                    return (i, true);
+                }
+            }
+            return (0, false);
+        }
+
+        fn find_from(needle: str, start: usize) -> (idx: usize, ok: bool) {
+            usize n_len = needle.len;
+            if (n_len == 0) {
+                if (start <= this.length) {
+                    return (start, true);
+                }
+                return (0, false);
+            }
+            if (n_len > this.length || start > this.length - n_len) {
+                return (0, false);
+            }
+            usize limit = this.length - n_len;
+            for (usize i = start; i <= limit; i = i + 1) {
+                bool matched = true;
+                for (usize j = 0; j < n_len; j = j + 1) {
+                    if (this.buffer[i + j] != needle[j]) {
+                        matched = false;
+                        break;
+                    }
+                }
+                if (matched) {
+                    return (i, true);
+                }
+            }
+            return (0, false);
+        }
+
+        fn find(needle: str) -> (idx: usize, ok: bool) {
+            return this.find_from(needle, 0);
+        }
+
+        fn contains(needle: str) -> bool {
+            (_val, ok) := this.find_from(needle, 0);
+            return ok;
+        }
+
+        fn count(needle: str) -> usize {
+            usize n_len = needle.len;
+            if (n_len == 0 || n_len > this.length) {
+                return 0;
+            }
+            usize hits = 0;
+            usize pos = 0;
+            while (pos <= this.length - n_len) {
+                (idx, ok) := this.find_from(needle, pos);
+                if (!ok) {
+                    break;
+                }
+                hits = hits + 1;
+                pos = idx + n_len;
+            }
+            return hits;
+        }
+
+        // --- Slicing & Transforms ---
+
+        fn slice(start: usize, end: usize) -> (val: string, ok: bool) {
+            if (!this.is_valid_range(start, end)) {
+                return (new string(), false);
+            }
+            return (this.slice_unchecked(start, end), true);
+        }
+
+        fn slice_str(start: usize, end: usize) -> (val: str, ok: bool) {
+            if (!this.is_valid_range(start, end)) {
+                return ("", false);
+            }
+            return (this.copy_range_to_str(start, end), true);
+        }
+
+        fn trim_start() -> string {
+            usize start = 0;
+            while (start < this.length && this.is_ascii_space(this.buffer[start])) {
+                start = start + 1;
+            }
+            return this.slice_unchecked(start, this.length);
+        }
+
+        fn trim_end() -> string {
+            usize end = this.length;
+            while (end > 0 && this.is_ascii_space(this.buffer[end - 1])) {
+                end = end - 1;
+            }
+            return this.slice_unchecked(0, end);
+        }
+
+        fn trim() -> string {
+            usize start = 0;
+            while (start < this.length && this.is_ascii_space(this.buffer[start])) {
+                start = start + 1;
+            }
+            usize end = this.length;
+            while (end > start && this.is_ascii_space(this.buffer[end - 1])) {
+                end = end - 1;
+            }
+            return this.slice_unchecked(start, end);
+        }
+
+        fn to_ascii_lower() -> string {
+            string out = new string(this.length + 1);
+            for (usize i = 0; i < this.length; i = i + 1) {
+                char c = this.buffer[i];
+                if (c >= 'A' && c <= 'Z') {
+                    out.push(c + 32);
+                } else {
+                    out.push(c);
+                }
+            }
+            return out;
+        }
+
+        fn to_ascii_upper() -> string {
+            string out = new string(this.length + 1);
+            for (usize i = 0; i < this.length; i = i + 1) {
+                char c = this.buffer[i];
+                if (c >= 'a' && c <= 'z') {
+                    out.push(c - 32);
+                } else {
+                    out.push(c);
+                }
+            }
+            return out;
+        }
+
+        fn replace(from: str, to: str) -> string {
+            usize f_len = from.len;
+            if (f_len == 0) {
+                return this.clone();
+            }
+            usize t_len = to.len;
+            string out = new string(this.length + 1);
+            usize pos = 0;
+            while (pos <= this.length) {
+                (match_idx, ok) := this.find_from(from, pos);
+                if (!ok) {
+                    for (usize i = pos; i < this.length; i = i + 1) {
+                        out.push(this.buffer[i]);
+                    }
+                    break;
+                }
+                for (usize i = pos; i < match_idx; i = i + 1) {
+                    out.push(this.buffer[i]);
+                }
+                out.append_bytes(to, t_len);
+                pos = match_idx + f_len;
+            }
+            return out;
+        }
+
+        fn repeat(n: usize) -> string {
+            if (n == 0 || this.length == 0) {
+                return new string();
+            }
+            string out = new string(this.length * n + 1);
+            for (usize i = 0; i < n; i = i + 1) {
+                out.append_bytes(this.buffer, this.length);
+            }
+            return out;
         }
     }
 
     handle -> {
+        // Returns the internal NUL-terminated buffer without allocating so
+        // `fmt` printing never leaks.
         fn display() -> str {
-            return this.as_str();
+            return this.buffer;
         }
+
         fn drop() -> void {
-            del this.buffer;
-        }
-        fn arrow(arr: char[]) -> void {
-            this.buffer = arr;
-            this.length = arr.len;
-            this.capacity = arr.len;
-        }
-        /*
-        fn add<T>(s:T[]) -> void {
-            char[] arr = s.as_str();
-            for (int32 i = 0; i < s.len; i = i + 1) {
-                this.push(arr[i]);
+            if (this.capacity > 0) {
+                del this.buffer;
+                this.length = 0;
+                this.capacity = 0;
             }
         }
-        */
-        fn arrow_assign(arr: char[]) -> void {
-            this.buffer = arr;
-            this.length = arr.len;
-            this.capacity = arr.len;
+
+        fn arrow(arr: char[]) -> void {
+            this.assign_bytes(arr, arr.len);
         }
-        fn index_access(index: int32) -> char {
-            return this.buffer[index];
+
+        fn arrow_assign(arr: char[]) -> void {
+            this.assign_bytes(arr, arr.len);
+        }
+
+        fn index_access(index: usize) -> char {
+            return this.byte_at(index);
+        }
+
+        fn copy() -> string {
+            return this.clone();
         }
     }
-
 }
 
 public impl string -> {
@@ -81,17 +702,35 @@ public impl string -> {
         this.capacity = 8;
         this.length = 0;
         this.buffer = new char[](8);
+        this.buffer[0] = '\0';
         return this;
     }
+
     fn init(s: str) -> string {
-        int32 s_len = s.len;
-        this.capacity = s_len + 1;
+        usize s_len = s.len;
+        usize cap = s_len + 1;
+        if (cap < 8) {
+            cap = 8;
+        }
+        this.capacity = cap;
         this.length = s_len;
-        this.buffer = new char[](s_len + 1);
-        for (int32 i = 0; i < s_len; i = i + 1) {
+        this.buffer = new char[](cap);
+        for (usize i = 0; i < s_len; i = i + 1) {
             this.buffer[i] = s[i];
         }
-        this.buffer[s_len] = 0;
+        this.buffer[s_len] = '\0';
+        return this;
+    }
+
+    fn init(initial_cap: usize) -> string {
+        usize cap = initial_cap;
+        if (cap < 8) {
+            cap = 8;
+        }
+        this.capacity = cap;
+        this.length = 0;
+        this.buffer = new char[](cap);
+        this.buffer[0] = '\0';
         return this;
     }
 }

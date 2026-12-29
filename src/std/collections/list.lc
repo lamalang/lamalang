@@ -73,16 +73,18 @@ public impl list_iter<T> -> {
 public struct list<T> -> {
     private -> {
         Option<mutRef<node<T>>> head = None;
-        Option<mutRef<node<T>>> current = None;
         usize length = 0;
     }
     public -> {
       fn set_head(node_ptr: Option<mutRef<node<T>>>) -> void {
+        bool was_empty = this.head.is_None();
         if (this.head.is_Some()) {
             del this.head;
         }
         this.head = node_ptr;
-        this.length = this.length + 1;
+        if (was_empty && this.head.is_Some()) {
+            this.length = this.length + 1;
+        }
       }
       fn get_head() -> Option<mutRef<node<T>>> {
         return this.head;
@@ -170,7 +172,6 @@ public struct list<T> -> {
         }
       }
       fn remove_first(item: T) -> bool {
-        bool found = false;
         match (this.head) -> {
           Some(h) => {
             if ((*h.ptr).get_value() == item) {
@@ -181,31 +182,42 @@ public struct list<T> -> {
             while ((*prev.ptr).get_next().is_Some()) -> {
               mutRef<node<T>> curr = (*prev.ptr).get_next().get_or();
               if ((*curr.ptr).get_value() == item) {
-                found = true;
                 (*prev.ptr).set_next((*curr.ptr).get_next());
-                break;
+                // Sever the removed node before freeing it so node::drop
+                // does not walk into the rest of the list.
+                (*curr.ptr).set_next(None);
+                del curr;
+                this.length = this.length - 1;
+                return true;
               }
-              prev = curr;
+              mutRef<node<T>> next_ref = (*prev.ptr).get_next().get_or();
+              prev = next_ref;
             }
+            return false;
           },
-          None => {}
+          None => { return false; }
         }
-        if (found) {
-          this.length = this.length - 1;
-        }
-        return found;
       }
       fn size() -> usize {
         return this.length;
       }
       fn as_array() -> T[] {
-        T arr[] = new T[this.length];
-        for (usize i = 0; i < this.length; i++) -> {
-          (popped, ok) := this.pop().get();
-          if (!ok) {
-            panic new Error("List changed while converting to an array");
+        T arr[] = new T[](this.length);
+        usize n = 0;
+        match (this.head) -> {
+          Some(h) => {
+            mutRef<node<T>> cur = h;
+            bool more = true;
+            while (more) -> {
+              arr[n] = (*cur.ptr).get_value();
+              n = n + 1;
+              match ((*cur.ptr).get_next()) -> {
+                Some(nx) => { cur = nx; },
+                None => { more = false; },
+              }
+            }
           }
-          arr[i] = popped;
+          None => {}
         }
         return arr;
       }
@@ -213,13 +225,11 @@ public struct list<T> -> {
         str result = "[";
         match (this.head) -> {
           Some(h) => {
-            mutRef<node<T>> temp = h;
-            result = result + (*temp.ptr).get_value().as_str();
-            this.current = (*temp.ptr).get_next();
-            while (this.current.is_Some()) -> {
-              temp = this.current.get_or();
-              result = result + ", " + (*temp.ptr).get_value().as_str();
-              this.current = (*temp.ptr).get_next();
+            mutRef<node<T>> cur = h;
+            result = result + (*cur.ptr).get_value().as_str();
+            while ((*cur.ptr).get_next().is_Some()) -> {
+              cur = (*cur.ptr).get_next().get_or();
+              result = result + ", " + (*cur.ptr).get_value().as_str();
             }
           }
           None => {}
@@ -243,7 +253,7 @@ public struct list<T> -> {
              }
              i = i + 1;
            }
-           return Some(cur.value_mut());
+           return Some((*cur.ptr).value_mut());
       }
       fn arrow(arr: T[]) -> void {
         this.extend_from_array(arr);
@@ -258,9 +268,6 @@ public struct list<T> -> {
       }
       fn drop() -> void {
           del this.head;
-          if(this.current.is_Some()){
-            del this.current;
-          }
       }
       fn display() -> char[] {
           return this.as_str();
@@ -271,13 +278,11 @@ public struct list<T> -> {
 public impl list<T> -> {
     fn init() -> list<T> {
         this.head = None;
-        this.current = None;
         this.length = 0;
         return this;
     }
     fn init(arr: T[]) -> list<T> {
         this.head = None;
-        this.current = None;
         this.length = 0;
         this.extend_from_array(arr);
         return this;

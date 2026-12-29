@@ -145,7 +145,7 @@ impl Dog -> {
 
 - `#[extend(Parent)]` lowers the parent's fields and methods into the child at compile time.
 - `#[override]` marks a method that replaces a parent implementation; replacing an inherited method without it is an error.
-- The parent implementation can be called explicitly as `Parent::method(this)`.
+- The parent implementation can be called explicitly as `super.method()`, which binds `this` implicitly. Passing an explicit receiver to a base call is rejected.
 - `#[abstract]` methods must be implemented by every extending struct.
 - `#[sealed]` forbids overriding a method.
 - `#[instance]` marks an instance-scoped helper.

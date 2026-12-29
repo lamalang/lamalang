@@ -309,7 +309,7 @@ impl SemanticAnalyzer {
             .define("this".to_string(), this_info);
 
         for m in methods.iter() {
-            if m.uses_this()
+            if m.is_instance_method()
                 && let Decl::FnDecl { name, .. } = m
             {
                 self.instance_methods
@@ -317,7 +317,7 @@ impl SemanticAnalyzer {
             }
         }
         for h in handle_block.iter() {
-            if h.uses_this()
+            if h.is_instance_method()
                 && let Decl::FnDecl { name, .. } = h
             {
                 self.instance_methods

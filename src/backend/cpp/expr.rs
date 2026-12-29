@@ -40,6 +40,44 @@ impl CodeGenerator {
         args_code
     }
 
+    /// Lowers `new T(args)` in value position: constructs a `T` value rather
+    /// than a `T*` pointer. Used wherever the declared/expected type is `T`
+    /// itself (var init, return, tuple elements) — mirroring the C backend,
+    /// where the declaring statement unwraps `new` the same way.
+    pub(crate) fn visit_new_as_value(&mut self, inner: &BaseType, target: &Expr) -> String {
+        let inner_cpp = type_to_cpp(inner);
+        match target {
+            Expr::Instantiate { args, .. } => {
+                let arg_strs: Vec<String> = args.iter().map(|a| self.visit_expression(a)).collect();
+                format!("{}({})", inner_cpp, arg_strs.join(", "))
+            }
+            Expr::ArrayLiteral(elems) => {
+                let elem_strs: Vec<String> =
+                    elems.iter().map(|e| self.visit_expression(e)).collect();
+                format!("{}{{{}}}", inner_cpp, elem_strs.join(", "))
+            }
+            _ => {
+                let target_code = self.visit_expression(target);
+                if target_code == "__default__" || target_code == "{}" || target_code.is_empty() {
+                    format!("{}()", inner_cpp)
+                } else {
+                    format!("{}({})", inner_cpp, target_code)
+                }
+            }
+        }
+    }
+
+    /// Base-type-name comparison ignoring generic arguments and pointer
+    /// decoration, so `new Box(7)` matches a declared `Box<int32>`.
+    pub(crate) fn cpp_base_name(s: &str) -> String {
+        s.split('<')
+            .next()
+            .unwrap_or(s)
+            .trim_end_matches('*')
+            .trim_end_matches('&')
+            .to_string()
+    }
+
     pub(crate) fn visit_expression(&mut self, expr: &Expr) -> String {
         match expr {
             Expr::LiteralInt(val) => val.to_string(),
@@ -52,21 +90,11 @@ impl CodeGenerator {
             }
             Expr::LiteralFloat(f) => format!("{:?}", f),
             Expr::LiteralString(s) => {
-                let escaped = s
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('\n', "\\n")
-                    .replace('\r', "\\r")
-                    .replace('\t', "\\t");
+                let escaped = escape_cpp_string(s);
                 format!("fastlang_string_create_from_ptr(\"{}\")", escaped)
             }
             Expr::LiteralUString(s) => {
-                let escaped = s
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('\n', "\\n")
-                    .replace('\r', "\\r")
-                    .replace('\t', "\\t");
+                let escaped = escape_cpp_string(s);
                 format!("fastlang_ustring_create_from_ptr(U\"{}\")", escaped)
             }
             Expr::LiteralChar(c) => match c {
@@ -76,6 +104,10 @@ impl CodeGenerator {
                 '\\' => "'\\\\'".to_string(),
                 '\'' => "'\\''".to_string(),
                 '\0' => "'\\0'".to_string(),
+                // Bytes >= 0x80 have no portable char-literal spelling: the
+                // raw char is multibyte in the UTF-8 source and becomes a
+                // multichar constant with an implementation-defined value.
+                _ if (*c as u32) > 0x7F => format!("static_cast<char>({})", *c as u32),
                 _ => format!("'{}'", c),
             },
             Expr::LiteralUChar(c) => format!("static_cast<char32_t>({}U)", c),
@@ -91,11 +123,31 @@ impl CodeGenerator {
             Expr::ArrayLiteral(elements) => {
                 // Tuple literal in tuple-return position: aggregate-init the
                 // synthetic tuple struct instead of building an array.
-                if let Some(BaseType::Tuple(_)) = &self.current_return_type {
+                if let Some(BaseType::Tuple(fields)) = self.current_return_type.clone() {
                     let tuple_name = type_to_cpp(self.current_return_type.as_ref().unwrap());
-                    let elems_code: Vec<String> =
-                        elements.iter().map(|e| self.visit_expression(e)).collect();
-                    return format!("{}({{{}}})", tuple_name, elems_code.join(", "));
+                    let field_names: Vec<String> = fields
+                        .iter()
+                        .map(|(_, f)| Self::cpp_base_name(&type_to_cpp(f)))
+                        .collect();
+                    let elems_code: Vec<String> = elements
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| {
+                            if let Expr::New {
+                                type_node: inner,
+                                target,
+                            } = e
+                                && field_names
+                                    .get(i)
+                                    .is_some_and(|f| *f == Self::cpp_base_name(&type_to_cpp(inner)))
+                            {
+                                self.visit_new_as_value(inner, target)
+                            } else {
+                                self.visit_expression(e)
+                            }
+                        })
+                        .collect();
+                    return format!("{}{{{}}}", tuple_name, elems_code.join(", "));
                 }
                 let has_spread = elements.iter().any(|e| matches!(e, Expr::Spread { .. }));
                 if has_spread {
@@ -192,7 +244,10 @@ impl CodeGenerator {
                 cpp_safe_name(self.extern_symbols.get(name).map_or(name, String::as_str))
             }
             Expr::Label(name) => {
-                format!("fastlang_string_create_from_ptr(\"{}\")", name)
+                format!(
+                    "fastlang_string_create_from_ptr(\"{}\")",
+                    escape_cpp_string(name)
+                )
             }
             Expr::This => {
                 if self.in_primitive_impl {
@@ -455,6 +510,26 @@ impl CodeGenerator {
                         code
                     );
                 }
+                if let Expr::NamespaceAccess {
+                    namespace,
+                    property,
+                } = &**callee
+                    && matches!(&**property, Expr::Identifier(name) if name == "init")
+                    && let Some(type_name) = self.resolve_mono_type_name(namespace).or_else(|| {
+                        let leaf = namespace.rsplit("::").next().unwrap_or(namespace);
+                        if !self.is_known_type_name(leaf) {
+                            return None;
+                        }
+                        Some(if let Some(std_path) = namespace.strip_prefix("std::") {
+                            format!("fast_std::{}", std_path)
+                        } else {
+                            namespace.replace('/', "::")
+                        })
+                    })
+                {
+                    let args_code = self.visit_call_arguments(args);
+                    return format!("{}({})", type_name, args_code.join(", "));
+                }
                 if let Expr::PropertyAccess { object, property } = &**callee
                     && property == "printable"
                     && args.is_empty()
@@ -469,21 +544,63 @@ impl CodeGenerator {
                 {
                     return format!("fastlang_type_printable<decltype({})>()", name);
                 }
-                // Bare enum variant constructor (`Some(42)`, `Ok(x)`) resolved
-                // against the expected monomorphized `__fl_*` enum type.
+                // Bare enum variant constructor (`Some(42)`, `Ok(x)`,
+                // `Left(v)`) resolved against the expected enum type. The
+                // expected name may carry generic arguments
+                // (`Either<int, char*>`), so look the variant table up by
+                // the base name before '<'.
                 if let Expr::Identifier(name) = &**callee
                     && let Some(expected) = self.expected_type_name.clone()
-                    && expected.starts_with("__fl_")
-                    && self
-                        .enum_variant_defs
-                        .get(&expected)
-                        .is_some_and(|vs| vs.iter().any(|v| v.name == *name))
                 {
-                    if self.simple_enum_types.contains(&expected) {
-                        return format!("{}::{}", expected, name);
+                    let variant_base = expected
+                        .split('<')
+                        .next()
+                        .unwrap_or(expected.as_str())
+                        .trim_end_matches('*')
+                        .trim_end_matches('&')
+                        .trim();
+                    if let Some(variant) = self
+                        .enum_variant_defs
+                        .get(variant_base)
+                        .and_then(|variants| variants.iter().find(|v| v.name == *name))
+                    {
+                        if self.simple_enum_types.contains(variant_base) {
+                            return format!("{}::{}", expected, name);
+                        }
+                        let expected_args = expected
+                            .find('<')
+                            .filter(|_| expected.ends_with('>'))
+                            .map(|open| Self::split_generic_args_str(&expected[open + 1..expected.len() - 1]))
+                            .unwrap_or_default();
+                        let generic_names = self
+                            .enum_generic_params
+                            .get(variant_base)
+                            .cloned()
+                            .unwrap_or_default();
+                        let substitutions = generic_names
+                            .into_iter()
+                            .zip(expected_args)
+                            .map(|(name, ty)| (name, BaseType::from_str(&ty)))
+                            .collect::<std::collections::HashMap<_, _>>();
+                        let payload_types = match &variant.payload {
+                            EnumVariantPayload::Tuple(types) => types.clone(),
+                            EnumVariantPayload::Struct(fields) => {
+                                fields.iter().map(|field| field.type_node.clone()).collect()
+                            }
+                            EnumVariantPayload::None => Vec::new(),
+                        };
+                        let mut args_code = Vec::new();
+                        for (index, arg) in args.iter().enumerate() {
+                            let old_expected = self.expected_type_name.take();
+                            if let Some(payload_type) = payload_types.get(index) {
+                                let payload_type = payload_type.substitute_generics(&substitutions);
+                                self.expected_type_name = Some(type_to_cpp(&payload_type));
+                            }
+                            args_code.push(self.visit_expression(arg));
+                            self.expected_type_name = old_expected;
+                        }
+                        return format!("{}::{}({})", expected, name, args_code.join(", "));
                     }
-                    let args_code = self.visit_call_arguments(args);
-                    return format!("{}::{}({})", expected, name, args_code.join(", "));
                 }
                 // Generic struct instantiation `Box<int32>(args)` lowered to a
                 // concrete `__fl_struct_*` aggregate initialization.
@@ -604,6 +721,24 @@ impl CodeGenerator {
                             return "this->as_str()".to_string();
                         }
                         let obj_code = self.visit_expression(object);
+                        // An explicit `.as_str()` on a type that defines the
+                        // method must call it directly: `fastlang_as_str`
+                        // prefers `display()`, which for `string` returns the
+                        // capacity-sized buffer so `.len` would be wrong.
+                        let cpp_t = self.extract_cpp_type_from_expr(object).unwrap_or_default();
+                        let resolved = self.resolve_alias(&cpp_t);
+                        let base_name = resolved.rsplit("::").next().unwrap_or(&resolved);
+                        // Enum `as_str` lowers to a `fastlang_as_str` overload,
+                        // not a member — only class types get `.as_str()`.
+                        let has_as_str_method = !self.enum_types.contains(&resolved)
+                            && !self.enum_types.contains(base_name)
+                            && self.method_return_types.contains_key(&format!(
+                                "{}::as_str",
+                                base_name
+                            ));
+                        if has_as_str_method {
+                            return format!("{}.as_str()", obj_code);
+                        }
                         return format!("fastlang_as_str({})", obj_code);
                     }
                     if property == "copy" && args.is_empty() {
@@ -1473,12 +1608,7 @@ impl CodeGenerator {
                             } else {
                                 s.clone()
                             };
-                            let escaped = processed_s
-                                .replace('\\', "\\\\")
-                                .replace('"', "\\\"")
-                                .replace('\n', "\\n")
-                                .replace('\r', "\\r")
-                                .replace('\t', "\\t");
+                            let escaped = escape_cpp_string(&processed_s);
                             self.emit(&format!("__append(\"{}\");", escaped));
                             let trimmed = processed_s.trim_end();
                             prev_ended_with_equal =
@@ -1529,12 +1659,7 @@ impl CodeGenerator {
             }
             Expr::TokenStream(stream) => {
                 let s = stream.as_str();
-                let escaped = s
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('\n', "\\n")
-                    .replace('\r', "\\r")
-                    .replace('\t', "\\t");
+                let escaped = escape_cpp_string(&s);
                 format!("fastlang_string_create_from_ptr(\"{}\")", escaped)
             }
         }
@@ -2120,5 +2245,32 @@ pub(crate) fn transform_fastreact_html(input: &str) -> String {
     out = out.replace(" live=", " hx-trigger=");
     out = out.replace("\nlive=", "\nhx-trigger=");
 
+    out
+}
+
+/// Escapes a string for emission inside a C++ string literal. Control bytes
+/// become `\xHH` escapes, and a `""` literal break is inserted before a
+/// following hex digit so C/C++ does not greedily absorb it into `\xHH`.
+pub(crate) fn escape_cpp_string(s: &str) -> String {
+    let mut out = String::new();
+    let mut last_was_hex_escape = false;
+    for c in s.chars() {
+        if last_was_hex_escape && c.is_ascii_hexdigit() {
+            out.push_str("\"\"");
+        }
+        last_was_hex_escape = false;
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7F => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+                last_was_hex_escape = true;
+            }
+            _ => out.push(c),
+        }
+    }
     out
 }

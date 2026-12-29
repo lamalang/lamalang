@@ -2405,10 +2405,17 @@ fn collect_mono_methods(
             }
         }
     }
-    for impl_template in impls {
-        if impl_template.target_key != template_name {
-            continue;
-        }
+    let mut matching_impls: Vec<&ImplTemplate> = impls
+        .iter()
+        .filter(|impl_template| impl_template.target_key == template_name)
+        .collect();
+    matching_impls.sort_by_key(|impl_template| {
+        impl_template
+            .target_generics
+            .iter()
+            .any(|generic| matches!(generic, BaseType::GenericParam(_)))
+    });
+    for impl_template in matching_impls {
         let mut impl_substitutions = substitutions.clone();
         let mut applies = true;
         for (index, target_generic) in impl_template.target_generics.iter().enumerate() {
@@ -2448,23 +2455,24 @@ fn collect_mono_methods(
         }
     }
 
-    // Substitute and deduplicate by method name (first definition wins,
-    // matching the previous backend behavior).
+    // Substitute and keep the first declaration in each genericity class.
+    // Generic methods must survive receiver specialization so backends can
+    // instantiate their remaining method parameters on demand.
     let mut seen = HashSet::new();
     let mut methods = Vec::new();
     let mut handle_block = Vec::new();
     let mut static_block = Vec::new();
     for (mut decl, map, bucket) in method_decls {
-        let name = match &decl {
+        let (name, is_generic) = match &decl {
             Decl::FnDecl {
                 name,
                 is_prototype,
                 generics,
                 ..
-            } if !*is_prototype && generics.is_empty() => name.clone(),
+            } if !*is_prototype => (name.clone(), !generics.is_empty()),
             _ => continue,
         };
-        if !seen.insert(name) {
+        if !seen.insert((name, is_generic)) {
             continue;
         }
         subst_decl(&mut decl, &map);

@@ -283,11 +283,92 @@ impl Parser {
             false
         };
 
-        let target = self.parse_impl_target_name()?;
-        let mut target_generics = Vec::new();
+        // New array-impl syntax: `impl<T> T[]` and `impl char[]`.
+        // Generic parameters may appear before the target type name.
+        let mut leading_generics = Vec::new();
         if self.peek().kind == TokenKind::Less {
-            self.parse_generics(&mut target_generics, &mut Vec::new())?;
-            for g in &target_generics {
+            self.parse_generics(&mut leading_generics, &mut Vec::new())?;
+            for g in &leading_generics {
+                let gen_name = match g {
+                    BaseType::GenericParam(n) => n.clone(),
+                    BaseType::Blueprint { name, .. } => name.clone(),
+                    _ => g.as_str(),
+                };
+                self.current_generics.insert(gen_name);
+            }
+        }
+
+        let raw_target = self.parse_impl_target_name()?;
+        let mut bracket_depth = 0usize;
+        while self.peek().kind == TokenKind::LBracket {
+            if self.peek_ahead(1).map(|t| &t.kind) != Some(&TokenKind::RBracket) {
+                return Err(
+                    "Syntax Error: expected '[]' in impl target; use 'impl<T> T[]' or 'impl char[]'"
+                        .to_string(),
+                );
+            }
+            self.advance(); // '['
+            self.advance(); // ']'
+            bracket_depth += 1;
+        }
+        if raw_target == "array" {
+            return Err(
+                "Syntax Error: 'impl array<...>' is no longer supported; use 'impl<T> T[] -> { ... }' or 'impl char[] -> { ... }'"
+                    .to_string(),
+            );
+        }
+
+        let mut target = raw_target.clone();
+        let mut target_generics = Vec::new();
+        if bracket_depth > 0 {
+            target = "array".to_string();
+            let leading_generic = leading_generics.iter().find_map(|g| match g {
+                BaseType::GenericParam(name) if name == &raw_target => {
+                    Some(BaseType::GenericParam(name.clone()))
+                }
+                BaseType::Blueprint { name, .. } if name == &raw_target => {
+                    Some(BaseType::GenericParam(name.clone()))
+                }
+                _ => None,
+            });
+            let base_target = if let Some(g) = leading_generic {
+                g
+            } else if raw_target == "char" {
+                BaseType::Char
+            } else if raw_target == "bool" {
+                BaseType::Bool
+            } else if raw_target == "uchar" {
+                BaseType::UChar
+            } else if raw_target.starts_with("int") {
+                BaseType::Int(Size::S32)
+            } else if raw_target.starts_with("uint") {
+                BaseType::UInt(Size::S32)
+            } else if raw_target.starts_with("float") {
+                BaseType::Float(Size::S64)
+            } else if let Some(meta) = self.metadata.get(&raw_target) {
+                meta.ty.clone()
+            } else {
+                BaseType::Blueprint {
+                    name: raw_target.clone(),
+                    fields: Box::new(std::collections::HashMap::new()),
+                    methods: Box::new(std::collections::HashMap::new()),
+                    generics: Vec::new(),
+                }
+            };
+            let mut element_type = base_target;
+            for _ in 1..bracket_depth {
+                element_type = BaseType::Array {
+                    base_type: Box::new(element_type),
+                    size: Box::new(None),
+                };
+            }
+            target_generics.push(element_type);
+        } else {
+            target_generics.extend(leading_generics.clone());
+            if self.peek().kind == TokenKind::Less {
+                self.parse_generics(&mut target_generics, &mut Vec::new())?;
+            }
+            for g in target_generics.iter().skip(leading_generics.len()) {
                 let gen_name = match g {
                     BaseType::GenericParam(n) => n.clone(),
                     BaseType::Blueprint { name, .. } => name.clone(),

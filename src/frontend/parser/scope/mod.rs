@@ -29,8 +29,7 @@ pub(crate) fn set_decl_visibility(decl: &mut Decl, vis: Visibility) {
 
 impl Parser {
     pub fn get_handle_type(&self, t: TokenKind) -> HandleMethods {
-        let name = HandleMethods::from_str(t.as_str());
-        name
+        HandleMethods::from_str(t.as_str())
     }
     pub fn is_valid_handle(&mut self, handles: Vec<HandleMethods>, t: TokenKind) -> bool {
         let t_h = self.get_handle_type(t);

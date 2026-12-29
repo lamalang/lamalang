@@ -980,6 +980,16 @@ impl Interpreter {
                     println!("{}", self.compile_print_parts(args)?.join(" "));
                     return Ok(Expr::LiteralVoid);
                 }
+                if target_fn_name == "@compile::eprint" {
+                    let text = self.compile_print_parts(args)?.join(" ");
+                    crate::middle_end::interpreter::write_stderr_colored(&text, false);
+                    return Ok(Expr::LiteralVoid);
+                }
+                if target_fn_name == "@compile::eprint_line" {
+                    let text = self.compile_print_parts(args)?.join(" ");
+                    crate::middle_end::interpreter::write_stderr_colored(&text, true);
+                    return Ok(Expr::LiteralVoid);
+                }
 
                 if target_fn_name == "@compile::rand" || target_fn_name == "rand" {
                     let mut target_type = generics

@@ -40,12 +40,12 @@ The split avoids passing a constructor argument whose FFI result is a struct by 
 
 - `--emit-ir`, `--print-ir`, `--ir-out`, and `--ir-file` are accepted, but the emit-IR flag and output path are discarded. No IR file is written.
 - `--target <TARGET>` is passed to the module loader as a target/module selection path. It is **not** a CPU architecture selector despite the help text.
-- `lama test` does not parse `#[test]` attributes. It compiles and runs each `.lc`/`.fast`/`.fs` file directly inside the project's `tests/` directory.
+- `lama test` does not parse `#[test]` attributes. It recursively discovers `.lc`/`.fast`/`.fs` files below the project's `tests/` directory (excluding generated `build`, `target`, hidden folders, and `tests/cranelift/` unless explicitly selected), and honors `EXPECT`, `EXPECT_ERROR`, `COMPILER_EXPECT`, `INPUT`, and `EXPECT_EXIT` directives.
 
 ## Standard library gaps
 
 - There are no `std::dom` or `std::web` modules. Use [std::document](stdlib/document.md), [std::html](stdlib/html.md), and [std::http](stdlib/http.md).
-- `std::color` is a placeholder with no public API. It is **Planned**.
+- `std::color` provides a self-contained `struct Color` with associated color constants and `handle display`; all three backends print colors through the normal `print`/`println` display path. On Windows consoles the `clib/fmt.h` runtime enables virtual-terminal processing, and `NO_COLOR` disables `eprint`/`eprintln` color.
 - `std::coroutine` contains an early `go` struct. It is **Paused / Discontinued** and not part of the stable API.
 - `@compile::is_active(...)` reports `false` for `CompilerFlag::Release`, `CompilerFlag::Test`, and `CompilerFlag::Benchmark`; only `Debug` and `Verbose` can be active.
 
