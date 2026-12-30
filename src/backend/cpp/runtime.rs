@@ -283,7 +283,11 @@ struct fastlang_strbuf {
 
     void append(const char* s) {
         if (!s) return;
-        size_t slen = std::strlen(s);
+        append(s, std::strlen(s));
+    }
+
+    void append(const char* s, size_t slen) {
+        if (!s && slen != 0) return;
         if (length + slen + 1 > capacity) {
             size_t new_cap = (capacity == 0) ? 256 : (capacity * 2);
             while (new_cap < length + slen + 1) new_cap *= 2;
@@ -292,7 +296,7 @@ struct fastlang_strbuf {
             data = next;
             capacity = new_cap;
         }
-        std::memcpy(data + length, s, slen);
+        if (slen != 0) std::memcpy(data + length, s, slen);
         length += slen;
         data[length] = '\0';
     }

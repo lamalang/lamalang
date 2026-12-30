@@ -1,0 +1,6 @@
+fn bad(cb: fn) -> void {
+}
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: Bare `fn` type is not allowed

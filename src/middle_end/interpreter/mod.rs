@@ -23,9 +23,12 @@ pub use vm::ValueInterpreter;
 /// Writes an error message to stderr. ANSI red is emitted unless `NO_COLOR`
 /// is set to a non-empty value; Windows consoles get virtual-terminal mode.
 pub fn write_stderr_colored(text: &str, newline: bool) {
-    use std::io::Write as _;
+    use std::io::{IsTerminal as _, Write as _};
     enable_console_vt();
-    let color = !std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+    // Automatic red wrapping is gated on an interactive stderr terminal as
+    // well as `NO_COLOR`, so redirected stderr stays free of ANSI escapes.
+    let color = !std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
+        && std::io::stderr().is_terminal();
     let mut stderr = std::io::stderr().lock();
     let result = if color {
         write!(stderr, "\x1b[31m{text}\x1b[0m")

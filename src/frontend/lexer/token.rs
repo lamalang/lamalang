@@ -60,7 +60,6 @@ static SOURCE_FILES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 /// Registers a source path and returns its stable `FileId`. Used by macro
 /// expansion diagnostics so definition sites can point at the file that
 /// actually contains the macro (including imported modules).
-#[allow(dead_code)]
 pub fn register_source_file(path: &str) -> FileId {
     let mut normalized = path.replace('\\', "/");
     if let Some(stripped) = normalized.strip_prefix("//?/") {

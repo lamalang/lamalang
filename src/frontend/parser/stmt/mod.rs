@@ -368,8 +368,8 @@ impl Parser {
             return Ok(Some(stmt));
         }
         // Migration diagnostic for the removed `set` keyword.
-        if let TokenKind::Identifier(n) = &self.peek().kind {
-            if n == "set" {
+        if let TokenKind::Identifier(n) = &self.peek().kind
+            && n == "set" {
                 let next = self.tokens.get(self.current + 1).map(|t| &t.kind);
                 let looks_like_old_set =
                     matches!(next, Some(TokenKind::Identifier(_)) | Some(TokenKind::Dot));
@@ -380,7 +380,6 @@ impl Parser {
                     );
                 }
             }
-        }
         let result: Result<crate::frontend::parser::ast::Stmt, String> = match &self.peek().kind {
             TokenKind::SemiColon => {
                 self.advance();
@@ -438,15 +437,12 @@ impl Parser {
             | TokenKind::TypeUStr
             | TokenKind::TypeBool
             | TokenKind::TypeVoid => {
-                if let Some(next) = self.tokens.get(self.current + 1) {
-                    if let TokenKind::Identifier(_) = next.kind {
-                        if let Some(after) = self.tokens.get(self.current + 2) {
-                            if after.kind == TokenKind::LParen || after.kind == TokenKind::Less {
+                if let Some(next) = self.tokens.get(self.current + 1)
+                    && let TokenKind::Identifier(_) = next.kind
+                        && let Some(after) = self.tokens.get(self.current + 2)
+                            && (after.kind == TokenKind::LParen || after.kind == TokenKind::Less) {
                                 return self.parse_fn_decl().map(Stmt::Declaration).map(Some);
                             }
-                        }
-                    }
-                }
                 self.parse_var_decl_statement(scope)
             }
             TokenKind::TypeFn
@@ -458,21 +454,18 @@ impl Parser {
             TokenKind::TypeFunction => {
                 if let Some(next) = self.tokens.get(self.current + 1) {
                     if next.kind == TokenKind::DoubleColon {
-                        if let Some(sub) = self.tokens.get(self.current + 2) {
-                            if matches!(sub.kind, TokenKind::Fn | TokenKind::TypeFn) {
+                        if let Some(sub) = self.tokens.get(self.current + 2)
+                            && matches!(sub.kind, TokenKind::Fn | TokenKind::TypeFn) {
                                 self.advance(); // consume 'function'
                                 self.advance(); // consume '::'
                                 return self.parse_fn_decl().map(Stmt::Declaration).map(Some);
                             }
-                        }
-                    } else if let TokenKind::Identifier(_) = next.kind {
-                        if let Some(after) = self.tokens.get(self.current + 2) {
-                            if after.kind == TokenKind::LParen || after.kind == TokenKind::Less {
+                    } else if let TokenKind::Identifier(_) = next.kind
+                        && let Some(after) = self.tokens.get(self.current + 2)
+                            && (after.kind == TokenKind::LParen || after.kind == TokenKind::Less) {
                                 self.advance(); // consume 'function', identifier is function name
                                 return self.parse_fn_decl().map(Stmt::Declaration).map(Some);
                             }
-                        }
-                    }
                 }
                 self.parse_var_decl_statement(scope)
             }
@@ -504,8 +497,8 @@ impl Parser {
                             }
                             _ => {}
                         }
-                    } else if let TokenKind::Identifier(_) = next.kind {
-                        if let Some(after) = self.tokens.get(self.current + 2) {
+                    } else if let TokenKind::Identifier(_) = next.kind
+                        && let Some(after) = self.tokens.get(self.current + 2) {
                             if after.kind == TokenKind::DoubleColon {
                                 self.advance(); // consume 'object'
                                 return self
@@ -513,21 +506,19 @@ impl Parser {
                                     .map(Stmt::Declaration)
                                     .map(Some);
                             } else if after.kind == TokenKind::Assign {
-                                if let Some(after_assign) = self.tokens.get(self.current + 3) {
-                                    if after_assign.kind == TokenKind::LBrace {
+                                if let Some(after_assign) = self.tokens.get(self.current + 3)
+                                    && after_assign.kind == TokenKind::LBrace {
                                         self.advance(); // consume 'object'
                                         return self
                                             .parse_blueprint_decl()
                                             .map(Stmt::Declaration)
                                             .map(Some);
                                     }
-                                }
                             } else if after.kind == TokenKind::LBrace {
                                 self.advance(); // consume 'object'
                                 return self.parse_enum_decl().map(Stmt::Declaration).map(Some);
                             }
                         }
-                    }
                 }
                 self.parse_var_decl_statement(scope)
             }

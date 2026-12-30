@@ -661,8 +661,10 @@ impl C99Generator {
                 if property == "len"
                     && let Some(BaseType::Str) = self.expr_type(object)
                 {
+                    self.runtime_helpers
+                        .insert(crate::backend::c::runtime::C99RuntimeHelper::StrConcat);
                     let obj = self.visit_expr(object)?;
-                    return Ok(format!("(int64_t)strlen((const char*)({}))", obj));
+                    return Ok(format!("(int64_t)__fl_str_len((const char*)({}))", obj));
                 }
                 if property == "len"
                     && (matches!(self.expr_type(object), Some(BaseType::UStr))
@@ -1156,27 +1158,68 @@ impl C99Generator {
                     // into a `__fl_str_cat` chain; interpolated expressions
                     // are already string-like (`display`/`as_str` results).
                     ForeignKind::Safe | ForeignKind::Raw => {
-                        let mut parts: Vec<String> = Vec::new();
+                        // Each part carries its byte length. Static chunks are
+                        // escaped with the shared helper (so decoded `\0`,
+                        // quotes, backslashes and control bytes stay safe),
+                        // headered `char[]` values use their length header (so
+                        // embedded NUL bytes survive), and bare C strings fall
+                        // back to `strlen`.
+                        let mut parts: Vec<(String, String)> = Vec::new();
                         for chunk in chunks {
                             match chunk {
                                 ForeignChunk::Static(s) => {
-                                    parts.push(format!(
-                                        "\"{}\"",
-                                        s.replace('\\', "\\\\")
-                                            .replace('"', "\\\"")
-                                            .replace('\n', "\\n")
-                                            .replace('\r', "\\r")
-                                            .replace('\t', "\\t")
+                                    parts.push((
+                                        format!("\"{}\"", escape_c_string(s)),
+                                        format!("(size_t){}", s.len()),
                                     ));
                                 }
                                 ForeignChunk::Interpolation(inner) => {
-                                    let code = self.visit_expr(inner)?;
-                                    parts.push(format!("(const char*)({})", code));
+                                    let target = match inner.as_ref() {
+                                        Expr::HandleCall {
+                                            object,
+                                            handle_name,
+                                            args,
+                                        } if handle_name == "display" && args.is_empty() => {
+                                            object.as_ref()
+                                        }
+                                        other => other,
+                                    };
+                                    let obj_ty = self.expr_type(target);
+                                    let is_char_array = matches!(
+                                        obj_ty,
+                                        Some(BaseType::Array { ref base_type, .. })
+                                            if matches!(base_type.as_ref(), BaseType::Char)
+                                    );
+                                    let code = if is_char_array {
+                                        self.visit_expr(target)?
+                                    } else {
+                                        self.visit_expr(inner)?
+                                    };
+                                    let len_expr = if is_char_array {
+                                        self.runtime_helpers.insert(
+                                            crate::backend::c::runtime::C99RuntimeHelper::Array,
+                                        );
+                                        format!(
+                                            "(size_t)__fl_array_len((const void*)({}))",
+                                            code
+                                        )
+                                    } else {
+                                        format!("(size_t)strlen((const char*)({}))", code)
+                                    };
+                                    parts.push((format!("(const char*)({})", code), len_expr));
                                 }
                                 ForeignChunk::Statements(stmts) => {
+                                    // Wrap chunk statements in a lexical block
+                                    // so local names cannot collide with the
+                                    // enclosing scope (matches C++'s IIFE and
+                                    // the interpreter's child frame).
+                                    self.emit_line("{");
+                                    self.indent_level_inc();
                                     for stmt in stmts {
                                         self.visit_stmt(stmt)?;
                                     }
+                                    self.indent_level_dec();
+                                    self.emit_line("}");
                                 }
                             }
                         }
@@ -1185,14 +1228,16 @@ impl C99Generator {
                         }
                         self.runtime_helpers
                             .insert(crate::backend::c::runtime::C99RuntimeHelper::StrConcat);
-                        let mut acc = format!("(const char*)({})", parts.remove(0));
-                        for part in parts {
-                            acc = format!(
-                                "__fl_str_cat((const char*)({}), (const char*)({}))",
-                                acc, part
+                        let (mut acc_code, mut acc_len) = parts.remove(0);
+                        for (code, len) in parts {
+                            let new_len = format!("(({}) + ({}))", acc_len, len);
+                            acc_code = format!(
+                                "(const char*)__fl_str_cat_len({}, {}, {}, {})",
+                                acc_code, acc_len, code, len
                             );
+                            acc_len = new_len;
                         }
-                        Ok(acc)
+                        Ok(acc_code)
                     }
                     ForeignKind::Html | ForeignKind::Json => {
                         Err(self
@@ -1322,6 +1367,16 @@ impl C99Generator {
             sig_params.push((p.name.clone(), pt.clone()));
             self.var_types.insert(p.name.clone(), pt);
         }
+        // An omitted return in an expected function type (`lambda<(T)>` /
+        // `fn(T)`) has no concrete C return type. Infer it from the lambda
+        // body; if the declared callback type remains unresolved, `fn_ptr_ret`
+        // reports a clear C99 diagnostic instead of silently using `int64_t`.
+        let exp_ret = exp_ret.filter(|t| {
+            !matches!(
+                t,
+                BaseType::GenericParam(_) | BaseType::Unknown | BaseType::Auto
+            )
+        });
         let ret_ty = return_type
             .cloned()
             .or(exp_ret)
@@ -1350,7 +1405,7 @@ impl C99Generator {
         None
     }
 
-    fn infer_lambda_return_type_with_params(
+    pub(crate) fn infer_lambda_return_type_with_params(
         &self,
         body: &[Stmt],
         params: &std::collections::HashMap<String, BaseType>,

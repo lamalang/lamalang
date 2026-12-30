@@ -11,12 +11,17 @@ lambda<(int32, int32) -> int32> add = |x: int32, y: int32| x + y;
 int32 sum = add(15, 25); // -> 40
 ```
 
-The signature can be inferred from the parameter types:
+The argument list is required, but the `-> ReturnType` part is optional and is inferred from the lambda body or the declared target type:
 
 ```rust
-lambda multiply = |x: int32, y: int32| x * y;
+lambda<(int32, int32)> multiply = |x: int32, y: int32| x * y;
 int32 product = multiply(4, 5); // -> 20
+
+lambda<(int32)> inc = |x: int32| x + 1;
+println(inc(4)); // -> 5
 ```
+
+Bare `lambda` (without `<(...)>` or `(...)`) is rejected; specify the parameter list. Variadic markers (`...`) are not supported inside `lambda`/`fn` type annotations and are rejected with a diagnostic; function declarations keep the regular `...name: T` variadic parameter syntax.
 
 When the target type is known, parameter types can be omitted:
 
@@ -43,7 +48,11 @@ int32 result = apply_op(10, 5, add); // -> 15
 ```rust
 Fn<(int32), int32> dbl = |x: int32| x * 2;
 println(dbl(21)); // -> 42
+
+Fn<(int32)> optional_ret = &add_two; // return inferred from add_two
 ```
+
+Lowercase `fn((ParamTypes))` works as a parameter type with an optional `-> ReturnType`, for example `fn apply(f: fn(int32), v: int32) -> int32`. The return type is inferred from the callback's use in the body, the passed function/lambda, or the target declaration. Bare `fn` without a parameter list is rejected.
 
 Call a function value with `(...)`. Callable `ref`/`mutRef` wrappers also forward calls and expose the `call` handle (`op-.call(x, y)`); see [Handles](handles.md#lifecycle-conversion-and-ownership-handles).
 

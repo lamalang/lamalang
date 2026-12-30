@@ -2,6 +2,42 @@
 
 > Ordering convention: newest first. Always add each new release section at the top of this file, directly above the previous entry (and above older entries such as `0.1.6-s3nsnf`). Never append new notes at the bottom. Use the Git tag as the section heading (for example `v0.1.7g2`). The release workflow extracts the section whose heading matches the pushed tag.
 
+## v0.1.7-g3
+
+Gamma 3 pre-release. The Cargo package version is `0.1.7-g3`, and `lama --version` prints `lama 0.1.7-g3`.
+
+Highlights:
+
+- Windows test-runner file-lock fix: generated C99/C++ library headers and sources under `build/lama_test/lib` are written only when their bytes change, and Windows writes retry briefly on transient sharing errors (`ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`). Three consecutive full `lama test -b c99` runs pass `232 passed, 0 failed` (exit 0).
+- Clippy and dead-code cleanup (the planned `v0.1.7-g4` Clippy cleanup is folded into `v0.1.7-g3`): `cargo clippy --offline --all-targets` drops from `274` binary / `275` test-target warnings to `13` binary / `13` test-target warnings, with no new `#[allow(...)]` attributes. Collapsed `collapsible_if` (232) and `collapsible_match` (11), and fixed `single_match`, `if_same_then_else`, `single_element_loop`, `chunks_exact_to_as_chunks`, `manual_map`, `manual_inspect`, `map_flatten`, `option_as_ref_deref`, `ptr_arg`, `needless_borrow`, `needless_lifetimes`, `let_and_return`, `items_after_test_module`, and type-complexity aliases. Removed `#[allow(dead_code)]` from `register_source_file` and deleted the unused `extract_iter_payload_type` helper.
+- Default compile and run output is quiet. `Compiling ...`, `Loading module ...`, `Including external library ...`, `Compilation successful!`, C++ build status lines, and `--- [Running ...] ---` banners print only with `-v` / `--verbose`. Without verbose, `lama run` shows only the program's own stdout/stderr. Warnings (such as the one-element `new T[len]` warning) and errors are unchanged.
+- `-v` works as the verbose alias after a command or source file (`lama run file.lc -v` or `lama run -v ...`); bare `lama -v` still prints the version. `-d` / `--debug` remains the separate debug-trace flag.
+- Regression test `quiet_default_run_output_and_verbose_status_all_backends` checks interpreter, C++, and C99 for clean default output, verbose status with both flags, and warning visibility without verbose.
+- Final Gamma-closing parity patch (`G1`–`G7`): `str.len` is byte length (interpreter, C++, C99) while `ustr.len` is Unicode scalar count; length-aware interpolation preserves embedded `\0` from `char[]` in C99/C++/interpreter (C99 tracks length-headered strings and keeps the `strlen` fallback for bare C strings); C99 static interpolation chunks use `escape_c_string`; C99 interpolation statement chunks run in a lexical `{ ... }` block (semantic scope updated); `TokenStream.concat` inserts boundary-safe spacing; the interpreter expression recursion limit returns an `InterpreterError` instead of panicking; automatic red `eprint`/`eprintln` is gated on an interactive stderr TTY (explicit `std::color` and `NO_COLOR` unchanged).
+- String interpolation hardening: `\{{` and `\}}` produce literal double braces, single braces stay literal, `{{...}}` handles nested strings/chars/comments/balanced `{ ... }` blocks, physical multiline `"..."` literals normalize CRLF to `\n`, and inner interpolation syntax errors report real source line/column. `u"..."` (`ustr`) remains non-interpolated.
+- Escape policy documented and enforced: `str` `\xNN` accepts `00`–`FF` with consistent UTF-8 U+00NN encoding across all three backends (raw single-byte `\x80`–`\xFF` storage deferred to the Alpha fat-slice pass); `ustr` rejects `\x80`–`\xFF` with a lexer error.
+- `lambda` and `fn` type annotations require an explicit parameter list (`lambda<(...)>` / `fn(...)`; bare forms are rejected) and allow omitted `-> ReturnType`, inferred from the nearby lambda body, passed function/lambda, target declaration, or callback use. Variadic markers inside `lambda`/`fn` type annotations are rejected with a diagnostic; function declarations keep `...name: T`.
+
+Verification on the final Gamma-closing worktree (2026-12-30):
+
+- `cargo build --offline`: exit 0.
+- `lama test` (interpreter): `239 passed, 0 failed`, exit 0.
+- `lama test -b cpp`: `239 passed, 0 failed`, exit 0.
+- `lama test -b c99`: `239 passed, 0 failed`, exit 0.
+- Examples runner: `7 Passed, 0 Failed`, exit 0; `run_all_examples` also passed inside the final `cargo test` run.
+- `cargo test --offline --no-fail-fast -- --test-threads=1`: exit 101; unit tests `12 passed, 0 failed`; integration tests `21 passed, 1 failed, 1 ignored`. The sole failure is the existing Cranelift AOT suite (`126 Passed, 77 Failed`, `Failed to define function input`), which remains untouched and unignored. `gamma_g6_interpreter_recursion_guard_returns_error` passes after fixing the test helper backend label from `"interpreter"` to `"i"`.
+- `cargo clippy --offline --all-targets`: exit 0; **13 binary / 13 test-target** warnings (the g3 edits introduced two `useless_format` warnings in `src/frontend/parser/expr.rs`, fixed with plain `.to_string()`; no new `#[allow(...)]`).
+- `git -c core.whitespace=cr-at-eol diff --check` on the edited files (excluding legacy `docs/internal/todo.lc`): exit 0.
+
+Known limitations:
+
+- Remaining Clippy warnings (13 binary / 13 test-target): 7 `collapsible_if` in the untouched Cranelift backend; 4 `too_many_arguments` in wide codegen/expansion signatures (deferred); 2 `missing_const_for_thread_local` that cannot be fixed cleanly (`BTreeMap` initializer is already `const`, and `HashMap::new` is not `const` in this toolchain).
+- Deferred beyond Gamma: arbitrary-anchor `def ... end` `TokenStream` capture and token-slice refeed (only `TokenStream.concat` boundary spacing is fixed here), Goose-style trailing blocks, `ustr`/`str` internal improvements and raw single-byte `\x80`–`\xFF` storage plus removal of the `G2` C99 length registry (Beta/Alpha `fat-slice` pass), and the remaining Beta/Alpha items in `docs/internal/todo.md`.
+- Variadic `lambda`/`fn` type annotations are currently rejected with a clear diagnostic (`tests/fail_26_variadic_fn_type.lc`) and deferred to Beta 1, alongside type reflection and TokenStream work, because variadic itself needs a broader rework.
+- The C99 `int64_t` callback-return fallback was removed: unresolved callback return types now fail with a clear C99 diagnostic (`src/backend/c/types.rs:393`, `fn_ptr_ret`); the old fallback site in `resolve_lambda_signature` (`src/backend/c/expr.rs:1380`) now infers from the lambda body instead. Callback parameter-type fallback (`fn_ptr_param_types` in `src/backend/c/types.rs:378`) is unchanged for this patch.
+- Cranelift AOT remains a separate deferred workstream (`Failed to define function input`).
+- Gamma is closed by this patch.
+
 ## v0.1.7g2
 
 Gamma 2 pre-release. The Cargo package version is `0.1.7-g2`, and `lama --version` prints `lama 0.1.7-g2`.
@@ -30,11 +66,11 @@ Verification on the release-closing worktree (2026-12-29, after the `struct Colo
 
 Known limitations:
 
-- Cranelift AOT remains experimental; the unfiltered AOT fixture suite still fails with `Failed to define function input` (deferred to `v0.1.7-g3`).
+- Cranelift AOT remains experimental; the unfiltered AOT fixture suite still fails with `Failed to define function input` (separate deferred workstream, not part of `v0.1.7-g3`).
 - Interpreter thread spawning rejects closures that reference captured locals; capture-free closures run on fresh interpreter threads. General C ABI callbacks and aggregate-by-value FFI remain limited.
 - C99 `panic` and `@sys::exit` cleanup still covers only the current function's active scopes.
 - `std::coroutine` remains paused rather than a stable API.
-- Deferred to `v0.1.7-g3`: TokenStream refactor, embedded-print and temporary string-concat cleanup, Cranelift AOT, and the remaining planned tasks in `docs/internal/todo.md`.
+- Deferred beyond `v0.1.7-g2`: TokenStream refactor, embedded-print and temporary string-concat cleanup (deferred from `v0.1.7-g3` to a later structural pass), Cranelift AOT (separate deferred workstream), and the remaining planned tasks in `docs/internal/todo.md`.
 
 ## v0.1.7g1
 

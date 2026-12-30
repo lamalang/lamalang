@@ -174,8 +174,8 @@ impl CodeGenerator {
                     self.visit_statement(s);
                 }
                 self.indent_level -= 1;
-                if let Some(eb) = else_block {
-                    if !has_compile_directive(eb) {
+                if let Some(eb) = else_block
+                    && !has_compile_directive(eb) {
                         self.emit("} else {");
                         self.indent_level += 1;
                         for s in eb {
@@ -183,7 +183,6 @@ impl CodeGenerator {
                         }
                         self.indent_level -= 1;
                     }
-                }
                 self.emit("}");
             }
             Stmt::ForInStmt {
@@ -441,8 +440,8 @@ impl CodeGenerator {
                                         )
                                     );
                                     self.indent_level += 1;
-                                    if !args.is_empty() {
-                                        if let Expr::ObjectLiteral(stmts) = &args[0] {
+                                    if !args.is_empty()
+                                        && let Expr::ObjectLiteral(stmts) = &args[0] {
                                             let var_names: Vec<String> = stmts
                                                 .iter()
                                                 .filter_map(|s| match s {
@@ -493,7 +492,6 @@ impl CodeGenerator {
                                                 ));
                                             }
                                         }
-                                    }
                                     for case_stmt in body {
                                         self.visit_statement(case_stmt);
                                     }
@@ -557,13 +555,11 @@ impl CodeGenerator {
                                             operator,
                                             right,
                                         } = e
-                                        {
-                                            if operator == "|" {
+                                            && operator == "|" {
                                                 flatten_pipe(left, out);
                                                 flatten_pipe(right, out);
                                                 return;
                                             }
-                                        }
                                         out.push(e);
                                     }
                                     let mut patterns = Vec::new();
@@ -907,13 +903,11 @@ impl CodeGenerator {
                 }
             }
             Stmt::CallStmt(expr) => {
-                if let Expr::Call { callee, .. } = expr {
-                    if let Expr::NamespaceAccess { namespace, .. } = &**callee {
-                        if namespace == "@compile" {
+                if let Expr::Call { callee, .. } = expr
+                    && let Expr::NamespaceAccess { namespace, .. } = &**callee
+                        && namespace == "@compile" {
                             return;
                         }
-                    }
-                }
                 let expr_code = self.visit_expression(expr);
                 self.emit(&format!("{};", expr_code));
             }

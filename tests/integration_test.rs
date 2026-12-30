@@ -1810,6 +1810,126 @@ fn compiler_verbose_flag_controls_dependency_message() {
 }
 
 #[test]
+fn quiet_default_run_output_and_verbose_status_all_backends() {
+    let fast_bin = env!("CARGO_BIN_EXE_lama");
+    let root = Path::new("target/test_quiet_io");
+    let _ = fs::remove_dir_all(root);
+    for backend in ["i", "cpp", "c99"] {
+        let dir = root.join(backend);
+        fs::create_dir_all(&dir).unwrap();
+        let fixture = dir.join("quiet_probe.lc");
+        fs::write(
+            &fixture,
+            "import std::fmt::*;\nfn main() -> int32 { println(\"QUIET_IO_PROBE\"); return 0; }\n",
+        )
+        .unwrap();
+        let fixture_arg = fixture.to_string_lossy().into_owned();
+
+        let output = Command::new(fast_bin)
+            .arg("run")
+            .arg(&fixture)
+            .arg("-b")
+            .arg(backend)
+            .output()
+            .unwrap_or_else(|error| panic!("failed to run quiet probe on {backend}: {error}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "quiet probe failed on {backend}: stdout={stdout:?} stderr={stderr:?}"
+        );
+        assert_eq!(
+            stdout.trim(),
+            "QUIET_IO_PROBE",
+            "default run output must contain only program stdout on {backend}: {stdout:?} (stderr: {stderr:?})"
+        );
+        for marker in [
+            "Compiling ",
+            "Compilation successful",
+            "--- [Running",
+            "Including external library",
+        ] {
+            assert!(
+                !stdout.contains(marker),
+                "default run leaked {marker:?} on {backend}: {stdout:?}"
+            );
+        }
+        assert!(
+            !stderr.contains("Compiling "),
+            "default run leaked compiler status on stderr for {backend}: {stderr:?}"
+        );
+
+        for flag in ["--verbose", "-v"] {
+            let verbose_output = Command::new(fast_bin)
+                .arg("run")
+                .arg(&fixture)
+                .arg("-b")
+                .arg(backend)
+                .arg(flag)
+                .output()
+                .unwrap_or_else(|error| {
+                    panic!("failed to run verbose probe ({flag}) on {backend}: {error}")
+                });
+            let verbose_stdout = String::from_utf8_lossy(&verbose_output.stdout);
+            let verbose_stderr = String::from_utf8_lossy(&verbose_output.stderr);
+            assert!(
+                verbose_output.status.success(),
+                "verbose ({flag}) probe failed on {backend}: stdout={verbose_stdout:?} stderr={verbose_stderr:?}"
+            );
+            assert!(
+                verbose_stdout.contains(&format!("Compiling {fixture_arg}...")),
+                "verbose ({flag}) run missing entry status on {backend}: {verbose_stdout:?}"
+            );
+            assert!(
+                verbose_stdout.contains("QUIET_IO_PROBE"),
+                "verbose ({flag}) run missing program output on {backend}: {verbose_stdout:?}"
+            );
+            if backend != "i" {
+                assert!(
+                    verbose_stdout.contains("Compilation successful! Executable is"),
+                    "verbose ({flag}) run missing build status on {backend}: {verbose_stdout:?}"
+                );
+                assert!(
+                    verbose_stdout.contains("--- [Running"),
+                    "verbose ({flag}) run missing run banner on {backend}: {verbose_stdout:?}"
+                );
+            }
+        }
+    }
+
+    let warning_dir = root.join("warning");
+    fs::create_dir_all(&warning_dir).unwrap();
+    let warning_fixture = warning_dir.join("warning_probe.lc");
+    fs::write(
+        &warning_fixture,
+        "import std::fmt::*;\nfn main() -> int32 {\n    int32* arr = new int32[1];\n    println(\"WARN_OK\");\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let warning_output = Command::new(fast_bin)
+        .arg("run")
+        .arg(&warning_fixture)
+        .arg("-b")
+        .arg("i")
+        .output()
+        .expect("failed to run warning probe");
+    let warning_stdout = String::from_utf8_lossy(&warning_output.stdout);
+    let warning_stderr = String::from_utf8_lossy(&warning_output.stderr);
+    assert!(
+        warning_output.status.success(),
+        "warning probe failed: stdout={warning_stdout:?} stderr={warning_stderr:?}"
+    );
+    assert_eq!(
+        warning_stdout.trim(),
+        "WARN_OK",
+        "default warning run leaked compiler status: {warning_stdout:?}"
+    );
+    assert!(
+        warning_stderr.contains("warning: 'new int32[expr]' with one item"),
+        "warning hidden without verbose: {warning_stderr:?}"
+    );
+}
+
+#[test]
 fn comptime_context_reports_selected_backend() {
     let fast_bin = env!("CARGO_BIN_EXE_lama");
     let fixture = Path::new("tests/30_compiler_flags.lc");
@@ -2390,8 +2510,16 @@ fn color_eprint_and_color_display_all_backends() {
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("\x1b[31merror message\x1b[0m"),
-            "missing red eprint stderr on {}: {:?}",
+            stderr.contains("error message"),
+            "missing eprint stderr on {}: {:?}",
+            backend,
+            stderr
+        );
+        // Automatic red wrapping is gated on an interactive stderr TTY, so
+        // captured (redirected) stderr must stay free of ANSI escapes.
+        assert!(
+            !stderr.contains("\x1b["),
+            "redirected stderr must not contain ANSI escapes on {}: {:?}",
             backend,
             stderr
         );
@@ -2415,6 +2543,29 @@ fn color_eprint_and_color_display_all_backends() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stderr), "plain error");
+}
+
+#[test]
+fn gamma_g6_interpreter_recursion_guard_returns_error() {
+    let source = "fn rec(n: int32) -> int32 {\n\
+            if (n <= 0) { return 0; }\n\
+            return rec(n - 1);\n\
+        }\n\
+        fn main() -> int32 { return rec(300); }\n";
+    let (output, _) = run_panic_contract_program("g6_recursion", "i", source);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "deep expression recursion must fail cleanly in the interpreter, stderr: {stderr:?}"
+    );
+    assert!(
+        stderr.contains("expression recursion limit exceeded"),
+        "missing controlled recursion-limit error: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains("panicked") && !stderr.contains("thread 'main'"),
+        "recursion guard must not panic: {stderr:?}"
+    );
 }
 
 #[test]

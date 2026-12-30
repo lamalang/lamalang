@@ -1037,43 +1037,39 @@ impl CodeGenerator {
 
     pub fn scan_declarations(&mut self, flat_ast: &[Stmt]) {
         for stmt in flat_ast {
-            if let Stmt::Declaration(decl) = stmt {
-                match decl {
-                    Decl::EnumDecl {
-                        name,
-                        generics,
-                        generic_defaults,
-                        ..
-                    }
-                    | Decl::BlueprintDecl {
-                        name,
-                        generics,
-                        generic_defaults,
-                        ..
-                    }
-                    | Decl::StructDecl {
-                        name,
-                        generics,
-                        generic_defaults,
-                        ..
-                    } => {
-                        register_generic_defaults(name, generics, generic_defaults);
-                        self.type_generic_params.insert(
-                            name.clone(),
-                            generics
-                                .iter()
-                                .map(|g| match g {
-                                    BaseType::GenericParam(n) => {
-                                        n.trim_start_matches('.').to_string()
-                                    }
-                                    BaseType::Blueprint { name, .. } => name.clone(),
-                                    _ => g.as_str(),
-                                })
-                                .collect(),
-                        );
-                    }
-                    _ => {}
+            if let Stmt::Declaration(
+                Decl::EnumDecl {
+                    name,
+                    generics,
+                    generic_defaults,
+                    ..
                 }
+                | Decl::BlueprintDecl {
+                    name,
+                    generics,
+                    generic_defaults,
+                    ..
+                }
+                | Decl::StructDecl {
+                    name,
+                    generics,
+                    generic_defaults,
+                    ..
+                },
+            ) = stmt
+            {
+                register_generic_defaults(name, generics, generic_defaults);
+                self.type_generic_params.insert(
+                    name.clone(),
+                    generics
+                        .iter()
+                        .map(|g| match g {
+                            BaseType::GenericParam(n) => n.trim_start_matches('.').to_string(),
+                            BaseType::Blueprint { name, .. } => name.clone(),
+                            _ => g.as_str(),
+                        })
+                        .collect(),
+                );
             }
             if let Stmt::Declaration(Decl::FnDecl {
                 name,
@@ -2018,15 +2014,14 @@ impl CodeGenerator {
                 | Stmt::Declaration(Decl::ArrayDecl { .. }) => {
                     self.visit_statement(stmt);
                 }
-                Stmt::Declaration(Decl::EnumDecl { name, variants, .. }) => {
+                Stmt::Declaration(Decl::EnumDecl { name, variants, .. })
                     if !self.emitted_type_defs.contains(name)
                         && variants
                             .iter()
                             .any(|v| !matches!(v.payload, EnumVariantPayload::None))
-                    {
+                    => {
                         self.visit_statement(stmt);
                     }
-                }
                 _ => {}
             }
         }
@@ -2247,11 +2242,10 @@ impl CodeGenerator {
                     alias,
                     ..
                 }) => {
-                    if abi.is_some() {
-                        self.visit_statement(stmt);
-                    } else if module_path
-                        .first()
-                        .is_some_and(|first| first.ends_with(".h") || first.ends_with(".hpp"))
+                    if abi.is_some()
+                        || module_path
+                            .first()
+                            .is_some_and(|first| first.ends_with(".h") || first.ends_with(".hpp"))
                     {
                         self.visit_statement(stmt);
                     } else {
@@ -2850,8 +2844,7 @@ impl CodeGenerator {
                             params,
                             ..
                         } = m
-                        {
-                            if matches!(
+                            && matches!(
                                 fn_name.as_str(),
                                 "property_access"
                                     | "handle_access"
@@ -2866,7 +2859,6 @@ impl CodeGenerator {
                             {
                                 continue;
                             }
-                        }
                         let is_instance = m.is_instance_method();
                         if !is_instance {
                             self.in_static_block = true;
@@ -2893,8 +2885,7 @@ impl CodeGenerator {
                             params,
                             ..
                         } = h
-                        {
-                            if matches!(
+                            && matches!(
                                 fn_name.as_str(),
                                 "property_access"
                                     | "handle_access"
@@ -2909,7 +2900,6 @@ impl CodeGenerator {
                             {
                                 continue;
                             }
-                        }
                         self.visit_declaration(h);
                         if let Decl::FnDecl {
                             name: fn_name,

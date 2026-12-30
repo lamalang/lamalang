@@ -24,8 +24,44 @@ pub mod middle_end;
 pub mod project;
 pub mod update;
 
+type MacroOverloads = HashMap<String, Vec<MacroOverload>>;
+type ModuleMacroOverloads = HashMap<String, HashMap<String, Vec<MacroOverload>>>;
+
 fn include_flag(path: &std::path::Path) -> Option<String> {
     (!path.as_os_str().is_empty()).then(|| format!("-I{}", path.display()))
+}
+
+/// Writes `content` only when the file is missing or different.
+///
+/// Shared generated headers and sources under `build/lama_test/lib` are
+/// written by every test compile. On Windows an immediate rewrite can hit a
+/// transient sharing violation while a compiler or scanner still holds the old
+/// file, so unchanged files are skipped and writes retry briefly on sharing
+/// errors.
+fn write_if_changed(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    if let Ok(existing) = fs::read(path)
+        && existing == content.as_bytes()
+    {
+        return Ok(());
+    }
+    let mut attempts = 0;
+    loop {
+        match fs::write(path, content) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let transient = cfg!(windows)
+                    && matches!(error.raw_os_error(), Some(5) | Some(32) | Some(33));
+                if transient && attempts < 20 {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        25 * attempts.min(8),
+                    ));
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+    }
 }
 
 fn compile_c_translation_units(
@@ -319,11 +355,23 @@ pub fn report_visual_error(source: &str, file: &str, line: usize, column: usize,
 
     eprintln!("\n{}error:{} {}", style.error, style.reset, err_msg);
     if file.is_empty() {
-        eprintln!("  {}-->{} line {}:{}", style.note, style.reset, line, column);
+        eprintln!(
+            "  {}-->{} line {}:{}",
+            style.note, style.reset, line, column
+        );
     } else {
-        eprintln!("  {}-->{} {}:{}:{}", style.note, style.reset, file, line, column);
+        eprintln!(
+            "  {}-->{} {}:{}:{}",
+            style.note, style.reset, file, line, column
+        );
     }
-    eprintln!("{:width$} {}|{}", "", style.note, style.reset, width = line_str_len);
+    eprintln!(
+        "{:width$} {}|{}",
+        "",
+        style.note,
+        style.reset,
+        width = line_str_len
+    );
 
     for i in start_line..=end_line {
         let i_minus_1 = i - 1;
@@ -362,7 +410,13 @@ pub fn report_visual_error(source: &str, file: &str, line: usize, column: usize,
             }
         }
     }
-    eprintln!("{:width$} {}|{}\n", "", style.note, style.reset, width = line_str_len);
+    eprintln!(
+        "{:width$} {}|{}\n",
+        "",
+        style.note,
+        style.reset,
+        width = line_str_len
+    );
 }
 
 pub fn extract_line_col_from_msg(msg: &str) -> (Option<usize>, Option<usize>) {
@@ -505,8 +559,8 @@ pub fn locate_semantic_error_in_source(source: &str, err_msg: &str) -> (usize, u
         && !target.is_empty()
     {
         for (idx, line) in lines.iter().enumerate() {
-            if line.contains(*target) {
-                if let Some(eq) = line.find('=') {
+            if line.contains(*target)
+                && let Some(eq) = line.find('=') {
                     // Prefer the `=` that follows the target expression.
                     if let Some(tpos) = line.find(*target)
                         && eq > tpos
@@ -514,14 +568,13 @@ pub fn locate_semantic_error_in_source(source: &str, err_msg: &str) -> (usize, u
                         return (idx + 1, tpos + 1);
                     }
                 }
-            }
         }
     }
 
     const PRIMITIVE_TYPE_NAMES: &[&str] = &[
-        "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32",
-        "uint64", "usize", "isize", "float", "float32", "float64", "char", "uchar", "str",
-        "ustr", "bool", "void", "type", "unknown", "default",
+        "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+        "usize", "isize", "float", "float32", "float64", "char", "uchar", "str", "ustr", "bool",
+        "void", "type", "unknown", "default",
     ];
     for sym in &quoted {
         if sym.is_empty() || PRIMITIVE_TYPE_NAMES.contains(sym) {
@@ -697,7 +750,12 @@ fn expand_clib_dependencies(
     let mut pending: Vec<String> = used_headers
         .iter()
         .cloned()
-        .chain(used_sources.iter().filter(|name| name.ends_with(".c")).cloned())
+        .chain(
+            used_sources
+                .iter()
+                .filter(|name| name.ends_with(".c"))
+                .cloned(),
+        )
         .collect();
     let mut visited = HashSet::new();
     while let Some(name) = pending.pop() {
@@ -1083,15 +1141,15 @@ fn filtered_module_exports(
     ast: &[Stmt],
     source_env: &Rc<RefCell<Environment>>,
     source_fn_overloads: &HashMap<String, Vec<FnSignature>>,
-    source_macro_overloads: &HashMap<String, Vec<(Vec<Param>, BaseType, Vec<Stmt>)>>,
+    source_macro_overloads: &MacroOverloads,
     deps: &[crate::loader::ImportSpec],
     envs: &HashMap<String, Rc<RefCell<Environment>>>,
     all_fn_overloads: &HashMap<String, HashMap<String, Vec<FnSignature>>>,
-    all_macro_overloads: &HashMap<String, HashMap<String, Vec<(Vec<Param>, BaseType, Vec<Stmt>)>>>,
+    all_macro_overloads: &ModuleMacroOverloads,
 ) -> (
     Rc<RefCell<Environment>>,
     HashMap<String, Vec<FnSignature>>,
-    HashMap<String, Vec<(Vec<Param>, BaseType, Vec<Stmt>)>>,
+    MacroOverloads,
 ) {
     let mut public_names = HashSet::new();
     let mut public_namespaces = HashSet::new();
@@ -1206,7 +1264,7 @@ fn inject_module_exports(
     imports: &Option<Vec<String>>,
     envs: &HashMap<String, Rc<RefCell<Environment>>>,
     all_fn_overloads: &HashMap<String, HashMap<String, Vec<FnSignature>>>,
-    all_macro_overloads: &HashMap<String, HashMap<String, Vec<(Vec<Param>, BaseType, Vec<Stmt>)>>>,
+    all_macro_overloads: &ModuleMacroOverloads,
     debug: bool,
     flatten: bool,
     alias: Option<&str>,
@@ -1780,19 +1838,6 @@ fn find_c99_compiler() -> (String, bool) {
     ("clang".to_string(), false)
 }
 
-#[cfg(test)]
-mod c99_compiler_tests {
-    use super::tcc_sidecar_path;
-
-    #[test]
-    fn sidecar_path_is_below_tcc_dir() {
-        let path = tcc_sidecar_path(std::path::Path::new("app"));
-        assert_eq!(path.parent().and_then(|p| p.file_name()), Some(std::ffi::OsStr::new("tcc")));
-        let expected = if cfg!(windows) { "tcc.exe" } else { "tcc" };
-        assert_eq!(path.file_name(), Some(std::ffi::OsStr::new(expected)));
-    }
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args
@@ -1856,7 +1901,7 @@ fn main() {
     for inc in custom_includes {
         loader.include_paths.push(inc);
     }
-    loader.verbose = debug;
+    loader.verbose = verbose;
 
     let load_started = Instant::now();
     let mut program = match loader.load(&path, target.as_deref()) {
@@ -2041,10 +2086,7 @@ fn main() {
     let semantic_started = Instant::now();
     let mut envs: HashMap<String, Rc<RefCell<Environment>>> = HashMap::new();
     let mut all_fn_overloads: HashMap<String, HashMap<String, Vec<FnSignature>>> = HashMap::new();
-    let mut all_macro_overloads: HashMap<
-        String,
-        HashMap<String, Vec<(Vec<Param>, BaseType, Vec<Stmt>)>>,
-    > = HashMap::new();
+    let mut all_macro_overloads: ModuleMacroOverloads = HashMap::new();
     let mut analyzed_modules = HashSet::new();
 
     let mut all_module_dep_graphs: HashMap<String, HashSet<String>> = HashMap::new();
@@ -2276,6 +2318,7 @@ fn main() {
             abi: Some(abi),
             ..
         }) = stmt
+            && verbose
         {
             let mod_str = module_path.join("/");
             println!(
@@ -2441,7 +2484,7 @@ fn main() {
                         std::process::exit(exit_code);
                     }
                 }
-                if !run_after_compile {
+                if !run_after_compile && verbose {
                     println!("Interpreter validation successful.");
                 }
             }
@@ -2630,8 +2673,7 @@ fn main() {
                 if !dll_is_used(&file_name) {
                     continue;
                 }
-            } else if !used_headers.contains(&file_name)
-                && !used_clib_sources.contains(&file_name)
+            } else if !used_headers.contains(&file_name) && !used_clib_sources.contains(&file_name)
             {
                 continue;
             }
@@ -2755,11 +2797,7 @@ fn main() {
     } else {
         ("gcc".to_string(), false)
     };
-    let mut compiler_flags = vec![
-        "-c".to_string(),
-        "-std=c99".to_string(),
-        "-I.".to_string(),
-    ];
+    let mut compiler_flags = vec!["-c".to_string(), "-std=c99".to_string(), "-I.".to_string()];
     if let Some(flag) = include_flag(&build_dir) {
         compiler_flags.push(flag);
     }
@@ -3093,13 +3131,13 @@ fn main() {
         }
         for (lib_name, lib_content) in &c99_output.lib_files {
             let lib_path = lib_dir.join(lib_name);
-            if let Err(e) = fs::write(&lib_path, lib_content) {
+            if let Err(e) = write_if_changed(&lib_path, lib_content) {
                 eprintln!("Failed to write {}: {}", lib_path.display(), e);
                 std::process::exit(1);
             }
         }
         let c_path = format!("{}.c", out_path_base);
-        if let Err(e) = fs::write(&c_path, &c99_output.main_c) {
+        if let Err(e) = write_if_changed(std::path::Path::new(&c_path), &c99_output.main_c) {
             eprintln!("Failed to write {}: {}", c_path, e);
             std::process::exit(1);
         }
@@ -3107,7 +3145,9 @@ fn main() {
             println!("Successfully generated C99 code to {}", c_path);
         }
         if emit_cpp {
-            println!("C99 emission complete (--emit-cpp specified, skipped compilation).");
+            if verbose {
+                println!("C99 emission complete (--emit-cpp specified, skipped compilation).");
+            }
             return;
         }
         let (compiler, compiler_is_tcc) = find_c99_compiler();
@@ -3160,9 +3200,14 @@ fn main() {
         let status = cc.status();
         match status {
             Ok(s) if s.success() => {
-                println!("Compilation successful! Executable is {}", exe_path);
+                if verbose {
+                    println!("Compilation successful! Executable is {}", exe_path);
+                }
                 copy_clib_dlls_next_to_exe(&clib_dll_files, &exe_path);
                 if run_after_compile {
+                    if verbose {
+                        println!("\x1b[36;1m--- [Running {}] ---\x1b[0m\n", exe_path);
+                    }
                     let mut run_cmd = std::process::Command::new(&exe_path);
                     run_cmd.args(&run_args);
                     match run_cmd.status() {
@@ -3355,13 +3400,7 @@ fn main() {
         header_content.push_str(&format!("\n}} // namespace {}\n", cpp_namespace));
 
         let header_path = lib_dir.join(&safe_name);
-        let should_write = match std::fs::read_to_string(&header_path) {
-            Ok(content) => content != header_content,
-            Err(_) => true,
-        };
-        if should_write {
-            let _ = std::fs::write(&header_path, &header_content);
-        }
+        let _ = write_if_changed(&header_path, &header_content);
 
         if base_std_names.contains(&module.name.as_str()) {
             base_std_headers.push(safe_name);
@@ -3390,13 +3429,7 @@ fn main() {
         }
     }
     let fast_std_path = lib_dir.join("fast_std.hpp");
-    let should_write_std = match std::fs::read_to_string(&fast_std_path) {
-        Ok(content) => content != fast_std_content,
-        Err(_) => true,
-    };
-    if should_write_std {
-        let _ = std::fs::write(&fast_std_path, &fast_std_content);
-    }
+    let _ = write_if_changed(&fast_std_path, &fast_std_content);
 
     let mut main_codegen = cpp::generator::CodeGenerator::new();
 
@@ -3462,10 +3495,8 @@ fn main() {
     };
     let runtime_path = lib_dir.join(&runtime_header_name);
     let runtime_header = generate_runtime_header(&runtime_helpers);
-    if !runtime_header.is_empty()
-        && fs::read_to_string(&runtime_path).ok().as_deref() != Some(&runtime_header)
-    {
-        let _ = fs::write(&runtime_path, &runtime_header);
+    if !runtime_header.is_empty() {
+        let _ = write_if_changed(&runtime_path, &runtime_header);
     }
 
     let mut final_cpp = String::new();
@@ -3534,7 +3565,9 @@ fn main() {
     }
 
     if emit_cpp {
-        println!("C++ emission complete (--emit-cpp specified, skipped g++ compilation).");
+        if verbose {
+            println!("C++ emission complete (--emit-cpp specified, skipped g++ compilation).");
+        }
         return;
     }
 
@@ -3548,9 +3581,9 @@ fn main() {
         let mut header_content = String::new();
         header_content.push_str("#pragma once\n");
         header_content.push_str(&final_cpp);
-        let _ = fs::write(&hpp_path, &header_content);
+        let _ = write_if_changed(&hpp_path, &header_content);
 
-        if debug {
+        if verbose {
             println!("Compiling library object to {}...", obj_path.display());
         }
 
@@ -3599,9 +3632,11 @@ fn main() {
         let status = gpp_cmd.status();
         match status {
             Ok(s) if s.success() => {
-                println!("Module library compiled successfully!");
-                println!("  C++ Header: {}", hpp_path.display());
-                println!("  Object:     {}", obj_path.display());
+                if verbose {
+                    println!("Module library compiled successfully!");
+                    println!("  C++ Header: {}", hpp_path.display());
+                    println!("  Object:     {}", obj_path.display());
+                }
                 if clean_artifacts {
                     let _ = fs::remove_file(&out_path);
                     let _ = fs::remove_dir_all(&lib_dir);
@@ -3619,7 +3654,7 @@ fn main() {
         }
     }
 
-    if debug {
+    if verbose {
         println!("Compiling to {}...", exe_path);
     }
 
@@ -3651,13 +3686,12 @@ fn main() {
     if cfg!(windows) {
         gpp_cmd.arg("-lws2_32");
     }
-    if let Some(ref m) = manifest {
-        if let Some(ref flags) = m.package.link_flags {
+    if let Some(ref m) = manifest
+        && let Some(ref flags) = m.package.link_flags {
             for flag in flags {
                 gpp_cmd.arg(flag);
             }
         }
-    }
     let check_pkg_includes = vec![
         manifest
             .as_ref()
@@ -3691,7 +3725,9 @@ fn main() {
 
     match status {
         Ok(s) if s.success() => {
-            println!("Compilation successful! Executable is {}", exe_path);
+            if verbose {
+                println!("Compilation successful! Executable is {}", exe_path);
+            }
             copy_clib_dlls_next_to_exe(&clib_dll_files, &exe_path);
             if clean_artifacts {
                 let _ = fs::remove_file(&out_path);
@@ -3699,12 +3735,16 @@ fn main() {
                 let _ = fs::remove_dir_all(&clib_dir);
             }
             if run_after_compile {
-                println!("\x1b[36;1m--- [Running {}] ---\x1b[0m\n", exe_path);
+                if verbose {
+                    println!("\x1b[36;1m--- [Running {}] ---\x1b[0m\n", exe_path);
+                }
                 let mut run_cmd = std::process::Command::new(&exe_path);
                 run_cmd.args(&run_args);
                 match run_cmd.status() {
                     Ok(r_status) => {
-                        println!();
+                        if verbose {
+                            println!();
+                        }
                         if let Some(code) = r_status.code()
                             && code != 0
                         {
@@ -3722,5 +3762,21 @@ fn main() {
             eprintln!("C++ compilation failed! Check {} for errors.", out_path);
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod c99_compiler_tests {
+    use super::tcc_sidecar_path;
+
+    #[test]
+    fn sidecar_path_is_below_tcc_dir() {
+        let path = tcc_sidecar_path(std::path::Path::new("app"));
+        assert_eq!(
+            path.parent().and_then(|p| p.file_name()),
+            Some(std::ffi::OsStr::new("tcc"))
+        );
+        let expected = if cfg!(windows) { "tcc.exe" } else { "tcc" };
+        assert_eq!(path.file_name(), Some(std::ffi::OsStr::new(expected)));
     }
 }

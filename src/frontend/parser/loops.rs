@@ -136,11 +136,10 @@ impl Parser {
                             break;
                         }
                     }
-                    TokenKind::SemiColon => {
-                        if paren_depth == 1 {
+                    TokenKind::SemiColon
+                        if paren_depth == 1 => {
                             break;
                         }
-                    }
                     _ => {}
                 }
                 lookahead += 1;

@@ -49,13 +49,12 @@ impl CodeGenerator {
                 self.indent_level += 1;
                 for (i, variant) in variants.iter().enumerate() {
                     let comma = if i < variants.len() - 1 { "," } else { "" };
-                    if is_integral_underlying {
-                        if let Some(ref disc) = variant.discriminant {
+                    if is_integral_underlying
+                        && let Some(ref disc) = variant.discriminant {
                             let disc_str = self.visit_expression(disc);
                             self.emit(&format!("{} = {}{}", variant.name, disc_str, comma));
                             continue;
                         }
-                    }
                     self.emit(&format!("{}{}", variant.name, comma));
                 }
                 self.indent_level -= 1;
@@ -121,13 +120,12 @@ impl CodeGenerator {
                 self.indent_level += 1;
                 for (i, v) in variants.iter().enumerate() {
                     let comma = if i < variants.len() - 1 { "," } else { "" };
-                    if is_integral_underlying {
-                        if let Some(ref disc) = v.discriminant {
+                    if is_integral_underlying
+                        && let Some(ref disc) = v.discriminant {
                             let disc_str = self.visit_expression(disc);
                             self.emit(&format!("{} = {}{}", v.name, disc_str, comma));
                             continue;
                         }
-                    }
                     self.emit(&format!("{}{}", v.name, comma));
                 }
                 self.indent_level -= 1;

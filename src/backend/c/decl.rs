@@ -36,6 +36,278 @@ pub(crate) fn is_primitive_type_name(name: &str) -> bool {
     )
 }
 
+fn is_concrete_return_type(ty: &BaseType) -> bool {
+    !matches!(
+        ty,
+        BaseType::Unknown | BaseType::Auto | BaseType::GenericParam(_)
+    )
+}
+
+fn expr_contains_param_call(expr: &Expr, param: &str) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            matches!(&**callee, Expr::Identifier(name) if name == param)
+                || expr_contains_param_call(callee, param)
+                || args.iter().any(|arg| expr_contains_param_call(arg, param))
+        }
+        Expr::HandleCall { object, args, .. } => {
+            expr_contains_param_call(object, param)
+                || args.iter().any(|arg| expr_contains_param_call(arg, param))
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            expr_contains_param_call(left, param) || expr_contains_param_call(right, param)
+        }
+        Expr::UnaryOp { operand, .. }
+        | Expr::Cast {
+            expr: operand, ..
+        }
+        | Expr::QuestionMark(operand)
+        | Expr::PrefixUpdate { right: operand, .. }
+        | Expr::PostfixUpdate { left: operand, .. } => expr_contains_param_call(operand, param),
+        Expr::PropertyAccess { object, .. } => expr_contains_param_call(object, param),
+        Expr::IndexAccess { object, indices } => {
+            expr_contains_param_call(object, param)
+                || indices
+                    .iter()
+                    .any(|index| expr_contains_param_call(index, param))
+        }
+        Expr::IfExpr {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            expr_contains_param_call(condition, param)
+                || expr_contains_param_call(then_branch, param)
+                || expr_contains_param_call(else_branch, param)
+        }
+        Expr::ArrayLiteral(items) => items.iter().any(|item| expr_contains_param_call(item, param)),
+        Expr::BlockExpr {
+            statements,
+            final_expr,
+        } => {
+            statements
+                .iter()
+                .any(|stmt| stmt_contains_param_call(stmt, param))
+                || final_expr
+                    .as_ref()
+                    .is_some_and(|expr| expr_contains_param_call(expr, param))
+        }
+        _ => false,
+    }
+}
+
+fn stmt_contains_param_call(stmt: &Stmt, param: &str) -> bool {
+    match stmt {
+        Stmt::ReturnStmt(Some(expr)) | Stmt::ExpressionStmt(expr) | Stmt::CallStmt(expr) => {
+            expr_contains_param_call(expr, param)
+        }
+        Stmt::ReassignStmt { value, .. } => expr_contains_param_call(value, param),
+        Stmt::Declaration(Decl::VarDecl { value, .. }) => {
+            expr_contains_param_call(value, param)
+        }
+        Stmt::IfStmt {
+            condition,
+            then_block,
+            else_block,
+        } => {
+            expr_contains_param_call(condition, param)
+                || then_block.iter().any(|s| stmt_contains_param_call(s, param))
+                || else_block
+                    .as_ref()
+                    .is_some_and(|block| block.iter().any(|s| stmt_contains_param_call(s, param)))
+        }
+        Stmt::WhileStmt { condition, body }
+        | Stmt::DoWhileStmt { body, condition } => {
+            expr_contains_param_call(condition, param)
+                || matches!(body, EitherBlock::Inline(stmts) if stmts.iter().any(|s| stmt_contains_param_call(s, param)))
+        }
+        Stmt::ForStmt { body, .. } | Stmt::LoopStmt { body, .. } => {
+            matches!(body, EitherBlock::Inline(stmts) if stmts.iter().any(|s| stmt_contains_param_call(s, param)))
+        }
+        Stmt::ForIn { body, .. } => body.iter().any(|s| stmt_contains_param_call(s, param)),
+        Stmt::Block(stmts) | Stmt::ThisBlock(stmts) | Stmt::Splice(stmts) => {
+            stmts.iter().any(|s| stmt_contains_param_call(s, param))
+        }
+        _ => false,
+    }
+}
+
+fn infer_param_call_expectation(expr: &Expr, param: &str) -> Option<BaseType> {
+    match expr {
+        Expr::BinaryOp {
+            left,
+            operator,
+            right,
+        } => {
+            if matches!(operator.as_str(), ">" | "<" | ">=" | "<=" | "==" | "!=")
+                && (expr_contains_param_call(left, param)
+                    || expr_contains_param_call(right, param))
+            {
+                return Some(BaseType::Int(Size::S32));
+            }
+            infer_param_call_expectation(left, param)
+                .or_else(|| infer_param_call_expectation(right, param))
+        }
+        Expr::IfExpr {
+            condition,
+            then_branch,
+            else_branch,
+        } => infer_param_call_expectation(condition, param)
+            .or_else(|| infer_param_call_expectation(then_branch, param))
+            .or_else(|| infer_param_call_expectation(else_branch, param)),
+        Expr::BlockExpr {
+            statements,
+            final_expr,
+        } => infer_callback_return_from_stmts(statements, None, param)
+            .or_else(|| {
+                final_expr
+                    .as_ref()
+                    .and_then(|expr| infer_param_call_expectation(expr, param))
+            }),
+        _ => None,
+    }
+}
+
+fn infer_callback_return_from_stmts(
+    stmts: &[Stmt],
+    fn_ret: Option<&BaseType>,
+    param: &str,
+) -> Option<BaseType> {
+    for stmt in stmts {
+        let inferred = match stmt {
+            Stmt::ReturnStmt(Some(expr)) => {
+                if expr_contains_param_call(expr, param)
+                    && let Some(fn_ret) = fn_ret
+                    && is_concrete_return_type(fn_ret)
+                {
+                    Some(fn_ret.clone())
+                } else {
+                    None
+                }
+            }
+            Stmt::Declaration(Decl::VarDecl {
+                type_node, value, ..
+            }) => {
+                if expr_contains_param_call(value, param) && is_concrete_return_type(type_node) {
+                    Some(type_node.clone())
+                } else {
+                    None
+                }
+            }
+            Stmt::ExpressionStmt(expr) | Stmt::CallStmt(expr) => {
+                infer_param_call_expectation(expr, param)
+            }
+            Stmt::IfStmt {
+                condition,
+                then_block,
+                else_block,
+            } => infer_param_call_expectation(condition, param)
+                .or_else(|| {
+                    if expr_contains_param_call(condition, param) {
+                        Some(BaseType::Bool)
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| infer_callback_return_from_stmts(then_block, fn_ret, param))
+                .or_else(|| {
+                    else_block
+                        .as_ref()
+                        .and_then(|block| infer_callback_return_from_stmts(block, fn_ret, param))
+                }),
+            Stmt::WhileStmt { condition, body } | Stmt::DoWhileStmt { body, condition } => {
+                infer_param_call_expectation(condition, param)
+                    .or_else(|| {
+                        if expr_contains_param_call(condition, param) {
+                            Some(BaseType::Bool)
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| match body {
+                        EitherBlock::Inline(stmts) => {
+                            infer_callback_return_from_stmts(stmts, fn_ret, param)
+                        }
+                        EitherBlock::External(expr) => infer_param_call_expectation(expr, param),
+                    })
+            }
+            Stmt::ForStmt { body, .. } | Stmt::LoopStmt { body, .. } => match body {
+                EitherBlock::Inline(stmts) => {
+                    infer_callback_return_from_stmts(stmts, fn_ret, param)
+                }
+                EitherBlock::External(expr) => infer_param_call_expectation(expr, param),
+            },
+            Stmt::ForIn {
+                item_decl, body, ..
+            } => infer_callback_return_from_stmts(
+                std::slice::from_ref(item_decl.as_ref()),
+                fn_ret,
+                param,
+            )
+            .or_else(|| infer_callback_return_from_stmts(body, fn_ret, param)),
+            Stmt::Block(stmts) | Stmt::ThisBlock(stmts) | Stmt::Splice(stmts) => {
+                infer_callback_return_from_stmts(stmts, fn_ret, param)
+            }
+            Stmt::SwitchStmt { condition, cases, .. } => {
+                infer_param_call_expectation(condition, param)
+                    .or_else(|| infer_callback_return_from_stmts(cases, fn_ret, param))
+            }
+            Stmt::CaseStmt { body, .. } => {
+                infer_callback_return_from_stmts(body, fn_ret, param)
+            }
+            _ => None,
+        };
+        if inferred.is_some() {
+            return inferred;
+        }
+    }
+    None
+}
+
+/// Infer the omitted return type of a `lambda`/`fn` parameter type from the
+/// callback's use in the function body (for example `return f(v);` uses the
+/// enclosing return type and `compare(a, b) > 0` implies `int32`).
+pub(crate) fn normalize_omitted_callback_param(
+    param: &Param,
+    base: &BaseType,
+    body: &[Stmt],
+    fn_ret: &BaseType,
+) -> BaseType {
+    let Some((params, return_type)) = types::fn_signature(base) else {
+        return base.clone();
+    };
+    if !matches!(return_type, BaseType::Unknown | BaseType::Auto) {
+        return base.clone();
+    }
+    let Some(inferred) = infer_callback_return_from_stmts(body, Some(fn_ret), &param.name)
+    else {
+        return base.clone();
+    };
+    match base.clone() {
+        BaseType::Lambda { name, params, .. } => BaseType::Lambda {
+            name,
+            params,
+            return_type: Box::new(inferred),
+        },
+        BaseType::Fn { name, params, mode, .. } => BaseType::Fn {
+            name,
+            params,
+            return_type: Box::new(inferred),
+            mode,
+        },
+        BaseType::Method { name, params, mode, .. } => BaseType::Method {
+            name,
+            params,
+            return_type: Box::new(inferred),
+            mode,
+        },
+        _ => {
+            let _ = params;
+            base.clone()
+        }
+    }
+}
+
 impl C99Generator {
     pub(crate) fn inferred_parameter_type(&self, param: &Param) -> BaseType {
         let inferred = types::parameter_type(param);
@@ -293,7 +565,12 @@ impl C99Generator {
                 let sig_params: Vec<(String, BaseType)> = params
                     .iter()
                     .map(|p| {
-                        let param_type = self.inferred_parameter_type(p);
+                        let param_type = normalize_omitted_callback_param(
+                            p,
+                            &self.inferred_parameter_type(p),
+                            body,
+                            return_type,
+                        );
                         let signature_type = if p.is_variadic {
                             BaseType::Array {
                                 base_type: Box::new(param_type),

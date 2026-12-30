@@ -172,9 +172,8 @@ pub fn c_type(bt: &BaseType) -> Result<String, String> {
         // results from functions such as `fmt::numberfy`.
         BaseType::Number => Ok("double".to_string()),
         // Function types lower to C function pointers. `lambda`/`Fn`/
-        // `Method` share the `(params..., return)` shape; untyped slots
-        // fall back to `int64_t` (lambda expressions infer concrete types
-        // before this is reached for real signatures).
+        // `Method` share the `(params..., return)` shape; unresolved return
+        // types are rejected by `fn_ptr_ret` with a clear diagnostic.
         BaseType::Fn {
             params,
             return_type,
@@ -266,7 +265,9 @@ thread_local! {
     /// missing typedefs into the finished translation units.
     static FN_PTR_TYPEDEF_REGISTRY: std::cell::RefCell<
         std::collections::BTreeMap<String, String>,
-    > = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    > = const {
+        std::cell::RefCell::new(std::collections::BTreeMap::new())
+    };
 }
 
 fn register_fn_ptr_typedef(name: &str, definition: String) {
@@ -376,6 +377,8 @@ fn fn_ptr_param_types(params: &[BaseType]) -> Result<String, String> {
     params
         .iter()
         .map(|p| match p {
+            // Untyped callback parameter positions keep a concrete C slot
+            // type; parameter support is outside the omitted-return contract.
             BaseType::Unknown | BaseType::Auto | BaseType::GenericParam(_) => {
                 Ok("int64_t".to_string())
             }
@@ -388,7 +391,10 @@ fn fn_ptr_param_types(params: &[BaseType]) -> Result<String, String> {
 /// Returns the return-type spelling for a function-pointer type.
 fn fn_ptr_ret(return_type: &BaseType) -> Result<String, String> {
     match return_type {
-        BaseType::Unknown | BaseType::Auto | BaseType::GenericParam(_) => Ok("int64_t".to_string()),
+        BaseType::Unknown | BaseType::Auto | BaseType::GenericParam(_) => Err(
+            "C99 backend cannot infer the return type of this `lambda`/`fn` callback type; add an explicit `-> ReturnType` or provide a concrete function/lambda or callback use so it can be inferred"
+                .to_string(),
+        ),
         other => c_type(other),
     }
 }

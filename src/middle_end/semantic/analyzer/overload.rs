@@ -77,11 +77,10 @@ pub fn resolve_call_generics(
 fn has_compile_directive_expr(expr: &Expr) -> bool {
     match expr {
         Expr::MacroCall { callee, .. } => {
-            if let Expr::NamespaceAccess { namespace, .. } = &**callee {
-                if namespace == "@compile" {
+            if let Expr::NamespaceAccess { namespace, .. } = &**callee
+                && namespace == "@compile" {
                     return true;
                 }
-            }
             false
         }
         Expr::Call { callee, args, .. } => {
@@ -156,11 +155,10 @@ pub fn has_compile_directive(stmts: &[Stmt]) -> bool {
                 if has_compile_directive(then_block) {
                     return true;
                 }
-                if let Some(e) = else_block {
-                    if has_compile_directive(e) {
+                if let Some(e) = else_block
+                    && has_compile_directive(e) {
                         return true;
                     }
-                }
             }
             Stmt::WhileStmt { condition, body } => {
                 if has_compile_directive_expr(condition) {
@@ -180,11 +178,10 @@ pub fn has_compile_directive(stmts: &[Stmt]) -> bool {
                 }
             }
             Stmt::LoopStmt { count, body } => {
-                if let Some(c) = count {
-                    if has_compile_directive_expr(c) {
+                if let Some(c) = count
+                    && has_compile_directive_expr(c) {
                         return true;
                     }
-                }
                 match body {
                     crate::frontend::parser::ast::EitherBlock::Inline(b) => {
                         if has_compile_directive(b) {
@@ -204,21 +201,18 @@ pub fn has_compile_directive(stmts: &[Stmt]) -> bool {
                 increment,
                 body,
             } => {
-                if let Some(i) = init {
-                    if has_compile_directive(&[*(i.clone())]) {
+                if let Some(i) = init
+                    && has_compile_directive(&[*(i.clone())]) {
                         return true;
                     }
-                }
-                if let Some(c) = condition {
-                    if has_compile_directive_expr(c) {
+                if let Some(c) = condition
+                    && has_compile_directive_expr(c) {
                         return true;
                     }
-                }
-                if let Some(inc) = increment {
-                    if has_compile_directive(&[*(inc.clone())]) {
+                if let Some(inc) = increment
+                    && has_compile_directive(&[*(inc.clone())]) {
                         return true;
                     }
-                }
                 match body {
                     crate::frontend::parser::ast::EitherBlock::Inline(b) => {
                         if has_compile_directive(b) {

@@ -14,6 +14,9 @@ pub struct Frame {
     /// Insertion-ordered so scope-exit `drop` handles run in reverse
     /// declaration order, matching the C99/C++ backends.
     pub values: IndexMap<String, Rc<RefCell<Value>>>,
+    /// Declared types for local bindings, used by `.len` to distinguish
+    /// C-style `str` (bytes) from Rust-style `ustr` (Unicode scalars).
+    pub types: IndexMap<String, BaseType>,
     pub parent: Option<EnvFrame>,
 }
 
@@ -21,6 +24,7 @@ impl Frame {
     pub fn child(parent: &EnvFrame) -> EnvFrame {
         Rc::new(RefCell::new(Self {
             values: IndexMap::new(),
+            types: IndexMap::new(),
             parent: Some(parent.clone()),
         }))
     }
@@ -30,6 +34,30 @@ impl Frame {
             .borrow_mut()
             .values
             .insert(name.into(), Rc::new(RefCell::new(value)));
+    }
+
+    pub fn define_typed(
+        frame: &EnvFrame,
+        name: impl Into<String>,
+        value: Value,
+        type_node: BaseType,
+    ) {
+        let name = name.into();
+        let mut borrowed = frame.borrow_mut();
+        borrowed
+            .values
+            .insert(name.clone(), Rc::new(RefCell::new(value)));
+        borrowed.types.insert(name, type_node);
+    }
+
+    pub fn get_type(frame: &EnvFrame, name: &str) -> Option<BaseType> {
+        let borrowed = frame.borrow();
+        if borrowed.values.contains_key(name) {
+            return borrowed.types.get(name).cloned();
+        }
+        let parent = borrowed.parent.clone();
+        drop(borrowed);
+        parent.and_then(|parent| Self::get_type(&parent, name))
     }
 
     pub fn get_slot(frame: &EnvFrame, name: &str) -> Option<Rc<RefCell<Value>>> {

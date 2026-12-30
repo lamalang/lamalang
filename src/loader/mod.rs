@@ -1006,8 +1006,9 @@ impl ProjectLoader {
         if let Some(std_file) = self.resolve_path("std") {
             self.preload_macros_from_file(&std_file);
         }
-
-        println!("Compiling {}...", entry_path);
+        if self.verbose {
+            println!("Compiling {}...", entry_path);
+        }
         let mut global_metadata = HashMap::new();
         let (main_ast, main_metadata) = self.parse_file(&entry_path)?;
         merge_metadata(&mut global_metadata, main_metadata);

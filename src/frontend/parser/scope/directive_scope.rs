@@ -38,10 +38,7 @@ impl Parser {
         while !self.is_at_end() && self.peek().kind != TokenKind::RBrace {
             let start_pos = self.current;
             match self.parse_statement(ScopeType::Block)? {
-                Some(stmt) => match stmt {
-                    Stmt::Declaration(d) => decls.push(d),
-                    _ => {}
-                },
+                Some(stmt) => if let Stmt::Declaration(d) = stmt { decls.push(d) },
                 None => {
                     if self.current == start_pos
                         && !self.is_at_end()

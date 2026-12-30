@@ -14,13 +14,17 @@ println(greeting.len); // -> 5
 
 - `+` concatenates strings.
 - Indexing a `str` yields a `char`.
-- `.len` counts characters; `.is_empty()` returns `true` for an empty string.
+- `.len` counts **bytes** (C-style `str` semantics); `.is_empty()` returns `true` for an empty string.
 - `str` values compare with `==` and `!=`.
 - A string literal can initialize a `char[]` buffer: `char message[] = "text";`.
+- `\xNN` accepts two hex digits (`00`–`FF`). `str` is a UTF-8 byte string: `\x00`–`\x7F` are single ASCII bytes, and `\x80`–`\xFF` encode the code point `U+00NN` as a two-byte UTF-8 sequence consistently across interpreter, C++, and C99 (raw single-byte storage for `\x80`–`\xFF` is deferred to the Alpha fat-slice pass).
+- Physical newlines are allowed inside `"..."` string literals; CRLF source line endings are normalized to `\n`.
 
 ## String interpolation and raw templates
 
-A double-quoted string interpolates expressions written inside doubled braces. A `#{ ... }` raw template interpolates the same way and keeps the surrounding text as written:
+A double-quoted string interpolates expressions written inside doubled braces. Single `{` and `}` stay literal without escaping. Write `\{{` and `\}}` for literal `{{` and `}}` without interpolation. Inside `{{...}}`, nested string/char literals (including `"}}"`), comments, and balanced `{ ... }` blocks are respected. Physical multiline strings may contain `{{...}}`, and syntax errors inside the expression report the real source line and column.
+
+A `#{ ... }` raw template interpolates the same way and keeps the surrounding text as written:
 
 ```rust
 int32 count = 42;
@@ -30,7 +34,14 @@ println(s); // -> Hello Ada, count is 42!
 
 str t = #{ Value: {{ count + 8 }} };
 println(t); // ->  Value: 50
+
+str literal_braces = "\{{ not interpolated }}"; // -> {{ not interpolated }}
+str multi = "line 1
+{{ count }}
+line 3";
 ```
+
+`u"..."` (`ustr`) literals are **not** interpolated; `{{...}}` inside them is literal text.
 
 ## Character methods
 
@@ -78,8 +89,9 @@ ustr as_unicode = "Lama" as ustr;
 ```
 
 - `u"..."` produces a Unicode string literal; `u'...'` produces an explicit `uchar` literal.
-- `ustr.len` counts Unicode characters, not bytes.
-- `str` and `ustr` convert explicitly with `as`.
+- `u"..."` (`ustr`) is Rust-style UTF-8 text: `ustr.len` counts **Unicode scalar values**, not bytes.
+- `\xNN` in `u"..."` accepts ASCII escapes `00`–`7F` only. `\x80`–`\xFF` is rejected with a lexer error because `ustr` is UTF-8 and `\xNN` is ASCII-only.
+- `str` and `ustr` convert explicitly with `as`; `ustr` does not interpolate `{{...}}`.
 - `array<char>` and `array<uchar>` values can be concatenated with `+`.
 
 ## Numeric parsing and formatting

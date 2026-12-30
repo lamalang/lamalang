@@ -25,8 +25,8 @@ impl Parser {
             self.advance();
 
             // Check if ABI is specified at the end e.g. import "stdio.h" @c;
-            if abi.is_none() {
-                if let TokenKind::LabelName(lbl) = &self.peek().kind {
+            if abi.is_none()
+                && let TokenKind::LabelName(lbl) = &self.peek().kind {
                     if lbl.eq_ignore_ascii_case("@c") {
                         self.advance();
                         abi = Some("C".to_string());
@@ -35,7 +35,6 @@ impl Parser {
                         abi = Some("Cpp".to_string());
                     }
                 }
-            }
 
             let alias = if self.peek().kind == TokenKind::As {
                 self.advance();
@@ -658,15 +657,12 @@ impl Parser {
     }
 
     pub(crate) fn is_namespace_decl_start(&self) -> bool {
-        if let TokenKind::Identifier(_) = &self.peek().kind {
-            if let Some(next) = self.peek_ahead(1) {
-                if next.kind == TokenKind::DoubleColon {
-                    if let Some(after) = self.peek_ahead(2) {
+        if let TokenKind::Identifier(_) = &self.peek().kind
+            && let Some(next) = self.peek_ahead(1)
+                && next.kind == TokenKind::DoubleColon
+                    && let Some(after) = self.peek_ahead(2) {
                         return after.kind == TokenKind::LBrace;
                     }
-                }
-            }
-        }
         false
     }
 
@@ -706,8 +702,8 @@ impl Parser {
     }
 
     pub(crate) fn is_block_decl_start(&self) -> bool {
-        if let TokenKind::Identifier(_) = &self.peek().kind {
-            if let Some(next) = self.peek_ahead(1) {
+        if let TokenKind::Identifier(_) = &self.peek().kind
+            && let Some(next) = self.peek_ahead(1) {
                 if next.kind == TokenKind::LBrace {
                     return true;
                 }
@@ -727,7 +723,6 @@ impl Parser {
                     }
                 }
             }
-        }
         false
     }
 

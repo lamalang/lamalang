@@ -48,14 +48,13 @@ impl Parser {
                 self.advance();
                 base_type = BaseType::Address(Box::new(base_type));
             } else if self.peek().kind == TokenKind::LBracket {
-                if let Some(after_tok) = self.token_after_bracket() {
-                    if matches!(after_tok.kind, TokenKind::Identifier(_)) {
+                if let Some(after_tok) = self.token_after_bracket()
+                    && matches!(after_tok.kind, TokenKind::Identifier(_)) {
                         return Err(format!(
                             "Syntax Error: Invalid array declaration syntax at line {}. In Lama, declare arrays using 'Type name[]' or 'array<Type> name', not 'Type[] name'.",
                             after_tok.line
                         ));
                     }
-                }
                 if !self.is_array_type_bracket() {
                     break;
                 }
@@ -126,11 +125,10 @@ impl Parser {
         if has_comma {
             return false;
         }
-        if let Some(after_tok) = self.tokens.get(self.current + offset) {
-            if after_tok.kind == TokenKind::Assign || after_tok.kind == TokenKind::Arrow {
+        if let Some(after_tok) = self.tokens.get(self.current + offset)
+            && (after_tok.kind == TokenKind::Assign || after_tok.kind == TokenKind::Arrow) {
                 return false;
             }
-        }
         true
     }
 
@@ -405,10 +403,36 @@ impl Parser {
                     false
                 };
 
+                if !has_less && self.peek().kind != TokenKind::LParen {
+                    // `function` remains the bare meta-type for an unknown
+                    // callable descriptor; `lambda` and `fn` type annotations
+                    // require an explicit parameter list.
+                    if kind_str == "function" {
+                        return Ok(BaseType::Function {
+                            name,
+                            params,
+                            return_type,
+                        });
+                    }
+                    let example = if kind_str == "lambda" {
+                        "`lambda<(int32)>` or `lambda(int32)`".to_string()
+                    } else {
+                        "`fn(int32)`".to_string()
+                    };
+                    return Err(format!(
+                        "Bare `{kind_str}` type is not allowed: specify the parameter list, e.g. {example} (the `-> ReturnType` part is optional)"
+                    ));
+                }
+
                 if has_less || self.peek().kind == TokenKind::LParen {
                     if self.peek().kind == TokenKind::LParen {
                         self.advance(); // consume '('
                         while !self.is_at_end() && self.peek().kind != TokenKind::RParen {
+                            if self.peek().kind == TokenKind::DotDotDot {
+                                return Err(format!(
+                                    "Variadic parameter marker '...' is not supported inside `{kind_str}` type annotations; list the fixed parameter types inside `{kind_str}(...)`"
+                                ));
+                            }
                             if self.peek().kind == TokenKind::TypeVoid {
                                 self.advance();
                             } else {
@@ -427,8 +451,8 @@ impl Parser {
                             TokenKind::RParen,
                             &format!("Expected ')' after {} parameter types", kind_str),
                         )?;
-                        if self.peek().kind == TokenKind::Comma
-                            || self.peek().kind == TokenKind::Arrow
+                        if self.peek().kind == TokenKind::Arrow
+                            || (has_less && self.peek().kind == TokenKind::Comma)
                         {
                             self.advance(); // consume ',' or '->'
                             if !has_less || self.peek().kind != TokenKind::Greater {
@@ -734,21 +758,19 @@ impl Parser {
                 continue;
             }
 
-            if let Expr::LiteralString(ref mut s1) = lhs {
-                if let TokenKind::String(ref s2) = self.peek().kind {
+            if let Expr::LiteralString(ref mut s1) = lhs
+                && let TokenKind::String(ref s2) = self.peek().kind {
                     s1.push_str(s2);
                     self.advance();
                     continue;
                 }
-            }
 
-            if let Expr::LiteralUString(ref mut s1) = lhs {
-                if let TokenKind::UString(ref s2) = self.peek().kind {
+            if let Expr::LiteralUString(ref mut s1) = lhs
+                && let TokenKind::UString(ref s2) = self.peek().kind {
                     s1.push_str(s2);
                     self.advance();
                     continue;
                 }
-            }
 
             break;
         }
@@ -806,13 +828,21 @@ impl Parser {
             }
             TokenKind::String(s) => {
                 let val = s.clone();
+                let tok = self.peek().clone();
                 self.advance();
-                self.parse_interpolated_string(&val)
+                self.parse_interpolated_string(
+                    &val,
+                    tok.line,
+                    tok.column.saturating_add(1),
+                    tok.span.file,
+                    tok.span.lo.saturating_add(1),
+                )
             }
             TokenKind::TemplateText(t) => {
                 let val = t.clone();
+                let tok = self.peek().clone();
                 self.advance();
-                self.parse_interpolated_string(&val)
+                self.parse_interpolated_string(&val, tok.line, tok.column, tok.span.file, tok.span.lo)
             }
             TokenKind::TokenStream(stream) => {
                 let stream = stream.clone();
@@ -1315,11 +1345,10 @@ impl Parser {
         if self.peek().kind != TokenKind::LBrace || self.current == 0 {
             return false;
         }
-        if let TokenKind::Identifier(name) = &self.tokens[self.current - 1].kind {
-            if let Some(sig) = self.macro_call_signature(name) {
+        if let TokenKind::Identifier(name) = &self.tokens[self.current - 1].kind
+            && let Some(sig) = self.macro_call_signature(name) {
                 return sig.has_block_param;
             }
-        }
         false
     }
 
@@ -2377,73 +2406,222 @@ impl Parser {
         )))
     }
 
-    pub(crate) fn parse_interpolated_string(&mut self, text: &str) -> Result<Expr, String> {
-        parse_interpolated_text(text, &self.type_aliases)
+    pub(crate) fn parse_interpolated_string(
+        &mut self,
+        text: &str,
+        line: usize,
+        column: usize,
+        file_id: crate::frontend::lexer::token::FileId,
+        base_offset: u32,
+    ) -> Result<Expr, String> {
+        parse_interpolated_text(
+            text,
+            &self.type_aliases,
+            line,
+            column,
+            file_id,
+            base_offset,
+        )
     }
+}
+
+/// Finds the closing `}}` of an interpolation starting after `{{`. Nested
+/// braces, string/char literals and comments are skipped so `"}}"`, `{ ... }`
+/// blocks and comments inside `{{...}}` do not end the expression early.
+fn find_interpolation_close(source: &str) -> Option<usize> {
+    let mut iter = source.char_indices().peekable();
+    let mut depth: i32 = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut line_comment = false;
+    let mut block_comment = false;
+    while let Some((idx, ch)) = iter.next() {
+        if line_comment {
+            if ch == '\n' {
+                line_comment = false;
+            }
+            continue;
+        }
+        if block_comment {
+            if ch == '*' && matches!(iter.peek(), Some((_, '/'))) {
+                iter.next();
+                block_comment = false;
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '/' {
+            match iter.peek() {
+                Some((_, '/')) => {
+                    iter.next();
+                    line_comment = true;
+                    continue;
+                }
+                Some((_, '*')) => {
+                    iter.next();
+                    block_comment = true;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            continue;
+        }
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                if depth > 0 {
+                    depth -= 1;
+                } else if matches!(iter.peek(), Some((_, '}') ))
+                {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn interpolation_position_at(
+    text: &str,
+    byte_offset: usize,
+    base_line: usize,
+    base_column: usize,
+) -> (usize, usize) {
+    let mut line = base_line;
+    let mut column = base_column;
+    let end = byte_offset.min(text.len());
+    for ch in text[..end].chars() {
+        if ch == '\n' {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+    (line, column)
 }
 
 /// Build an `Expr::ForeignBlock` (or plain `LiteralString`) from text
 /// containing `{{...}}` interpolation chunks. Shared by string literals and
 /// by `Expr::TokenStream` values consumed in expression position.
+///
+/// `\{{` and `\}}` produce literal `{{` / `}}` without interpolation; single
+/// braces stay untouched. `line`/`column`/`file_id`/`base_offset` describe the
+/// real source position of `text` so errors inside `{{...}}` point at the
+/// original file
 pub(crate) fn parse_interpolated_text(
     text: &str,
     type_aliases: &std::collections::HashMap<String, BaseType>,
+    base_line: usize,
+    base_column: usize,
+    file_id: crate::frontend::lexer::token::FileId,
+    base_offset: u32,
 ) -> Result<Expr, String> {
-    if !text.contains("{{") || !text.contains("}}") {
+    let escaped_braces = text.contains("\\{{") || text.contains("\\}}");
+    if (!text.contains("{{") || !text.contains("}}")) && !escaped_braces {
         return Ok(Expr::LiteralString(text.to_string()));
     }
 
     let mut chunks = Vec::new();
-    let mut rest = text;
+    let mut pending = String::new();
+    let mut index = 0usize;
 
-    while let Some(start_idx) = rest.find("{{") {
-        let prefix = &rest[..start_idx];
-        if !prefix.is_empty() {
-            chunks.push(ForeignChunk::Static(prefix.to_string()));
+    while index < text.len() {
+        let rest = &text[index..];
+        if rest.starts_with("\\{{") {
+            pending.push_str("{{");
+            index += 3;
+            continue;
         }
-
-        let after_open = &rest[start_idx + 2..];
-        let end_idx = match after_open.find("}}") {
-            Some(idx) => idx,
-            None => {
-                return Err("Unclosed in-place block '{{' inside string literal".to_string());
+        if rest.starts_with("\\}}") {
+            pending.push_str("}}");
+            index += 3;
+            continue;
+        }
+        if rest.starts_with("{{") {
+            if !pending.is_empty() {
+                chunks.push(ForeignChunk::Static(std::mem::take(&mut pending)));
             }
-        };
-
-        let inner = after_open[..end_idx].trim();
-        if !inner.is_empty() {
-            let sub_tokens = crate::frontend::lexer::scanner::Scanner::scan_all(inner);
-            let mut sub_parser = Parser::new_with_aliases(sub_tokens, type_aliases.clone());
-            if inner.starts_with("for ")
-                || inner.starts_with("while ")
-                || (inner.contains(';') && !inner.starts_with('{'))
-            {
-                let mut stmts = Vec::new();
-                while !sub_parser.is_at_end() {
-                    if let Some(s) = sub_parser.parse_statement(ScopeType::Block)? {
-                        stmts.push(s);
+            let after_open = &text[index + 2..];
+            let Some(end_idx) = find_interpolation_close(after_open) else {
+                return Err(format!(
+                    "Unclosed in-place block '{{{{' inside string literal at line {}, column {}",
+                    base_line, base_column
+                ));
+            };
+            let raw_inner = &after_open[..end_idx];
+            let trimmed = raw_inner.trim();
+            if !trimmed.is_empty() {
+                let leading = trimmed.as_ptr() as usize - raw_inner.as_ptr() as usize;
+                let inner_offset = index + 2 + leading;
+                let (inner_line, inner_column) =
+                    interpolation_position_at(text, inner_offset, base_line, base_column);
+                let sub_tokens = crate::frontend::lexer::scanner::Scanner::scan_all_at(
+                    trimmed,
+                    file_id,
+                    inner_line,
+                    inner_column,
+                    base_offset.saturating_add(inner_offset as u32),
+                );
+                let mut sub_parser = Parser::new_with_aliases(sub_tokens, type_aliases.clone());
+                if trimmed.starts_with("for ")
+                    || trimmed.starts_with("while ")
+                    || (trimmed.contains(';') && !trimmed.starts_with('{'))
+                {
+                    let mut stmts = Vec::new();
+                    while !sub_parser.is_at_end() {
+                        if let Some(s) = sub_parser.parse_statement(ScopeType::Block)? {
+                            stmts.push(s);
+                        }
                     }
+                    chunks.push(ForeignChunk::Statements(stmts));
+                } else {
+                    let sub_expr = sub_parser.parse_expression()?;
+                    let handle_expr = match sub_expr {
+                        Expr::LiteralString(_) => sub_expr,
+                        _ => Expr::HandleCall {
+                            object: Box::new(sub_expr),
+                            handle_name: "display".to_string(),
+                            args: Vec::new(),
+                        },
+                    };
+                    chunks.push(ForeignChunk::Interpolation(Box::new(handle_expr)));
                 }
-                chunks.push(ForeignChunk::Statements(stmts));
-            } else {
-                let sub_expr = sub_parser.parse_expression()?;
-                let handle_expr = match sub_expr {
-                    Expr::LiteralString(_) => sub_expr,
-                    _ => Expr::HandleCall {
-                        object: Box::new(sub_expr),
-                        handle_name: "display".to_string(),
-                        args: Vec::new(),
-                    },
-                };
-                chunks.push(ForeignChunk::Interpolation(Box::new(handle_expr)));
             }
+            index += 2 + end_idx + 2;
+            continue;
         }
-
-        rest = &after_open[end_idx + 2..];
+        let ch = rest.chars().next().unwrap();
+        pending.push(ch);
+        index += ch.len_utf8();
     }
 
-    if !rest.is_empty() {
-        chunks.push(ForeignChunk::Static(rest.to_string()));
+    if !pending.is_empty() {
+        chunks.push(ForeignChunk::Static(pending));
+    }
+
+    if chunks.is_empty() || chunks.iter().all(|c| matches!(c, ForeignChunk::Static(_))) {
+        let literal: String = chunks
+            .into_iter()
+            .map(|c| match c {
+                ForeignChunk::Static(s) => s,
+                _ => String::new(),
+            })
+            .collect();
+        return Ok(Expr::LiteralString(literal));
     }
 
     Ok(Expr::ForeignBlock {

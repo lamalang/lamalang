@@ -1597,6 +1597,7 @@ impl CodeGenerator {
 
                 self.emit("fastlang_strbuf __buf;");
                 self.emit("auto __append = [&](const char* s) { __buf.append(s); };");
+                self.emit("auto __append_len = [&](const char* s, size_t n) { __buf.append(s, n); };");
 
                 let mut prev_ended_with_equal = false;
 
@@ -1609,20 +1610,59 @@ impl CodeGenerator {
                                 s.clone()
                             };
                             let escaped = escape_cpp_string(&processed_s);
-                            self.emit(&format!("__append(\"{}\");", escaped));
+                            // Static chunks carry their exact byte length so
+                            // decoded `\0` and control bytes survive.
+                            self.emit(&format!(
+                                "__append_len(\"{}\", {});",
+                                escaped,
+                                processed_s.len()
+                            ));
                             let trimmed = processed_s.trim_end();
                             prev_ended_with_equal =
                                 matches!(kind, ForeignKind::Html) && trimmed.ends_with('=');
                         }
                         ForeignChunk::Interpolation(expr) => {
-                            let expr_code = self.visit_expression(expr);
+                            // Headered `char[]` values use their length header
+                            // (so embedded NUL bytes survive); bare `str` uses
+                            // the NUL-terminated fallback. For `{{char_array}}`
+                            // the parser wraps the expression in `display`;
+                            // emit the buffer itself instead of `.display()`.
+                            let target = match &**expr {
+                                Expr::HandleCall {
+                                    object,
+                                    handle_name,
+                                    args,
+                                } if handle_name == "display" && args.is_empty() => &**object,
+                                other => other,
+                            };
+                            let is_char_array = self
+                                .extract_cpp_type_from_expr(target)
+                                .is_some_and(|t| {
+                                    matches!(
+                                        t.trim(),
+                                        "fast_std::array<char>" | "array<char>" | "char[]"
+                                    )
+                                });
+                            let expr_code = if is_char_array {
+                                self.visit_expression(target)
+                            } else {
+                                self.visit_expression(expr)
+                            };
+                            let append_stmt = if is_char_array {
+                                format!(
+                                    "__append_len({}, fastlang_array_len({}));",
+                                    expr_code, expr_code
+                                )
+                            } else {
+                                format!("__append({});", expr_code)
+                            };
                             if prev_ended_with_equal {
                                 self.emit("__append(\"\\\"\");");
-                                self.emit(&format!("__append({});", expr_code));
+                                self.emit(&append_stmt);
                                 self.emit("__append(\"\\\"\");");
                                 prev_ended_with_equal = false;
                             } else {
-                                self.emit(&format!("__append({});", expr_code));
+                                self.emit(&append_stmt);
                             }
                         }
                         ForeignChunk::Statements(stmts) => {

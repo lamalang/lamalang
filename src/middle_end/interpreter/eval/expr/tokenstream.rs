@@ -401,8 +401,17 @@ impl Interpreter {
                 };
                 let mut trees = a_ts.trees.clone();
                 trees.extend(b_ts.trees.iter().cloned());
-                let mut source_text = a_ts.as_str();
-                source_text.push_str(&b_ts.as_str());
+                // Render from token trees and insert boundary-safe spacing so
+                // concatenating two streams never glues adjacent tokens (for
+                // example `ident` + `ident` must stay two identifiers).
+                let a_text = render_token_stream(a_ts);
+                let b_text = render_token_stream(b_ts);
+                let separator = if needs_token_boundary_space(&a_text, &b_text) {
+                    " "
+                } else {
+                    ""
+                };
+                let source_text = format!("{a_text}{separator}{b_text}");
                 Ok(Some(Expr::TokenStream(TokenStream {
                     trees,
                     span: a_ts.span,
@@ -1352,4 +1361,34 @@ pub fn register_type_decl(registry: &mut HashMap<String, Decl>, prefix: &str, de
         }
         _ => {}
     }
+}
+
+/// Render a stream from its token trees, keeping existing source text when it
+/// is present so intentional raw spacing survives.
+fn render_token_stream(stream: &TokenStream) -> String {
+    if !stream.source_text.is_empty() {
+        return stream.source_text.clone();
+    }
+    stream
+        .trees
+        .iter()
+        .map(TokenTree::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// True when gluing `a` and `b` directly would merge boundary tokens.
+fn needs_token_boundary_space(a: &str, b: &str) -> bool {
+    let (Some(left), Some(right)) = (a.chars().last(), b.chars().next()) else {
+        return false;
+    };
+    if left.is_whitespace() || right.is_whitespace() {
+        return false;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_operator = |c: char| "+-*/%=!<>&|^~".contains(c);
+    (is_word(left) && is_word(right))
+        || (is_operator(left) && is_operator(right))
+        || (left == '.' && right.is_ascii_digit())
+        || (left.is_ascii_digit() && right == '.')
 }

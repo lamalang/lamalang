@@ -401,7 +401,7 @@ unsafe fn call_mixed(
 ) -> Result<Option<Value>, InterpreterError> {
     let mut strings = Vec::new();
     let pointers = pointer_args(args, &mut strings).ok();
-    let p = || pointers.as_ref().map(|values| values.as_slice());
+    let p = || pointers.as_deref();
     let i = |index: usize| integer_arg(&args[index]).map(|value| value as i64);
     let f = |index: usize| float_arg(&args[index]);
 

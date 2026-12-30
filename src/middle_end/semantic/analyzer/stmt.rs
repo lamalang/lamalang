@@ -70,9 +70,9 @@ impl SemanticAnalyzer {
                                 .define_or_update(var_name.clone(), info);
                         }
                     }
-                } else if let Expr::Instantiate { args, .. } = option {
-                    if args.len() == 1 {
-                        if let Expr::ObjectLiteral(stmts) = &args[0] {
+                } else if let Expr::Instantiate { args, .. } = option
+                    && args.len() == 1
+                        && let Expr::ObjectLiteral(stmts) = &args[0] {
                             for s in stmts {
                                 let var_name = match s {
                                     Stmt::Declaration(Decl::VarDecl { name, .. }) => {
@@ -110,8 +110,6 @@ impl SemanticAnalyzer {
                                 }
                             }
                         }
-                    }
-                }
                 for s in body {
                     if let Err(__e) = self.visit_statement(s) {
                         self.diagnostics.accumulated_errors.push(__e);

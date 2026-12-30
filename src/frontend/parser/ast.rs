@@ -968,11 +968,10 @@ impl BaseType {
                     g.collect_type_dependencies(out);
                 }
             }
-            BaseType::GenericParam(name) | BaseType::New(name) => {
-                if !out.contains(name) {
+            BaseType::GenericParam(name) | BaseType::New(name)
+                if !out.contains(name) => {
                     out.push(name.clone());
                 }
-            }
             _ => {}
         }
     }
@@ -1243,6 +1242,9 @@ pub struct Param {
     pub default_value: Option<Expr>,
     pub is_variadic: bool,
 }
+
+/// One compile-time macro overload: parameters, return type, and body.
+pub type MacroOverload = (Vec<Param>, BaseType, Vec<Stmt>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Flag {

@@ -82,7 +82,7 @@ pub struct SemanticAnalyzer {
     pub global_metadata: HashMap<String, TypeMetadata>,
     pub dependency_graph: HashMap<String, HashSet<String>>,
     pub fn_overloads: HashMap<String, Vec<FnSignature>>,
-    pub macro_overloads: HashMap<String, Vec<(Vec<Param>, BaseType, Vec<Stmt>)>>,
+    pub macro_overloads: HashMap<String, Vec<crate::frontend::parser::ast::MacroOverload>>,
     pub macro_aliases: HashMap<String, String>,
     pub fn_aliases: HashMap<String, String>,
 

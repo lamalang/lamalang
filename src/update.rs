@@ -489,7 +489,7 @@ fn parse_releases(text: &str) -> Result<Vec<Release>, String> {
     Ok(releases)
 }
 
-fn newest_release<'a>(items: Vec<&'a Release>) -> Option<&'a Release> {
+fn newest_release(items: Vec<&Release>) -> Option<&Release> {
     items.into_iter().max_by(|a, b| a.version.cmp(&b.version))
 }
 
@@ -657,9 +657,9 @@ fn sha256_hex(data: &[u8]) -> String {
         message.push(0);
     }
     message.extend_from_slice(&bit_length.to_be_bytes());
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (index, word) in chunk.chunks_exact(4).enumerate() {
+        for (index, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
             w[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for index in 16..64 {
@@ -1172,15 +1172,13 @@ fn run_update(options: &Options) -> Result<(), String> {
                 ));
             }
         }
-        if options.from.is_none() {
-            if let Some(requested) = requested_version.as_deref() {
-                if SemVer::parse(requested)? != staged_version {
+        if options.from.is_none()
+            && let Some(requested) = requested_version.as_deref()
+                && SemVer::parse(requested)? != staged_version {
                     return Err(format!(
                         "The downloaded archive contains Lama {staged_version}, but release {requested} was expected."
                     ));
                 }
-            }
-        }
         let target_text = staged_version.to_string();
         if !options.yes && options.from.is_none() {
             let prompt = format!(

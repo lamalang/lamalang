@@ -542,8 +542,8 @@ impl Environment {
     }
 
     pub fn resolve_type_alias(&self, name: &str) -> Option<BaseType> {
-        if let Some(info) = self.symbols.get(name) {
-            if let SymbolKind::Variable {
+        if let Some(info) = self.symbols.get(name)
+            && let SymbolKind::Variable {
                 type_node: BaseType::Type(inner),
                 ..
             } = &info.kind
@@ -558,16 +558,12 @@ impl Environment {
                 | BaseType::Enum {
                     name: next_name, ..
                 } = inner_base
-                {
-                    if next_name != name {
-                        if let Some(deeper) = self.resolve_type_alias(next_name) {
+                    && next_name != name
+                        && let Some(deeper) = self.resolve_type_alias(next_name) {
                             return Some(deeper);
                         }
-                    }
-                }
                 return Some(inner_base.clone());
             }
-        }
         if let Some(ref parent) = self.parent {
             return parent.borrow().resolve_type_alias(name);
         }
@@ -586,14 +582,13 @@ impl Environment {
         }
         if base.contains("::") {
             let parts: Vec<&str> = base.split("::").collect();
-            if parts.len() >= 2 {
-                if let Some(ns_env) = self.lookup_namespace(parts[0]) {
+            if parts.len() >= 2
+                && let Some(ns_env) = self.lookup_namespace(parts[0]) {
                     let sub_name = parts[1..].join("::");
                     if let Some(bp) = ns_env.borrow().lookup_blueprint(&sub_name) {
                         return Some(bp);
                     }
                 }
-            }
         }
         if let Some(aliased) = self
             .resolve_type_alias(base)

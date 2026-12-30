@@ -53,6 +53,10 @@ impl Interpreter {
                     let converted = crate::frontend::parser::expr::parse_interpolated_text(
                         &text,
                         &std::collections::HashMap::new(),
+                        1,
+                        1,
+                        crate::frontend::lexer::token::FileId(0),
+                        0,
                     )?;
                     return self.eval_expr(&converted);
                 }
@@ -103,24 +107,21 @@ impl Interpreter {
                 if let Expr::ArrayLiteral(elements) = obj_val {
                     if let Some(first_idx) = indices.first() {
                         let idx_val = self.eval_expr(first_idx)?;
-                        if let Expr::LiteralInt(idx) = idx_val {
-                            if idx >= 0 && (idx as usize) < elements.len() {
+                        if let Expr::LiteralInt(idx) = idx_val
+                            && idx >= 0 && (idx as usize) < elements.len() {
                                 return Ok(elements[idx as usize].clone());
                             }
-                        }
                     }
-                } else if let Expr::LiteralString(s) = obj_val {
-                    if let Some(first_idx) = indices.first() {
+                } else if let Expr::LiteralString(s) = obj_val
+                    && let Some(first_idx) = indices.first() {
                         let idx_val = self.eval_expr(first_idx)?;
-                        if let Expr::LiteralInt(idx) = idx_val {
-                            if idx >= 0 && (idx as usize) < s.len() {
+                        if let Expr::LiteralInt(idx) = idx_val
+                            && idx >= 0 && (idx as usize) < s.len() {
                                 return Ok(Expr::LiteralChar(
                                     s.chars().nth(idx as usize).unwrap_or('\0'),
                                 ));
                             }
-                        }
                     }
-                }
                 Ok(expr.clone())
             }
             Expr::Cast { expr, target_type } => {
@@ -645,18 +646,17 @@ impl Interpreter {
                     {
                         return Ok(Expr::LiteralBool(elements.is_empty()));
                     }
-                    if property == "as_str" {
-                        if let Expr::LiteralString(ref s) = obj_val {
+                    if property == "as_str"
+                        && let Expr::LiteralString(ref s) = obj_val {
                             let clean = s.strip_prefix("__toml_doc:").unwrap_or(s);
                             return Ok(Expr::LiteralString(clean.to_string()));
                         }
-                    }
                     if property == "type" {
                         let t = self.get_expr_type(&obj_val);
                         return Ok(Expr::LiteralString(format!("type<{}>", t)));
                     }
-                    if let Expr::LiteralString(ref s) = obj_val {
-                        if let Some(toml_content) = s.strip_prefix("__toml_doc:") {
+                    if let Expr::LiteralString(ref s) = obj_val
+                        && let Some(toml_content) = s.strip_prefix("__toml_doc:") {
                             if property == "get_content" || property == "as_str" {
                                 return Ok(Expr::LiteralString(toml_content.to_string()));
                             }
@@ -671,8 +671,8 @@ impl Interpreter {
                                     })
                                     .unwrap_or_default();
                                 let mut results = Vec::new();
-                                if let Ok(val) = toml_content.parse::<toml::Value>() {
-                                    if let Some(table) = val.get(&sec).and_then(|v| v.as_table()) {
+                                if let Ok(val) = toml_content.parse::<toml::Value>()
+                                    && let Some(table) = val.get(&sec).and_then(|v| v.as_table()) {
                                         for (k, v) in table {
                                             let v_str = match v {
                                                 toml::Value::String(s) => format!("\"{}\"", s),
@@ -684,7 +684,6 @@ impl Interpreter {
                                             )));
                                         }
                                     }
-                                }
                                 if results.is_empty() {
                                     let mut in_section = false;
                                     for line in toml_content.lines() {
@@ -748,7 +747,6 @@ impl Interpreter {
                                 return Ok(Expr::LiteralString(format!("__toml_doc:{}", updated)));
                             }
                         }
-                    }
                     let type_name = match &obj_val {
                         Expr::LiteralString(s) => strip_type_wrapper(s).to_string(),
                         Expr::Identifier(id) => {
@@ -1231,8 +1229,8 @@ impl Interpreter {
                                     prop_name, clean_target
                                 ));
                             }
-                            if let Some(ref expected) = expected_ty {
-                                if let Some(field_ty) = has_field {
+                            if let Some(ref expected) = expected_ty
+                                && let Some(field_ty) = has_field {
                                     let clean_actual =
                                         self.extract_clean_blueprint_name(&field_ty.as_str());
                                     let clean_expected =
@@ -1246,7 +1244,6 @@ impl Interpreter {
                                         ));
                                     }
                                 }
-                            }
                         }
                     }
 

@@ -188,6 +188,9 @@ pub struct EnumVariantDef {
 }
 
 /// C99 code generator.
+/// Resolved alias wrapper: `(alias c_name, return type, params, target c_name)`.
+type FnAliasWrapper = (String, BaseType, Vec<(String, BaseType)>, String);
+
 pub struct C99Generator {
     pub output: String,
     pub indent: usize,
@@ -310,7 +313,7 @@ pub struct C99Generator {
     pub pending_fn_aliases: Vec<(String, String, String, String)>,
     /// Resolved alias wrappers to emit as real C functions forwarding to
     /// their target: `(alias c_name, return type, params, target c_name)`.
-    fn_alias_wrappers: Vec<(String, BaseType, Vec<(String, BaseType)>, String)>,
+    fn_alias_wrappers: Vec<FnAliasWrapper>,
     /// Stack of active try indices (for popping on return/break/continue).
     /// Safe name of the module currently being collected/emitted ("" = main).
     pub current_module: String,
@@ -6013,7 +6016,12 @@ impl C99Generator {
             param_names.push("this".to_string());
         }
         for p in params {
-            let param_type = self.inferred_parameter_type(p);
+            let param_type = crate::backend::c::decl::normalize_omitted_callback_param(
+                p,
+                &self.inferred_parameter_type(p),
+                body,
+                return_type,
+            );
             let registered_type = if p.is_variadic {
                 BaseType::Array {
                     base_type: Box::new(param_type.clone()),
@@ -6087,7 +6095,12 @@ impl C99Generator {
         }
         // Register param types for println inference.
         for p in params {
-            let param_type = self.inferred_parameter_type(p);
+            let param_type = crate::backend::c::decl::normalize_omitted_callback_param(
+                p,
+                &self.inferred_parameter_type(p),
+                body,
+                return_type,
+            );
             let registered_type = if p.is_variadic {
                 BaseType::Array {
                     base_type: Box::new(param_type),

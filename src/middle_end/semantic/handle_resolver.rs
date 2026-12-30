@@ -72,11 +72,10 @@ pub fn resolve_handle_for_op(
                     HandleMethods::ModReassign => Some(HandleMethods::Mod),
                     _ => None,
                 };
-                if let Some(fb) = fallback {
-                    if data.has_handle(fb) {
+                if let Some(fb) = fallback
+                    && data.has_handle(fb) {
                         return HandleLookupResult::Found(data);
                     }
-                }
                 HandleLookupResult::HandleMissing { handle }
             }
         }

@@ -1308,6 +1308,130 @@ impl C99Generator {
             } => {
                 // Bare `lambda`/`fn` types (no parameter list, unknown
                 // return) infer their signature from the lambda literal.
+                // Optional return in a `lambda`/`fn` type annotation:
+                // when a lambda initializer supplies the return type through
+                // its body, resolve the declared type before emitting the
+                // function-pointer declaration so both sides agree.
+                let resolved_optional_fn: Option<BaseType> = match type_node {
+                    BaseType::Lambda { return_type, .. }
+                    | BaseType::Fn { return_type, .. }
+                    | BaseType::Method { return_type, .. }
+                        if matches!(return_type.as_ref(), BaseType::Unknown | BaseType::Auto) =>
+                    {
+                        if let Expr::Lambda {
+                            params: lam_params,
+                            return_type: lam_ret,
+                            body,
+                        } = value
+                        {
+                            if lam_ret.is_none() {
+                                let declared_params = match type_node {
+                                    BaseType::Lambda { params, .. }
+                                    | BaseType::Fn { params, .. }
+                                    | BaseType::Method { params, .. } => params.clone(),
+                                    _ => Vec::new(),
+                                };
+                                let mut lambda_params = std::collections::HashMap::new();
+                                for (index, lp) in lam_params.iter().enumerate() {
+                                    let pt = if matches!(
+                                        lp.type_node,
+                                        BaseType::Unknown
+                                            | BaseType::Auto
+                                            | BaseType::GenericParam(_)
+                                    ) {
+                                        declared_params
+                                            .get(index)
+                                            .cloned()
+                                            .unwrap_or(BaseType::Int(Size::S64))
+                                    } else {
+                                        lp.type_node.clone()
+                                    };
+                                    lambda_params.insert(lp.name.clone(), pt);
+                                }
+                                self.infer_lambda_return_type_with_params(body, &lambda_params)
+                                    .map(|inferred| match type_node.clone() {
+                                        BaseType::Lambda { name, params, .. } => {
+                                            BaseType::Lambda {
+                                                name,
+                                                params,
+                                                return_type: Box::new(inferred),
+                                            }
+                                        }
+                                        BaseType::Fn { name, params, mode, .. } => BaseType::Fn {
+                                            name,
+                                            params,
+                                            return_type: Box::new(inferred),
+                                            mode,
+                                        },
+                                        BaseType::Method { name, params, mode, .. } => {
+                                            BaseType::Method {
+                                                name,
+                                                params,
+                                                return_type: Box::new(inferred),
+                                                mode,
+                                            }
+                                        }
+                                        other => other,
+                                    })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                // A function reference initializer (`&add_two` or `add_two`)
+                // also supplies the omitted return type for a declared
+                // `Fn<(...)>` / `lambda<(...)>` variable.
+                let resolved_optional_fn = resolved_optional_fn.or_else(|| {
+                    let fn_name = match value {
+                        Expr::UnaryOp { operator, operand } if operator == "&" => {
+                            match operand.as_ref() {
+                                Expr::Identifier(name) => Some(name.as_str()),
+                                _ => None,
+                            }
+                        }
+                        Expr::Identifier(name) => Some(name.as_str()),
+                        _ => None,
+                    }?;
+                    let inferred = self
+                        .fns
+                        .iter()
+                        .find(|f| f.base_name == fn_name && !f.is_method)?
+                        .ret
+                        .clone();
+                    if !matches!(
+                        inferred,
+                        BaseType::Unknown | BaseType::Auto | BaseType::GenericParam(_)
+                    ) {
+                        let inferred_return = inferred;
+                        Some(match type_node.clone() {
+                            BaseType::Lambda { name, params, .. } => BaseType::Lambda {
+                                name,
+                                params,
+                                return_type: Box::new(inferred_return),
+                            },
+                            BaseType::Fn { name, params, mode, .. } => BaseType::Fn {
+                                name,
+                                params,
+                                return_type: Box::new(inferred_return),
+                                mode,
+                            },
+                            BaseType::Method { name, params, mode, .. } => BaseType::Method {
+                                name,
+                                params,
+                                return_type: Box::new(inferred_return),
+                                mode,
+                            },
+                            other => other,
+                        })
+                    } else {
+                        None
+                    }
+                });
+                let type_node = resolved_optional_fn.as_ref().unwrap_or(type_node);
                 let bare_fn_ty = types::fn_signature(type_node).is_some_and(|(p, _)| {
                     p.is_empty()
                         && matches!(

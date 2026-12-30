@@ -129,11 +129,10 @@ impl LamaManifest {
 
         loop {
             let manifest_path = curr.join(Self::MANIFEST_FILENAME);
-            if manifest_path.is_file() {
-                if let Ok(manifest) = Self::load_from_file(&manifest_path) {
+            if manifest_path.is_file()
+                && let Ok(manifest) = Self::load_from_file(&manifest_path) {
                     return Some((manifest, curr));
                 }
-            }
 
             for legacy_name in ["Fast.toml", "fast.toml"] {
                 let legacy_path = curr.join(legacy_name);

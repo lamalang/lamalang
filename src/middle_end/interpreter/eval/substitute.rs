@@ -53,16 +53,13 @@ pub fn is_compile_condition(expr: &Expr) -> bool {
                 namespace,
                 property,
             } = &**callee
-            {
-                if namespace == "@compile" {
-                    if let Expr::Identifier(p) = &**property {
-                        if p == "backend" || p == "system" {
+                && namespace == "@compile" {
+                    if let Expr::Identifier(p) = &**property
+                        && (p == "backend" || p == "system") {
                             return false;
                         }
-                    }
                     return true;
                 }
-            }
             args.iter().any(is_compile_condition)
         }
         Expr::PropertyAccess { object, property } => {
@@ -717,12 +714,9 @@ pub fn collect_declared_names(stmts: &[Stmt], out: &mut std::collections::HashSe
     }
     for s in stmts {
         match s {
-            Stmt::Declaration(decl) => match decl {
-                Decl::VarDecl { name, .. } | Decl::ArrayDecl { name, .. } => {
-                    out.insert(name.clone());
-                }
-                _ => {}
-            },
+            Stmt::Declaration(Decl::VarDecl { name, .. } | Decl::ArrayDecl { name, .. }) => {
+                out.insert(name.clone());
+            }
             Stmt::Splice(inner) | Stmt::Block(inner) | Stmt::ThisBlock(inner) => {
                 collect_declared_names(inner, out)
             }

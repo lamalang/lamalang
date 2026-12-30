@@ -47,7 +47,7 @@ lama build --help
 | Flag | Behavior |
 | --- | --- |
 | `-d`, `--debug` | Enable debug build/compiler diagnostics and debug metadata. |
-| `--verbose` | Enable verbose compiler output. Also enables the `Verbose` compile-time flag checked by `_ffi_scope_`. |
+| `-v`, `--verbose` | Enable verbose compiler output, including compile/link status lines, entry paths, and run banners. Also enables the `Verbose` compile-time flag checked by `_ffi_scope_`. Without it, `lama run` prints only program output; warnings and errors still appear. Bare `lama -v` still prints the version. |
 | `--debug-error`, `--debug-errors` | Enable detailed compiler error output. |
 | `--timings` | Print compile phase timings. |
 | `-o`, `--output <PATH>` | Write the executable to `PATH`. |

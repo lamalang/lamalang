@@ -50,8 +50,7 @@ impl Interpreter {
                         args,
                     } = &**right
                         && let Expr::Identifier(prop_name) = &**callee
-                    {
-                        if let Some(expanded) =
+                        && let Some(expanded) =
                             self.try_expand_access_handle(left, prop_name, handle_name)?
                         {
                             let rewritten = Expr::Call {
@@ -65,7 +64,6 @@ impl Interpreter {
                             *expr = rewritten;
                             return self.fold_expr(expr);
                         }
-                    }
                 }
 
                 // Namespace / Enum comparison, e.g. Backend::Cpp == Backend::Cpp
@@ -87,28 +85,24 @@ impl Interpreter {
                     };
                     if let (Some((l_ns, l_prop)), Some((r_ns, r_prop))) =
                         (extract_ns(left), extract_ns(right))
-                    {
-                        if l_ns == r_ns {
+                        && l_ns == r_ns {
                             let eq = l_prop == r_prop;
                             let res = if operator == "==" { eq } else { !eq };
                             *expr = Expr::LiteralBool(res);
                             return Ok(());
                         }
-                    }
                 }
 
-                if operator == "&&" {
-                    if let (Expr::LiteralBool(l), Expr::LiteralBool(r)) = (&**left, &**right) {
+                if operator == "&&"
+                    && let (Expr::LiteralBool(l), Expr::LiteralBool(r)) = (&**left, &**right) {
                         *expr = Expr::LiteralBool(*l && *r);
                         return Ok(());
                     }
-                }
-                if operator == "||" {
-                    if let (Expr::LiteralBool(l), Expr::LiteralBool(r)) = (&**left, &**right) {
+                if operator == "||"
+                    && let (Expr::LiteralBool(l), Expr::LiteralBool(r)) = (&**left, &**right) {
                         *expr = Expr::LiteralBool(*l || *r);
                         return Ok(());
                     }
-                }
 
                 // Type comparisons, e.g. typeof(id) == int32 or t == int32
                 if operator == "==" || operator == "!=" {
@@ -137,11 +131,10 @@ impl Interpreter {
                         *expr = Expr::LiteralString(format!("{}{}", c, s));
                         return Ok(());
                     }
-                    if let Ok(res) = self.eval_expr(expr) {
-                        if is_literal(&res) {
+                    if let Ok(res) = self.eval_expr(expr)
+                        && is_literal(&res) {
                             *expr = res;
                         }
-                    }
                 }
             }
             Expr::HandleCall {
@@ -153,8 +146,8 @@ impl Interpreter {
                 for a in args.iter_mut() {
                     self.fold_expr(a)?;
                 }
-                if args.is_empty() {
-                    if let Some(expanded) =
+                if args.is_empty()
+                    && let Some(expanded) =
                         self.try_expand_access_handle(object, handle_name, "handle_access")?
                     {
                         if expanded == *expr {
@@ -163,14 +156,13 @@ impl Interpreter {
                         *expr = expanded;
                         return self.fold_expr(expr);
                     }
-                }
             }
             Expr::NamespaceAccess {
                 namespace,
                 property,
             } => {
-                if namespace == "@compile" {
-                    if let Expr::Identifier(prop_name) = &**property {
+                if namespace == "@compile"
+                    && let Expr::Identifier(prop_name) = &**property {
                         if prop_name == "backend" {
                             let variant = if self.target_backend == "interpreter" {
                                 "Interpreter"
@@ -207,7 +199,6 @@ impl Interpreter {
                             return Ok(());
                         }
                     }
-                }
                 self.fold_expr(property)?;
                 if let Expr::Identifier(prop_name) = &**property {
                     let obj_expr = Expr::Identifier(namespace.clone());
@@ -330,11 +321,10 @@ impl Interpreter {
                 } else {
                     *inner.clone()
                 };
-                if is_literal(&resolved) {
-                    if let Ok(res) = self.fastlang_cast(&resolved, target_type) {
+                if is_literal(&resolved)
+                    && let Ok(res) = self.fastlang_cast(&resolved, target_type) {
                         *expr = res;
                     }
-                }
             }
             Expr::PropertyAccess { object, property } => {
                 self.fold_expr(object)?;
@@ -397,11 +387,10 @@ impl Interpreter {
                             }
                         }
                     }
-                } else if let Ok(res) = self.eval_expr(expr) {
-                    if is_literal(&res) {
+                } else if let Ok(res) = self.eval_expr(expr)
+                    && is_literal(&res) {
                         *expr = res;
                     }
-                }
             }
             Expr::MacroCall { callee, args, .. } => {
                 for a in args.iter_mut() {
@@ -444,14 +433,13 @@ impl Interpreter {
                             .get(cand)
                             .map(String::as_str)
                             .unwrap_or(cand);
-                        if let Some(overloads) = self.macros.get(resolved) {
-                            if let Some((params, body)) =
+                        if let Some(overloads) = self.macros.get(resolved)
+                            && let Some((params, body)) =
                                 overloads.iter().find(|(p, _)| p.len() == args.len())
                             {
                                 macro_match = Some((params.clone(), body.clone()));
                                 break;
                             }
-                        }
                     }
                     if let Some((params, body)) = macro_match {
                         let needs_compile_flow = body.iter().any(|s| {
@@ -534,9 +522,8 @@ impl Interpreter {
                     namespace,
                     property,
                 } = &**callee
-                {
-                    if namespace == "@compile" {
-                        if let Expr::Identifier(prop_name) = &**property {
+                    && namespace == "@compile"
+                        && let Expr::Identifier(prop_name) = &**property {
                             if prop_name == "backend" {
                                 let variant = if self.target_backend == "interpreter" {
                                     "Interpreter"
@@ -573,8 +560,6 @@ impl Interpreter {
                                 return Ok(());
                             }
                         }
-                    }
-                }
 
                 // Expand micro calls in expression contexts
                 let micro_info = {
@@ -661,14 +646,13 @@ impl Interpreter {
                                 .get(cand)
                                 .map(String::as_str)
                                 .unwrap_or(cand);
-                            if let Some(overloads) = self.macros.get(resolved) {
-                                if let Some((params, body)) =
+                            if let Some(overloads) = self.macros.get(resolved)
+                                && let Some((params, body)) =
                                     overloads.iter().find(|(p, _)| p.len() == args.len())
                                 {
                                     found = Some((params.clone(), body.clone()));
                                     break;
                                 }
-                            }
                         }
                         found
                     } else {
@@ -971,18 +955,17 @@ impl Interpreter {
                     _ => "",
                 };
 
-                if fn_name == "typeof" {
-                    if let Some(arg) = args.first() {
+                if fn_name == "typeof"
+                    && let Some(arg) = args.first() {
                         let t = self.get_expr_type(arg);
                         if t != "unknown" {
                             *expr = Expr::LiteralString(format!("type<{}>", t));
                             return Ok(());
                         }
                     }
-                }
 
-                if fn_name == "sizeof" {
-                    if let Some(arg) = args.first() {
+                if fn_name == "sizeof"
+                    && let Some(arg) = args.first() {
                         let t = self.get_expr_type(arg);
                         if t != "unknown" {
                             let sz = BaseType::from_str(&t).size();
@@ -990,7 +973,6 @@ impl Interpreter {
                             return Ok(());
                         }
                     }
-                }
 
                 if fn_name == "rand" {
                     let target_type = generics
@@ -1009,8 +991,8 @@ impl Interpreter {
                     }
                 }
 
-                if fn_name == "cast" {
-                    if let (Some(target_type), Some(arg)) = (generics.first(), args.first()) {
+                if fn_name == "cast"
+                    && let (Some(target_type), Some(arg)) = (generics.first(), args.first()) {
                         let resolved = if let Expr::Identifier(id) = arg {
                             self.env.get(id).unwrap_or_else(|_| arg.clone())
                         } else {
@@ -1021,21 +1003,19 @@ impl Interpreter {
                             matches!(target_type, BaseType::GenericParam(_) | BaseType::Unknown)
                                 || (!BaseType::from_str(&target_str).is_primitive()
                                     && self.env.get(&target_str).is_err());
-                        if !is_generic && is_literal(&resolved) {
-                            if let Ok(res) = self.fastlang_cast(&resolved, target_type) {
+                        if !is_generic && is_literal(&resolved)
+                            && let Ok(res) = self.fastlang_cast(&resolved, target_type) {
                                 *expr = res;
                                 return Ok(());
                             }
-                        }
                     }
-                }
 
                 // Resolve generic arguments for generic functions only if generics were provided
-                if !generics.is_empty() {
-                    if let Expr::Identifier(fn_name) = &**callee {
+                if !generics.is_empty()
+                    && let Expr::Identifier(fn_name) = &**callee {
                         let fn_info = self.lookup_fn(fn_name);
-                        if let Some((fn_generics, params)) = fn_info {
-                            if !fn_generics.is_empty() {
+                        if let Some((fn_generics, params)) = fn_info
+                            && !fn_generics.is_empty() {
                                 let arg_types: Vec<String> =
                                     args.iter().map(|a| self.get_expr_type(a)).collect();
                                 let generic_map = resolve_call_generics(
@@ -1066,9 +1046,7 @@ impl Interpreter {
                                     *generics = full_generics;
                                 }
                             }
-                        }
                     }
-                }
 
                 // Check if this is a split function with compile-time branches
                 let split_call_info = if let Expr::Identifier(id) = &**callee {
@@ -1417,6 +1395,10 @@ impl Interpreter {
                 let converted = crate::frontend::parser::expr::parse_interpolated_text(
                     &text,
                     &std::collections::HashMap::new(),
+                    1,
+                    1,
+                    crate::frontend::lexer::token::FileId(0),
+                    0,
                 )?;
                 if converted == *expr {
                     return Ok(());

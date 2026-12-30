@@ -163,7 +163,7 @@ impl Interpreter {
         &mut self,
         name: &str,
         value: Expr,
-        locals: &mut Vec<HashMap<String, Expr>>,
+        locals: &mut [HashMap<String, Expr>],
     ) -> Result<(), String> {
         self.env.assign(name, value.clone())?;
         for frame in locals.iter_mut().rev() {
@@ -426,7 +426,7 @@ impl Interpreter {
             };
             if let Some(name) = &macro_name {
                 let clean = name.trim_start_matches('$').to_string();
-                let short = name.split("::").last().unwrap_or(&name).to_string();
+                let short = name.split("::").last().unwrap_or(name).to_string();
                 let resolved = self
                     .macro_aliases
                     .get(name)
@@ -694,13 +694,12 @@ impl Interpreter {
                 Ok(MacroFlow::Normal)
             }
             Stmt::ReassignStmt { target, value, op } => {
-                if op == "=" {
-                    if let Expr::Identifier(name) = target {
+                if op == "="
+                    && let Expr::Identifier(name) = target {
                         let val = self.eval_expr(value)?;
                         self.macro_assign(name, val, locals)?;
                         return Ok(MacroFlow::Normal);
                     }
-                }
                 // Delegate compound/index reassignments to the general evaluator.
                 let _ = self.eval_stmt(stmt)?;
                 Ok(MacroFlow::Normal)
@@ -709,8 +708,8 @@ impl Interpreter {
                 if let Expr::InPlaceBlock { body } = e {
                     return self.exec_macro_stmts(body, emit, locals, depth);
                 }
-                if let Expr::PostfixUpdate { left, operator } = e {
-                    if let Expr::Identifier(name) = &**left {
+                if let Expr::PostfixUpdate { left, operator } = e
+                    && let Expr::Identifier(name) = &**left {
                         if let Ok(cur) = self.env.get(name) {
                             let next = match (operator.as_str(), &cur) {
                                 ("++", Expr::LiteralInt(n)) => Expr::LiteralInt(n + 1),
@@ -723,7 +722,6 @@ impl Interpreter {
                         }
                         return Ok(MacroFlow::Normal);
                     }
-                }
                 // Compile-time side effects only; never emitted.
                 let _ = self.eval_expr(e)?;
                 Ok(MacroFlow::Normal)
@@ -831,7 +829,7 @@ impl Interpreter {
         if step <= 0 || end <= start {
             return Ok(out);
         }
-        let is_char = args.first().map(as_char).flatten().is_some();
+        let is_char = args.first().and_then(as_char).is_some();
         let mut cur = start;
         while cur < end {
             if is_char {

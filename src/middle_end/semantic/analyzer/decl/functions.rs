@@ -170,14 +170,8 @@ impl SemanticAnalyzer {
                         .borrow()
                         .lookup_blueprint(&inferred)
                         .is_some()
+                        || self.global_metadata.contains_key(&inferred)
                     {
-                        p.type_node = BaseType::Struct {
-                            name: inferred.clone(),
-                            fields: Box::new(HashMap::new()),
-                            methods: Box::new(HashMap::new()),
-                            generics: Vec::new(),
-                        };
-                    } else if self.global_metadata.contains_key(&inferred) {
                         p.type_node = BaseType::Struct {
                             name: inferred.clone(),
                             fields: Box::new(HashMap::new()),

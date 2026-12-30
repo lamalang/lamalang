@@ -228,7 +228,8 @@ impl Interpreter {
                     changed = true;
                 }
             }
-            for prefix in &["type<"] {
+            {
+                let prefix = &"type<";
                 if clean.starts_with(prefix) && clean.ends_with('>') {
                     clean = &clean[prefix.len()..clean.len() - 1];
                     changed = true;
@@ -436,16 +437,14 @@ impl Interpreter {
         if let Some(inner) = iterable_type.strip_suffix("[]") {
             return self.resolve_type_str(inner.trim());
         }
-        if iterable_type == "array" {
-            if let Expr::ArrayLiteral(elements) = iterable {
-                if let Some(first) = elements.first() {
+        if iterable_type == "array"
+            && let Expr::ArrayLiteral(elements) = iterable
+                && let Some(first) = elements.first() {
                     let t = self.get_expr_type(first);
                     if t != "unknown" {
                         return t;
                     }
                 }
-            }
-        }
         if let Some(ref env_rc) = self.current_env.clone() {
             let env = env_rc.borrow();
             if let Some(bp) = env.lookup_blueprint(&clean_iter) {
@@ -462,8 +461,8 @@ impl Interpreter {
                         iterable_type,
                     );
                     let clean_cursor = self.extract_clean_blueprint_name(&substituted_cursor);
-                    if let Some(cursor_bp) = env.lookup_blueprint(&clean_cursor) {
-                        if let Some(next_sig) = cursor_bp
+                    if let Some(cursor_bp) = env.lookup_blueprint(&clean_cursor)
+                        && let Some(next_sig) = cursor_bp
                             .methods
                             .get("next")
                             .or_else(|| cursor_bp.handle_signatures.get("next"))
@@ -476,7 +475,6 @@ impl Interpreter {
                             );
                             return self.resolve_type_str(&sub_ret);
                         }
-                    }
                 }
                 // Check for direct next() method or handle
                 if let Some(next_sig) = bp
@@ -516,11 +514,10 @@ impl Interpreter {
                 args.first().map(|a| self.get_expr_type(a))
             }
             Expr::Identifier(id) => {
-                if let Ok(Expr::LiteralString(s)) = self.env.get(id) {
-                    if s.starts_with("type<") && s.ends_with('>') {
+                if let Ok(Expr::LiteralString(s)) = self.env.get(id)
+                    && s.starts_with("type<") && s.ends_with('>') {
                         return Some(strip_type_wrapper(&s).to_string());
                     }
-                }
                 if let Some(t) = self.var_types.get(id) {
                     if t == "type" || t.starts_with("type<") {
                         if let Ok(Expr::LiteralString(s)) = self.env.get(id) {
@@ -736,18 +733,15 @@ impl Interpreter {
                 }
                 lookup_names.push(fn_name.to_string());
                 for name in &lookup_names {
-                    if let Some(sigs) = self.fn_overloads.get(name) {
-                        if let Some(sig) = sigs.first() {
+                    if let Some(sigs) = self.fn_overloads.get(name)
+                        && let Some(sig) = sigs.first() {
                             return self.resolve_type_str(&sig.return_type.as_str());
                         }
-                    }
-                    if let Some(ref env_rc) = self.current_env {
-                        if let Some(info) = env_rc.borrow().lookup(name) {
-                            if let SymbolKind::Function { return_type, .. } = &info.kind {
+                    if let Some(ref env_rc) = self.current_env
+                        && let Some(info) = env_rc.borrow().lookup(name)
+                            && let SymbolKind::Function { return_type, .. } = &info.kind {
                                 return self.resolve_type_str(&return_type.as_str());
                             }
-                        }
-                    }
                     // Associated-const access lowers to a `<Type>::__const_<name>`
                     // helper call; infer its type from the helper's returned value.
                     if name.contains("::__const_") || name.starts_with("__const_") {

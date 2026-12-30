@@ -1,0 +1,25 @@
+import std::fmt::*;
+
+attribute check_concat for item : [fn] -> {
+    auto a = ##{alpha}##;
+    auto b = ##{beta}##;
+    auto c = a.concat(b);
+    auto tokens = c.tokens();
+    if (tokens.len == 2 && tokens[0].as_str() == "alpha" && tokens[1].as_str() == "beta" && c.as_str() == "alpha beta") {
+        item.prepend_body(##{ println("TOKENSTREAM_CONCAT_OK"); }##);
+    } else {
+        item.prepend_body(##{ println("TOKENSTREAM_CONCAT_FAIL"); }##);
+    }
+}
+
+#[check_concat]
+fn target() -> void {
+    println("BODY");
+}
+
+fn main() -> int32 {
+    target();
+    return 0;
+}
+// EXPECT: TOKENSTREAM_CONCAT_OK
+// EXPECT: BODY

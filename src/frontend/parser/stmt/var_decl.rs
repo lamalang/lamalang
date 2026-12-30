@@ -122,15 +122,12 @@ impl Parser {
             | TokenKind::TypeBool
             | TokenKind::TypeVoid
             | TokenKind::TypeType => {
-                if let Some(next) = self.tokens.get(self.current + 1) {
-                    if let TokenKind::Identifier(_) = next.kind {
-                        if let Some(after) = self.tokens.get(self.current + 2) {
-                            if after.kind == TokenKind::LParen || after.kind == TokenKind::Less {
+                if let Some(next) = self.tokens.get(self.current + 1)
+                    && let TokenKind::Identifier(_) = next.kind
+                        && let Some(after) = self.tokens.get(self.current + 2)
+                            && (after.kind == TokenKind::LParen || after.kind == TokenKind::Less) {
                                 return false;
                             }
-                        }
-                    }
-                }
                 true
             }
             TokenKind::TypeFn | TokenKind::TypeLambda | TokenKind::TypeAuto => true,
@@ -231,11 +228,10 @@ impl Parser {
         }
 
         if matches!(&self.tokens[idx].kind, TokenKind::Identifier(_)) {
-            if let Some(after) = self.tokens.get(idx + 1) {
-                if after.kind == TokenKind::Comma {
+            if let Some(after) = self.tokens.get(idx + 1)
+                && after.kind == TokenKind::Comma {
                     return false;
                 }
-            }
             return true;
         }
 
@@ -678,14 +674,12 @@ impl Parser {
                     if let Pattern::Tuple {
                         items: sub_items, ..
                     } = sub
-                    {
-                        if sub_items.len() > 2 {
+                        && sub_items.len() > 2 {
                             println!(
                                 "Warning (Clean Code): Nested stack destructuring contains {} elements (recommended max: 2).",
                                 sub_items.len()
                             );
                         }
-                    }
                 }
                 Ok(Pattern::Tuple {
                     default_ty: None,
@@ -1280,12 +1274,12 @@ impl Parser {
     }
 
     pub(crate) fn parse_var_decl(&mut self, scope: ScopeType) -> Result<Decl, String> {
-        if self.peek().kind == TokenKind::Const {
-            if let (Some(t1), Some(t2)) = (
+        if self.peek().kind == TokenKind::Const
+            && let (Some(t1), Some(t2)) = (
                 self.tokens.get(self.current + 1),
                 self.tokens.get(self.current + 2),
-            ) {
-                if matches!(&t1.kind, TokenKind::Identifier(_)) && t2.kind == TokenKind::Walrus {
+            )
+                && matches!(&t1.kind, TokenKind::Identifier(_)) && t2.kind == TokenKind::Walrus {
                     self.advance(); // consume 'const'
                     let name = self.get_identifier("Expected variable name after 'const'")?;
                     self.consume(TokenKind::Walrus, "Expected ':=' after variable name")?;
@@ -1317,12 +1311,10 @@ impl Parser {
                         value: val,
                     });
                 }
-            }
-        }
 
-        if let TokenKind::Identifier(ref _ident) = self.peek().kind {
-            if let Some(t1) = self.tokens.get(self.current + 1) {
-                if t1.kind == TokenKind::Walrus {
+        if let TokenKind::Identifier(ref _ident) = self.peek().kind
+            && let Some(t1) = self.tokens.get(self.current + 1)
+                && t1.kind == TokenKind::Walrus {
                     let name = self.get_identifier("Expected variable name")?;
                     self.consume(TokenKind::Walrus, "Expected ':=' after variable name")?;
                     let val = self.parse_expression()?;
@@ -1353,8 +1345,6 @@ impl Parser {
                         value: val,
                     });
                 }
-            }
-        }
 
         let type_name = self.parse_type()?;
         let pattern = self.parse_destructuring_pattern()?;

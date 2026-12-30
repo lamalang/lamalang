@@ -303,8 +303,8 @@ pub fn resolve_and_fetch_dependency(
 
                 let _ = fs::remove_file(&temp_archive);
 
-                if let Ok(ts) = tar_status {
-                    if ts.success() {
+                if let Ok(ts) = tar_status
+                    && ts.success() {
                         println!(
                             "  Package '{}' extracted successfully to '{}'",
                             name,
@@ -312,7 +312,6 @@ pub fn resolve_and_fetch_dependency(
                         );
                         return Ok(target_dir);
                     }
-                }
 
                 // Fallback to powershell Expand-Archive on Windows
                 if cfg!(windows) {

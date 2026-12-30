@@ -91,12 +91,11 @@ impl Parser {
                         _ => {}
                     }
                 }
-            } else if let TokenKind::LabelName(ref lbl) = tokens[i].kind {
-                if lbl == "@compile"
+            } else if let TokenKind::LabelName(ref lbl) = tokens[i].kind
+                && lbl == "@compile"
                     && tokens.get(i + 1).map(|t| &t.kind) == Some(&TokenKind::DoubleColon)
-                {
-                    if tokens.get(i + 2).map(|t| &t.kind) == Some(&TokenKind::TypeMacro) {
-                        if let Some(next) = tokens.get(i + 3) {
+                    && tokens.get(i + 2).map(|t| &t.kind) == Some(&TokenKind::TypeMacro)
+                        && let Some(next) = tokens.get(i + 3) {
                             match &next.kind {
                                 TokenKind::Identifier(name) | TokenKind::LabelName(name) => {
                                     macro_metadata.insert(name.clone());
@@ -104,9 +103,6 @@ impl Parser {
                                 _ => {}
                             }
                         }
-                    }
-                }
-            }
         }
 
         Parser {

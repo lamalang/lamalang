@@ -1,0 +1,5 @@
+fn main() -> int32 {
+    ustr bad = u"\x80";
+    return 0;
+}
+// EXPECT_ERROR: Invalid hexadecimal escape in u8string literal

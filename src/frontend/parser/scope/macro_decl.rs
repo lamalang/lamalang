@@ -1217,14 +1217,13 @@ impl Parser {
 
                 while !self.is_at_end() && !stop_condition(&self.peek().kind) {
                     let p = self.parse_single_param()?;
-                    if delimiter == MacroDelimiter::None {
-                        if matches!(&p.type_node, BaseType::Object) {
+                    if delimiter == MacroDelimiter::None
+                        && matches!(&p.type_node, BaseType::Object) {
                             return Err(format!(
                                 "Syntax Error: object not allowed in non-delimiter parameter '{}'. You must use a delimiter instead.",
                                 p.name
                             ));
                         }
-                    }
                     group_params.push(p.clone());
                     params.push(p);
                     if self.peek().kind == TokenKind::Comma {
@@ -2203,15 +2202,14 @@ impl Parser {
                 MacroPatternItem::LabelParam(param) => self.match_label_param(param, bindings),
                 MacroPatternItem::HashParam(param) => self.match_hash_param(param, bindings),
                 MacroPatternItem::UnknownTokens(expected) => {
-                    let matches = expected.iter().all(|expected| {
+                    expected.iter().all(|expected| {
                         if matches!(&self.peek().kind, TokenKind::Unknown { text, .. } if text == expected) {
                             self.advance();
                             true
                         } else {
                             false
                         }
-                    });
-                    matches
+                    })
                 }
                 MacroPatternItem::BlockParam { kind, param } => {
                     self.match_block_param(kind, param, bindings, rest)
@@ -2445,22 +2443,18 @@ impl Parser {
         if matches!(p.type_node, BaseType::Block { .. }) {
             if self.peek().kind == TokenKind::LBrace {
                 self.advance();
-                match self.parse_block("macro".to_string()) {
-                    Ok(stmts) => {
-                        if self.peek().kind == TokenKind::RBrace {
-                            self.advance();
-                            bindings.push((
-                                p.name.clone(),
-                                Expr::BlockExpr {
-                                    statements: stmts,
-                                    final_expr: None,
-                                },
-                            ));
-                            return true;
-                        }
+                if let Ok(stmts) = self.parse_block("macro".to_string())
+                    && self.peek().kind == TokenKind::RBrace {
+                        self.advance();
+                        bindings.push((
+                            p.name.clone(),
+                            Expr::BlockExpr {
+                                statements: stmts,
+                                final_expr: None,
+                            },
+                        ));
+                        return true;
                     }
-                    Err(_) => {}
-                }
                 return false;
             }
             // Unbraced (keyword-delimited) block capture: parse statements
@@ -2903,11 +2897,10 @@ fn collect_pattern_param_names(items: &[MacroPatternItem], out: &mut Vec<String>
                     out.push(p.name.clone());
                 }
             }
-            MacroPatternItem::BlockParam { param, .. } => {
-                if !out.contains(&param.name) {
+            MacroPatternItem::BlockParam { param, .. }
+                if !out.contains(&param.name) => {
                     out.push(param.name.clone());
                 }
-            }
             _ => {}
         }
     }

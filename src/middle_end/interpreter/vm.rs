@@ -256,10 +256,11 @@ impl ValueInterpreter {
             } else {
                 value
             };
-            Frame::define(
+            Frame::define_typed(
                 &frame,
                 &param.name,
                 self.coerce_to_type(value, &param.type_node),
+                param.type_node.clone(),
             );
         }
         self.call_namespaces.push(function.namespace.clone());
@@ -642,14 +643,14 @@ impl ValueInterpreter {
                         _ => type_node.clone(),
                     };
                     let val = self.eval_default(&default_ty, frame.clone())?;
-                    Frame::define(&frame, name, val);
+                    Frame::define_typed(&frame, name, val, type_node.clone());
                     return Ok(ControlFlow::Normal(Value::Void));
                 }
                 if matches!(value, Expr::ArrayLiteral(elements) if elements.is_empty())
                     && !matches!(type_node, BaseType::Array { .. })
                 {
                     let val = self.eval_default(type_node, frame.clone())?;
-                    Frame::define(&frame, name, val);
+                    Frame::define_typed(&frame, name, val, type_node.clone());
                     return Ok(ControlFlow::Normal(Value::Void));
                 }
                 let mut val = match value {
@@ -776,7 +777,7 @@ impl ValueInterpreter {
                 {
                     val = self.share_copy_deep(val, &frame)?;
                 }
-                Frame::define(&frame, name, val);
+                Frame::define_typed(&frame, name, val, type_node.clone());
                 Ok(ControlFlow::Normal(Value::Void))
             }
             Stmt::Declaration(Decl::ArrayDecl {
@@ -1763,7 +1764,10 @@ impl ValueInterpreter {
     fn eval_expr(&mut self, expr: &Expr, frame: EnvFrame) -> Result<Value, InterpreterError> {
         self.expr_depth += 1;
         if self.expr_depth > 200 {
-            panic!("eval_expr recursion too deep: {expr:?}");
+            self.expr_depth -= 1;
+            return Err(InterpreterError::new(
+                "expression recursion limit exceeded (more than 200 nested expressions)",
+            ));
         }
         let result = self.eval_expr_inner(expr, frame);
         self.expr_depth -= 1;
@@ -1913,6 +1917,7 @@ impl ValueInterpreter {
                 payload: Vec::new(),
             }),
             Expr::PropertyAccess { object, property } => {
+                let object_is_ustr = Self::expr_is_ustr_type(object, &frame);
                 let object_value = self.eval_expr(object, frame)?;
                 match object_value.deref() {
                     Value::Struct { fields, .. } => Ok(fields
@@ -1924,7 +1929,16 @@ impl ValueInterpreter {
                         Ok(Value::Int(values.borrow().len() as i128))
                     }
                     Value::Str(value) if property == "len" => {
-                        Ok(Value::Int(value.chars().count() as i128))
+                        // `str` follows C byte semantics: `.len` is the number
+                        // of UTF-8 bytes. `ustr` / `u8string` follows Rust
+                        // Unicode semantics: `.len` counts Unicode scalar
+                        // values.
+                        let length = if object_is_ustr {
+                            value.chars().count()
+                        } else {
+                            value.len()
+                        };
+                        Ok(Value::Int(length as i128))
                     }
                     // `typeof(x).<prop>` — runtime type reflection. The
                     // `Value::Type` payload carries the operand's
@@ -2148,6 +2162,34 @@ impl ValueInterpreter {
                         match chunk {
                             ForeignChunk::Static(text) => output.push_str(text),
                             ForeignChunk::Interpolation(expr) => {
+                                // A headered `char[]` converted for interpolation
+                                // keeps embedded NUL bytes (`Value::Int(0)` in a
+                                // literal buffer) instead of dropping them.
+                                if let Expr::HandleCall {
+                                    object,
+                                    handle_name,
+                                    args,
+                                } = expr.as_ref()
+                                    && handle_name == "display"
+                                    && args.is_empty()
+                                {
+                                    let value = self.eval_expr(object, frame.clone())?;
+                                    if value.is_string_array()
+                                        && let Value::Array(items) = value.deref()
+                                    {
+                                        let mut text = String::new();
+                                        for item in items.borrow().iter() {
+                                            match item.deref() {
+                                                Value::Char(c) => text.push(c),
+                                                Value::Str(fragment) => text.push_str(&fragment),
+                                                Value::Int(0) | Value::UInt(0) => text.push('\0'),
+                                                other => text.push_str(&other.as_string()),
+                                            }
+                                        }
+                                        output.push_str(&text);
+                                        continue;
+                                    }
+                                }
                                 let value = self.eval_expr(expr, frame.clone())?;
                                 output.push_str(&self.printable_string(&value)?);
                             }
@@ -3480,7 +3522,7 @@ impl ValueInterpreter {
             // key impl/static-block functions as `Type::method`.
             name.rsplit_once("::")
                 .and_then(|(ty, method)| {
-                    self.pick_method(ty, method, &args).map(|function| {
+                    self.pick_method(ty, method, &args).inspect(|_function| {
                         // `Type::init(args)` is the constructor convention:
                         // bind a default-constructed instance as `this` so
                         // field writes inside `init` have a receiver.
@@ -3488,7 +3530,6 @@ impl ValueInterpreter {
                             init_receiver =
                                 self.construct_struct(ty, &[], frame.clone()).ok();
                         }
-                        function
                     })
                 })
         });
@@ -3975,7 +4016,7 @@ impl ValueInterpreter {
                             index: Rc::new(RefCell::new(0)),
                         }))
                     }
-                    "len" => Ok(Some(Value::Int(s.chars().count() as i128))),
+                    "len" => Ok(Some(Value::Int(s.len() as i128))),
                     _ => {
                         // String arithmetic/equality use the interpreter's
                         // primitive semantics.  Only ordinary array methods are
@@ -5176,6 +5217,17 @@ impl ValueInterpreter {
             Value::Int(n) => usize::try_from(n).ok(),
             Value::UInt(n) => usize::try_from(n).ok(),
             _ => None,
+        }
+    }
+
+    /// True when `expr` has the Rust-style Unicode string type `ustr`.
+    fn expr_is_ustr_type(expr: &Expr, frame: &EnvFrame) -> bool {
+        match expr {
+            Expr::LiteralUString(_) => true,
+            Expr::Cast { target_type, .. } => matches!(target_type, BaseType::UStr),
+            Expr::Identifier(name) => matches!(Frame::get_type(frame, name), Some(BaseType::UStr)),
+            Expr::HandleCall { object, .. } => Self::expr_is_ustr_type(object, frame),
+            _ => false,
         }
     }
 

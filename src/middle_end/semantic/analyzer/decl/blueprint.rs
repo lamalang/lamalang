@@ -39,8 +39,7 @@ impl SemanticAnalyzer {
                             .current_env
                             .borrow()
                             .lookup_blueprint(&target_type_name)
-                        {
-                            if !bp.is_shareable() {
+                            && !bp.is_shareable() {
                                 return Err(format!(
                                     "Semantic Error: Field '{}' of type '{}' in blueprint '{}' is not shareable (target type must define handle share).",
                                     sd.target_field,
@@ -48,7 +47,6 @@ impl SemanticAnalyzer {
                                     name
                                 ));
                             }
-                        }
                     }
                 }
             }
@@ -136,11 +134,10 @@ impl SemanticAnalyzer {
                     variants: None,
                 },
             );
-        } else if let Some(entry) = self.global_metadata.get_mut(&spec_key) {
-            if !target_generics.is_empty() {
+        } else if let Some(entry) = self.global_metadata.get_mut(&spec_key)
+            && !target_generics.is_empty() {
                 entry.ty = BaseType::from_impl_target(target, target_generics);
             }
-        }
 
         let is_fn = symbol_opt
             .as_ref()

@@ -46,8 +46,9 @@ ARGUMENTS:
 
 OPTIONS:
     -h, --help, -help              Print this help information and exit
-    -d, --debug, --verbose         Enable verbose debug and compilation trace output
-    -v, --v, --version             Print compiler version and exit
+    -d, --debug                    Enable debug trace output
+    -v, --verbose                  Enable verbose status output and the Verbose compile-time flag
+    --v, --version                 Print compiler version and exit (bare 'lama -v' also prints it)
     --debug-error, --debug-errors, --debug-er
                                    Accumulate and report all semantic errors without generating code
     --timings                      Print compiler pipeline timings to stderr
@@ -124,9 +125,15 @@ fn collect_test_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn test_directives(
-    content: &str,
-) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>, Vec<i32>) {
+type TestDirectives = (
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<i32>,
+);
+
+fn test_directives(content: &str) -> TestDirectives {
     let mut expect = Vec::new();
     let mut expect_error = Vec::new();
     let mut compiler_expect = Vec::new();
@@ -157,14 +164,13 @@ fn test_directives(
         if let Some(idx) = line.find("// INPUT:") {
             inputs.push(line[idx + "// INPUT:".len()..].trim().to_string());
         }
-        if let Some(idx) = line.find("// EXPECT_EXIT:") {
-            if let Ok(code) = line[idx + "// EXPECT_EXIT:".len()..]
+        if let Some(idx) = line.find("// EXPECT_EXIT:")
+            && let Ok(code) = line[idx + "// EXPECT_EXIT:".len()..]
                 .trim()
                 .parse::<i32>()
             {
                 expect_exit.push(code);
             }
-        }
     }
     (expect, expect_error, compiler_expect, inputs, expect_exit)
 }
@@ -989,10 +995,10 @@ pub fn handle_subcommands(args: &[String]) -> bool {
     if args.len() > 1 && args[1] == "run" {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let manifest_info = LamaManifest::find_in_dir_or_parents(&cwd);
-        if let Some((ref manifest, ref project_root)) = manifest_info {
-            if args.len() > 2 && !args[2].starts_with('-') && args[2] != "--" {
-                if let Some(ref scripts) = manifest.scripts {
-                    if let Some(cmd) = scripts.get(&args[2]) {
+        if let Some((ref manifest, ref project_root)) = manifest_info
+            && args.len() > 2 && !args[2].starts_with('-') && args[2] != "--"
+                && let Some(ref scripts) = manifest.scripts
+                    && let Some(cmd) = scripts.get(&args[2]) {
                         let trailing_args = &args[3..];
                         #[cfg(windows)]
                         let mut process = Command::new("cmd");
@@ -1026,9 +1032,6 @@ pub fn handle_subcommands(args: &[String]) -> bool {
                         };
                         exit(status);
                     }
-                }
-            }
-        }
     }
 
     false
@@ -1180,8 +1183,7 @@ pub fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
         } else if args[i] == "--debug" || args[i] == "-d" {
             debug = true;
             i += 1;
-        } else if args[i] == "--verbose" {
-            debug = true;
+        } else if args[i] == "--verbose" || args[i] == "-v" {
             verbose = true;
             i += 1;
         } else if args[i] == "--debug-error"

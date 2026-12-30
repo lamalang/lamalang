@@ -73,12 +73,12 @@ void fast_print_nl(void) {
 
 void fast_eprint_begin(void) {
     fastlang_enable_utf8_output();
-    if (fastlang_color_enabled()) {
+    if (fastlang_eprint_color_enabled()) {
         fputs("\x1b[31m", stderr);
     }
 }
 void fast_eprint_end(void) {
-    if (fastlang_color_enabled()) {
+    if (fastlang_eprint_color_enabled()) {
         fputs("\x1b[0m", stderr);
     }
     fflush(stderr);

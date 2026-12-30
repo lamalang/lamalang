@@ -50,10 +50,7 @@ impl Parser {
                     self.consume(TokenKind::RBrace, "Expected '}' to close else block")?;
                     Some(blk)
                 } else {
-                    match self.parse_statement(ScopeType::Block)? {
-                        Some(stmt) => Some(vec![stmt]),
-                        None => None,
-                    }
+                    self.parse_statement(ScopeType::Block)?.map(|stmt| vec![stmt])
                 }
             }
         } else {

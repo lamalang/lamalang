@@ -14,8 +14,8 @@ impl Interpreter {
         } else {
             clean
         };
-        if let Some(ref env_rc) = self.current_env {
-            if let Some(bp) = env_rc.borrow().lookup_blueprint(base_name) {
+        if let Some(ref env_rc) = self.current_env
+            && let Some(bp) = env_rc.borrow().lookup_blueprint(base_name) {
                 let has_display = bp.handles.iter().any(|h| h.as_str() == "display");
                 let has_copy = bp
                     .handles
@@ -71,7 +71,6 @@ impl Interpreter {
                     handle_types,
                 );
             }
-        }
         FastType::from_name(clean)
     }
 
@@ -105,8 +104,8 @@ impl Interpreter {
                 } else {
                     clean
                 };
-                if let Some(ref env_rc) = self.current_env {
-                    if let Some(bp) = env_rc.borrow().lookup_blueprint(base_name) {
+                if let Some(ref env_rc) = self.current_env
+                    && let Some(bp) = env_rc.borrow().lookup_blueprint(base_name) {
                         let has_default = bp.handles.iter().any(|h| {
                             h.as_str() == "default" || matches!(h, HandleMethods::Default)
                         });
@@ -114,7 +113,6 @@ impl Interpreter {
                             return Some(Expr::Default(Some(BaseType::from_str(clean))));
                         }
                     }
-                }
                 None
             }
         }
@@ -123,9 +121,9 @@ impl Interpreter {
     pub fn resolve_type_str(&self, ty: &str) -> String {
         let mut current = ty.to_string();
         for _ in 0..10 {
-            if let Some(ref env_rc) = self.current_env {
-                if let Some(info) = env_rc.borrow().lookup(&current) {
-                    if let SymbolKind::Variable {
+            if let Some(ref env_rc) = self.current_env
+                && let Some(info) = env_rc.borrow().lookup(&current)
+                    && let SymbolKind::Variable {
                         type_node: BaseType::Type(inner),
                         ..
                     } = &info.kind
@@ -133,8 +131,6 @@ impl Interpreter {
                         current = inner.as_str();
                         continue;
                     }
-                }
-            }
             break;
         }
         current

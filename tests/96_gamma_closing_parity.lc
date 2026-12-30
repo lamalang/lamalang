@@ -1,0 +1,96 @@
+import std::fmt::*;
+
+fn main() -> int32 {
+    // G1: str.len is bytes (C-style), ustr.len is Unicode scalars.
+    ustr u = u"é🚀";
+    str s = u as str;
+    println("g1_str_len=", s.len); // EXPECT: g1_str_len=6
+    println("g1_ustr_len=", u.len); // EXPECT: g1_ustr_len=2
+    str ascii = "abc";
+    println("g1_ascii_len=", ascii.len); // EXPECT: g1_ascii_len=3
+    ustr u_ascii = u"\x41";
+    println("g1_ustr_hex_len=", u_ascii.len); // EXPECT: g1_ustr_hex_len=1
+
+    // G2: interpolation of char[] with embedded NUL keeps the byte length.
+    char buf[] = ['A', '\0', 'B'];
+    str g2 = "x{{buf}}y";
+    println("g2_len=", g2.len); // EXPECT: g2_len=5
+    println("g2_0=", g2[0]); // EXPECT: g2_0=x
+    println("g2_1=", g2[1]); // EXPECT: g2_1=A
+    println("g2_3=", g2[3]); // EXPECT: g2_3=B
+    println("g2_4=", g2[4]); // EXPECT: g2_4=y
+
+    // G3: decoded escapes in static interpolation chunks.
+    str g3 = "A\x01\"\\B{{1}}C\x00D";
+    println("g3_len=", g3.len); // EXPECT: g3_len=9
+    println("g3_0=", g3[0]); // EXPECT: g3_0=A
+    println("g3_2=", g3[2]); // EXPECT: g3_2="
+    println("g3_3=", g3[3]); // EXPECT: g3_3=\
+    println("g3_5=", g3[5]); // EXPECT: g3_5=1
+    println("g3_8=", g3[8]); // EXPECT: g3_8=D
+
+    // G4: interpolation statement locals stay in their own lexical scope.
+    int32 outer_x = 100;
+    int32 g4_side = 0;
+    str g4 = "v={{ int32 outer_x = 7; if (outer_x == 7) { g4_side = 1; } }}";
+    println("g4_outer=", outer_x); // EXPECT: g4_outer=100
+    println("g4_side=", g4_side); // EXPECT: g4_side=1
+    println("g4_str=", g4); // EXPECT: g4_str=v=
+
+    // Interpolation hardening: single braces untouched.
+    str g_b1 = "x { y } z";
+    println("braces=", g_b1); // EXPECT: braces=x { y } z
+
+    // Escaped literal double braces.
+    str g_b2 = "\{{A}} and \}}B";
+    println("escaped=", g_b2); // EXPECT: escaped={{A}} and }}B
+
+    // Nested string literal containing "}}" inside interpolation.
+    str g_b4 = "a{{ "}}" + "x" }}b";
+    println("nested_str=", g_b4); // EXPECT: nested_str=a}}xb
+
+    // Nested `{ ... }` block inside interpolation.
+    int32 nested_q = 0;
+    str g_b5 = "n={{ int32 q = 0; { q = 3; } nested_q = q; }}";
+    println("nested_block=", nested_q); // EXPECT: nested_block=3
+    println("nested_block_str=", g_b5); // EXPECT: nested_block_str=n=
+
+    // Physical multiline string literal.
+    str g_b3 = "line1
+line2";
+    println("multiline_len=", g_b3.len); // EXPECT: multiline_len=11
+    println(g_b3); // EXPECT: line1
+    // EXPECT: line2
+
+    // Multiline string with interpolation and span-accurate value.
+    str g_b6 = "m1
+{{ 2 + 3 }}
+m3";
+    println("multiline_interp_len=", g_b6.len); // EXPECT: multiline_interp_len=7
+    println("multiline_interp_3=", g_b6[3]); // EXPECT: multiline_interp_3=5
+    println(g_b6); // EXPECT: m1
+    // EXPECT: 5
+    // EXPECT: m3
+
+    // D: lambda and fn optional return with explicit parameter list.
+    lambda<(int32)> lam_auto = |a: int32| a + 1;
+    println("lam_auto=", lam_auto(4)); // EXPECT: lam_auto=5
+
+    fn_optional(7);
+
+    return 0;
+}
+
+fn apply_optional(f: fn(int32), v: int32) -> int32 {
+    return f(v);
+}
+
+fn add_two(x: int32) -> int32 {
+    return x + 2;
+}
+
+fn fn_optional(v: int32) -> void {
+    Fn<(int32)> local_fn_auto = &add_two;
+    println("fn_auto_local=", local_fn_auto(v)); // EXPECT: fn_auto_local=9
+    println("fn_auto_param=", apply_optional(&add_two, v)); // EXPECT: fn_auto_param=9
+}

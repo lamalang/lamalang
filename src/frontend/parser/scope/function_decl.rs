@@ -188,12 +188,11 @@ impl Parser {
                                         continue;
                                     }
                                 }
-                                Stmt::CallStmt(expr) => {
-                                    if self.previous(None).kind != TokenKind::SemiColon {
+                                Stmt::CallStmt(expr)
+                                    if self.previous(None).kind != TokenKind::SemiColon => {
                                         statement_block.push(Stmt::ReturnStmt(Some(expr.clone())));
                                         continue;
                                     }
-                                }
                                 _ => {}
                             }
                         }

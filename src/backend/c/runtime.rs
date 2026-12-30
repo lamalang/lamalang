@@ -142,6 +142,50 @@ static char* __fl_str_cat_char(const char* a, int c) {
     out[la + 1] = '\0';
     return out;
 }
+/* Length-aware concatenation for interpolation: result carries the same
+ * length header as `char[]` allocations, so embedded NUL bytes survive.
+ * The returned buffer is also NUL-terminated for bare `const char*` callers. */
+static const char** __fl_str_len_ptrs = NULL;
+static size_t* __fl_str_len_values = NULL;
+static size_t __fl_str_len_count = 0;
+static size_t __fl_str_len_cap = 0;
+static void __fl_str_register_len(const char* ptr, size_t len) {
+    if (ptr == NULL) return;
+    if (__fl_str_len_count == __fl_str_len_cap) {
+        size_t next_cap = __fl_str_len_cap == 0 ? 16 : __fl_str_len_cap * 2;
+        const char** next_ptrs = (const char**)realloc(__fl_str_len_ptrs, next_cap * sizeof(char*));
+        size_t* next_values = (size_t*)realloc(__fl_str_len_values, next_cap * sizeof(size_t));
+        if (next_ptrs == NULL || next_values == NULL) abort();
+        __fl_str_len_ptrs = next_ptrs;
+        __fl_str_len_values = next_values;
+        __fl_str_len_cap = next_cap;
+    }
+    __fl_str_len_ptrs[__fl_str_len_count] = ptr;
+    __fl_str_len_values[__fl_str_len_count] = len;
+    __fl_str_len_count++;
+}
+/* Byte length of a `str`: length-headered strings (interpolation and
+ * `char[]` buffers) report their stored byte length, including embedded NUL
+ * bytes; bare C strings fall back to `strlen`. */
+static size_t __fl_str_len(const char* s) {
+    if (s == NULL) return 0;
+    for (size_t i = __fl_str_len_count; i > 0; --i) {
+        if (__fl_str_len_ptrs[i - 1] == s) return __fl_str_len_values[i - 1];
+    }
+    return strlen(s);
+}
+static char* __fl_str_cat_len(const char* a, size_t alen, const char* b, size_t blen) {
+    size_t total = __fl_str_size_add(__fl_str_size_add(alen, blen), 1);
+    size_t* raw = (size_t*)malloc(sizeof(size_t) + total);
+    if (raw == NULL) abort();
+    raw[0] = alen + blen;
+    char* out = (char*)(raw + 1);
+    if (alen != 0 && a != NULL) memcpy(out, a, alen);
+    if (blen != 0 && b != NULL) memcpy(out + alen, b, blen);
+    out[alen + blen] = '\0';
+    __fl_str_register_len(out, alen + blen);
+    return out;
+}
 "#
             }
             Self::Heap => {

@@ -39,8 +39,8 @@ Flags are parsed in `src/cli.rs`; see the [CLI Reference](getting-started/cli.md
 
 ## Diagnostics and debugging
 
-- `--debug` enables debug-oriented compilation metadata and verbose build messages.
-- `--verbose` enables verbose compiler output and the `Verbose` compile-time flag.
+- `--debug` enables debug-oriented compilation metadata.
+- `-v` / `--verbose` enables verbose compiler output (status lines, entry paths, and run banners) and the `Verbose` compile-time flag. Without it, compile/run status output is silent; warnings and errors still appear.
 - `--debug-error` / `--debug-errors` enable detailed error output.
 - `--timings` prints phase timing information.
 - `--ast`, `--ast-out`, and `--emit-expanded` inspect parsing and macro expansion.

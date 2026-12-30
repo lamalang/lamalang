@@ -279,51 +279,45 @@ pub(crate) fn stmts_use_flag(stmts: &[Stmt], flag: &Flag) -> bool {
                 if expr_uses_flag(condition, flag) || stmts_use_flag(then_block, flag) {
                     return true;
                 }
-                if let Some(eb) = else_block {
-                    if stmts_use_flag(eb, flag) {
+                if let Some(eb) = else_block
+                    && stmts_use_flag(eb, flag) {
                         return true;
                     }
-                }
             }
             Stmt::WhileStmt { condition, body } | Stmt::DoWhileStmt { condition, body } => {
                 if expr_uses_flag(condition, flag) {
                     return true;
                 }
-                if let EitherBlock::Inline(b) = body {
-                    if stmts_use_flag(b, flag) {
+                if let EitherBlock::Inline(b) = body
+                    && stmts_use_flag(b, flag) {
                         return true;
                     }
-                }
             }
             Stmt::LoopStmt { count, body } => {
-                if let Some(c) = count {
-                    if expr_uses_flag(c, flag) {
+                if let Some(c) = count
+                    && expr_uses_flag(c, flag) {
                         return true;
                     }
-                }
-                if let EitherBlock::Inline(b) = body {
-                    if stmts_use_flag(b, flag) {
+                if let EitherBlock::Inline(b) = body
+                    && stmts_use_flag(b, flag) {
                         return true;
                     }
-                }
             }
             Stmt::ForStmt { body, .. } | Stmt::ForInStmt { body, .. } => {
-                if let EitherBlock::Inline(b) = body {
-                    if stmts_use_flag(b, flag) {
+                if let EitherBlock::Inline(b) = body
+                    && stmts_use_flag(b, flag) {
                         return true;
                     }
-                }
             }
             Stmt::SwitchStmt { cases, .. } => {
                 if stmts_use_flag(cases, flag) {
                     return true;
                 }
             }
-            Stmt::CaseStmt { body, .. } => {
-                if stmts_use_flag(body, flag) {
+            Stmt::CaseStmt { body, .. }
+                if stmts_use_flag(body, flag) => {
                     return true;
                 }
-            }
             _ => {}
         }
     }
@@ -332,14 +326,10 @@ pub(crate) fn stmts_use_flag(stmts: &[Stmt], flag: &Flag) -> bool {
 
 pub(crate) fn decls_use_flag(decls: &[Decl], flag: &Flag) -> bool {
     for d in decls {
-        match d {
-            Decl::FnDecl { body, .. } => {
-                if stmts_use_flag(body, flag) {
-                    return true;
-                }
+        if let Decl::FnDecl { body, .. } = d
+            && stmts_use_flag(body, flag) {
+                return true;
             }
-            _ => {}
-        }
     }
     false
 }
@@ -355,16 +345,13 @@ pub(crate) fn collect_block_vars(stmts: &[Stmt], vars: &mut Vec<(String, BaseTyp
                 }
             }
             Stmt::ForStmt { init, body, .. } => {
-                if let Some(i) = init {
-                    if let Stmt::Declaration(Decl::VarDecl {
+                if let Some(i) = init
+                    && let Stmt::Declaration(Decl::VarDecl {
                         name, type_node, ..
                     }) = &**i
-                    {
-                        if !vars.iter().any(|(n, _)| n == name) {
+                        && !vars.iter().any(|(n, _)| n == name) {
                             vars.push((name.clone(), type_node.clone()));
                         }
-                    }
-                }
                 if let EitherBlock::Inline(inner) = body {
                     collect_block_vars(inner, vars);
                 }

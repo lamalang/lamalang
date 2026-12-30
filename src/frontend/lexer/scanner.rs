@@ -55,6 +55,29 @@ impl Scanner {
         scanner
     }
 
+    /// Lex `source` (a slice of a larger file, such as the inner expression of
+    /// `{{...}}` interpolation) with real source `file_id`, base `line`/`column`
+    /// and byte offset so diagnostics point at the original file position.
+    pub fn scan_all_at(
+        source: &str,
+        file_id: FileId,
+        line: usize,
+        column: usize,
+        base_offset: u32,
+    ) -> Vec<Token> {
+        let mut tokens = Self::scan_all(source);
+        for tok in &mut tokens {
+            if tok.line == 1 {
+                tok.column = tok.column.saturating_add(column.saturating_sub(1));
+            }
+            tok.line = tok.line.saturating_add(line.saturating_sub(1));
+            tok.span.file = file_id;
+            tok.span.lo = tok.span.lo.saturating_add(base_offset);
+            tok.span.hi = tok.span.hi.saturating_add(base_offset);
+        }
+        tokens
+    }
+
     /// Look at the character `offset` positions ahead without consuming anything.
     /// Bounds-checked: returns None past the end, for any offset.
     fn peek_at(&self, offset: usize) -> Option<char> {
@@ -382,7 +405,30 @@ impl Scanner {
                 terminated = true;
                 break;
             } else if next_c == '\n' {
-                break;
+                // Physical newlines are allowed inside `"..."` strings. Track
+                // line/column so later tokens and interpolation spans stay
+                // accurate.
+                self.advance();
+                self.line += 1;
+                self.column = 1;
+                s.push('\n');
+            } else if next_c == '\r' && self.peek_at(1) == Some('\n') {
+                // Normalize CRLF source line endings to `\n` so a multiline
+                // literal has the same value on Windows and Unix.
+                self.advance();
+            } else if next_c == '{'
+                && self.peek_at(1) == Some('{')
+                && self.peek_at(2) != Some('"')
+            {
+                // Keep the raw interpolation body (including nested string
+                // literals such as `"}}"`) inside the token so the parser can
+                // split `{{...}}` with full quote/brace awareness.
+                self.advance();
+                self.advance();
+                s.push_str("{{");
+                if !self.scan_interpolation_raw(&mut s) {
+                    break;
+                }
             } else if next_c == '\\' {
                 self.advance(); // consume '\'
                 if let Some(esc) = self.advance() {
@@ -412,6 +458,12 @@ impl Scanner {
                                 {
                                     let digits = format!("{}{}", h, l);
                                     let value = u8::from_str_radix(&digits, 16).unwrap();
+                                    if is_unicode && value >= 0x80 {
+                                        return TokenKind::Error(format!(
+                                            "Invalid hexadecimal escape in u8string literal at line {}: '\\x{}' is out of range; u8string is UTF-8 and '\\xNN' accepts ASCII bytes 00-7F only",
+                                            start_line, digits
+                                        ));
+                                    }
                                     s.push(value as char);
                                 }
                                 _ => {
@@ -436,14 +488,13 @@ impl Scanner {
                 s.push(ch);
             }
         }
-        if !is_unicode {
-            if let Some(ch) = non_ascii_ch {
+        if !is_unicode
+            && let Some(ch) = non_ascii_ch {
                 return TokenKind::Error(format!(
                     "String literal at line {} contains non-ASCII character '{}'; prefix with 'u' or 'U' for a uchar string (e.g. u\"...\")",
                     start_line, ch
                 ));
             }
-        }
         if terminated {
             if is_unicode {
                 TokenKind::UString(s)
@@ -455,6 +506,112 @@ impl Scanner {
                 "Unterminated string literal starting at line {}",
                 start_line
             ))
+        }
+    }
+
+    fn scan_raw_to_string(&mut self, out: &mut String) {
+        match self.peek() {
+            Some('\n') => {
+                self.advance();
+                self.line += 1;
+                self.column = 1;
+                out.push('\n');
+            }
+            Some('\r') if self.peek_at(1) == Some('\n') => {
+                self.advance();
+            }
+            Some(_) => {
+                let ch = self.advance().unwrap();
+                out.push(ch);
+            }
+            None => {}
+        }
+    }
+
+    /// Consume an interpolation body after `{{` up to and including the
+    /// matching `}}`, preserving the raw source text. Nested braces, string /
+    /// char literals and comments are tracked so `"}}"` and `{ ... }` inside
+    /// the expression do not end it early.
+    fn scan_interpolation_raw(&mut self, out: &mut String) -> bool {
+        let mut brace_depth: i32 = 0;
+        let mut quote: Option<char> = None;
+        let mut line_comment = false;
+        let mut block_comment = false;
+        loop {
+            let Some(ch) = self.peek() else {
+                return false;
+            };
+            if line_comment {
+                self.scan_raw_to_string(out);
+                if ch == '\n' {
+                    line_comment = false;
+                }
+                continue;
+            }
+            if block_comment {
+                if ch == '*' && self.peek_at(1) == Some('/') {
+                    self.scan_raw_to_string(out);
+                    self.scan_raw_to_string(out);
+                    block_comment = false;
+                } else {
+                    self.scan_raw_to_string(out);
+                }
+                continue;
+            }
+            if let Some(q) = quote {
+                if ch == '\\' {
+                    self.scan_raw_to_string(out);
+                    self.scan_raw_to_string(out);
+                } else {
+                    self.scan_raw_to_string(out);
+                    if ch == q {
+                        quote = None;
+                    }
+                }
+                continue;
+            }
+            if ch == '/' {
+                match self.peek_at(1) {
+                    Some('/') => {
+                        self.scan_raw_to_string(out);
+                        self.scan_raw_to_string(out);
+                        line_comment = true;
+                        continue;
+                    }
+                    Some('*') => {
+                        self.scan_raw_to_string(out);
+                        self.scan_raw_to_string(out);
+                        block_comment = true;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if ch == '"' || ch == '\'' {
+                quote = Some(ch);
+                self.scan_raw_to_string(out);
+                continue;
+            }
+            if ch == '{' {
+                brace_depth += 1;
+                self.scan_raw_to_string(out);
+                continue;
+            }
+            if ch == '}' {
+                if brace_depth > 0 {
+                    brace_depth -= 1;
+                    self.scan_raw_to_string(out);
+                    continue;
+                }
+                if self.peek_at(1) == Some('}') {
+                    self.scan_raw_to_string(out);
+                    self.scan_raw_to_string(out);
+                    return true;
+                }
+                self.scan_raw_to_string(out);
+                continue;
+            }
+            self.scan_raw_to_string(out);
         }
     }
 
@@ -564,17 +721,15 @@ impl Scanner {
             }
 
             // 2. Check if we are at closing '}' of this template level
-            if self.peek() == Some('}') {
-                if let Some(&depth) = self.template_stack.last() {
-                    if depth == 1 {
+            if self.peek() == Some('}')
+                && let Some(&depth) = self.template_stack.last()
+                    && depth == 1 {
                         self.advance(); // consume '}'
                         self.template_stack.pop();
                         self.in_template =
                             !self.template_stack.is_empty() && self.code_brace_stack.is_empty();
                         return Token::new(TokenKind::RBrace, start_line, start_column);
                     }
-                }
-            }
 
             // 3. Scan template text chunk
             let mut text = String::new();
@@ -600,8 +755,8 @@ impl Scanner {
                     }
                 }
 
-                if self.peek() == Some('}') {
-                    if let Some(&depth) = self.template_stack.last() {
+                if self.peek() == Some('}')
+                    && let Some(&depth) = self.template_stack.last() {
                         if depth == 1 {
                             break;
                         } else {
@@ -611,7 +766,6 @@ impl Scanner {
                             continue;
                         }
                     }
-                }
 
                 if self.peek() == Some('{') {
                     if let Some(depth) = self.template_stack.last_mut() {

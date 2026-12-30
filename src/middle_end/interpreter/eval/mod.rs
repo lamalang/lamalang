@@ -118,11 +118,10 @@ pub fn is_known_type_name(s: &str) -> bool {
 
 #[inline]
 pub fn strip_generic_wrapper<'a>(s: &'a str, prefix: &str) -> &'a str {
-    if let Some(rest) = s.strip_prefix(prefix) {
-        if let Some(inner) = rest.strip_suffix('>') {
+    if let Some(rest) = s.strip_prefix(prefix)
+        && let Some(inner) = rest.strip_suffix('>') {
             return inner;
         }
-    }
     s
 }
 
@@ -719,16 +718,14 @@ impl Interpreter {
                 return Some((sig.generics.clone(), sig.params.clone()));
             }
         }
-        if let Some(ref env_rc) = self.current_env {
-            if let Some(info) = env_rc.borrow().lookup(name) {
-                if let SymbolKind::Function {
+        if let Some(ref env_rc) = self.current_env
+            && let Some(info) = env_rc.borrow().lookup(name)
+                && let SymbolKind::Function {
                     generics, params, ..
                 } = &info.kind
                 {
                     return Some((generics.clone(), params.clone()));
                 }
-            }
-        }
         if let Some((generics, params, _)) = self.functions.get(name) {
             return Some((generics.clone(), params.clone()));
         }

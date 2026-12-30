@@ -1,0 +1,7 @@
+fn apply(f: fn(int32, ...int32)) -> int32 {
+    return f(1);
+}
+fn main() -> int32 {
+    return 0;
+}
+// EXPECT_ERROR: Variadic parameter marker '...' is not supported inside `fn` type annotations

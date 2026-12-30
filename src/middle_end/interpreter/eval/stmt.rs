@@ -100,11 +100,10 @@ impl Interpreter {
                 }
                 let mut writebacks = Vec::new();
                 for arg in args {
-                    if let Expr::Identifier(id) = arg {
-                        if let Ok(new_val) = self.env.get(id) {
+                    if let Expr::Identifier(id) = arg
+                        && let Ok(new_val) = self.env.get(id) {
                             writebacks.push((id.clone(), new_val));
                         }
-                    }
                 }
                 self.env.pop_scope();
                 for (id, val) in writebacks {
@@ -271,17 +270,16 @@ impl Interpreter {
                 if let Expr::Identifier(name) = target {
                     if op == "=" {
                         self.env.assign(name, val)?;
-                    } else if let Some(cur) = self.env.get_ref(name) {
-                        if let Some(res) = apply_reassign_op(cur, op, &val) {
+                    } else if let Some(cur) = self.env.get_ref(name)
+                        && let Some(res) = apply_reassign_op(cur, op, &val) {
                             self.env.assign(name, res)?;
                         }
-                    }
-                } else if let Expr::IndexAccess { object, indices } = target {
-                    if let Expr::Identifier(name) = &**object {
-                        if let Some(first_idx) = indices.first() {
+                } else if let Expr::IndexAccess { object, indices } = target
+                    && let Expr::Identifier(name) = &**object
+                        && let Some(first_idx) = indices.first() {
                             let idx_val = self.eval_expr(first_idx)?;
-                            if let Expr::LiteralInt(idx) = idx_val {
-                                if let Ok(Expr::ArrayLiteral(mut arr)) = self.env.get(name) {
+                            if let Expr::LiteralInt(idx) = idx_val
+                                && let Ok(Expr::ArrayLiteral(mut arr)) = self.env.get(name) {
                                     let u_idx = idx.max(0) as usize;
                                     while arr.len() <= u_idx {
                                         arr.push(Expr::LiteralInt(0));
@@ -295,10 +293,7 @@ impl Interpreter {
                                     }
                                     self.env.assign(name, Expr::ArrayLiteral(arr))?;
                                 }
-                            }
                         }
-                    }
-                }
                 Ok(None)
             }
             Stmt::ForStmt {
@@ -464,12 +459,11 @@ impl Interpreter {
                 } else if let Stmt::SwitchStmt {
                     condition, cases, ..
                 } = s
-                {
-                    if is_compile_condition(condition)
+                    && (is_compile_condition(condition)
                         || cases.iter().any(|c| match c {
                             Stmt::CaseStmt { option, .. } => is_compile_condition(option),
                             _ => false,
-                        })
+                        }))
                     {
                         for c in cases {
                             if let Stmt::CaseStmt { option, body, .. } = c {
@@ -486,7 +480,6 @@ impl Interpreter {
                             }
                         }
                     }
-                }
 
                 if !raw_branches.is_empty() {
                     let pre = body[..idx].to_vec();
@@ -622,8 +615,8 @@ impl Interpreter {
                     .get(cand)
                     .map(String::as_str)
                     .unwrap_or(cand);
-                if let Some(overloads) = self.macros.get(resolved) {
-                    if let Some((params, body)) = overloads
+                if let Some(overloads) = self.macros.get(resolved)
+                    && let Some((params, body)) = overloads
                         .iter()
                         .find(|(p, _)| p.len() == call_args.len())
                         .or_else(|| overloads.first())
@@ -643,7 +636,6 @@ impl Interpreter {
                         ));
                         break;
                     }
-                }
             }
             found
         } else {
@@ -863,12 +855,11 @@ impl Interpreter {
                         // yielding a `Document`), keep it as the return value;
                         // otherwise splice the emitted statements.
                         if let Some(emitted) = self.try_expand_macro_call(e)? {
-                            if emitted.len() == 1 {
-                                if let Stmt::ExpressionStmt(inner_e) = &emitted[0] {
+                            if emitted.len() == 1
+                                && let Stmt::ExpressionStmt(inner_e) = &emitted[0] {
                                     new_stmts.push(Stmt::ReturnStmt(Some(inner_e.clone())));
                                     continue;
                                 }
-                            }
                             new_stmts.extend(emitted);
                             continue;
                         }
@@ -927,8 +918,8 @@ impl Interpreter {
                     body,
                 } => {
                     let mut prev_vars = Vec::new();
-                    if let Some(i) = init {
-                        if let Stmt::Declaration(Decl::VarDecl {
+                    if let Some(i) = init
+                        && let Stmt::Declaration(Decl::VarDecl {
                             name,
                             type_node,
                             value,
@@ -949,7 +940,6 @@ impl Interpreter {
                             self.var_types.insert(name.clone(), ty_name);
                             prev_vars.push((name.clone(), prev));
                         }
-                    }
                     if let Some(c) = condition {
                         self.fold_expr(c)?;
                     }
@@ -1032,8 +1022,8 @@ impl Interpreter {
                     self.fold_expr(option)?;
                     self.fold_expr(set)?;
                     let mut inserted_vars = Vec::new();
-                    if let Some(ref switch_type) = self.current_switch_type.clone() {
-                        if let Expr::Call { callee, args, .. } = option {
+                    if let Some(ref switch_type) = self.current_switch_type.clone()
+                        && let Expr::Call { callee, args, .. } = option {
                             let variant_name = match &**callee {
                                 Expr::Identifier(id) => id.clone(),
                                 Expr::NamespaceAccess { property, .. } => {
@@ -1045,9 +1035,9 @@ impl Interpreter {
                                 }
                                 _ => "".to_string(),
                             };
-                            if args.len() == 1 {
-                                if let Expr::Identifier(var_name) = &args[0] {
-                                    if switch_type.contains('<') && switch_type.ends_with('>') {
+                            if args.len() == 1
+                                && let Expr::Identifier(var_name) = &args[0]
+                                    && switch_type.contains('<') && switch_type.ends_with('>') {
                                         let start = switch_type.find('<').unwrap() + 1;
                                         let end = switch_type.rfind('>').unwrap();
                                         let generic_part = &switch_type[start..end];
@@ -1063,10 +1053,7 @@ impl Interpreter {
                                         self.var_types.insert(var_name.clone(), inner_t);
                                         inserted_vars.push(var_name.clone());
                                     }
-                                }
-                            }
                         }
-                    }
                     self.evaluate_ast(body)?;
                     for v in inserted_vars {
                         self.var_types.remove(&v);
@@ -1213,8 +1200,8 @@ impl Interpreter {
                 } => {
                     if !expr_references_params(condition, params, generics) {
                         let mut cond_clone = condition.clone();
-                        if self.fold_expr(&mut cond_clone).is_ok() {
-                            if let Expr::LiteralBool(b) = cond_clone {
+                        if self.fold_expr(&mut cond_clone).is_ok()
+                            && let Expr::LiteralBool(b) = cond_clone {
                                 if b {
                                     self.prune_static_branches(then_block, params, generics)?;
                                     new_stmts.append(then_block);
@@ -1224,7 +1211,6 @@ impl Interpreter {
                                 }
                                 continue;
                             }
-                        }
                     }
                     self.prune_static_branches(then_block, params, generics)?;
                     if let Some(eb) = else_block {
@@ -1274,16 +1260,13 @@ impl Interpreter {
                 self.var_types.insert(name.clone(), ty_name.clone());
                 if is_literal(value) {
                     self.env.define(name.clone(), value.clone());
-                } else if ty_name == "type"
+                } else if (ty_name == "type"
                     || ty_name.starts_with("type<")
-                    || type_node.as_str() == "type"
-                {
-                    if let &mut Expr::LiteralString(ref s) = value {
-                        if s.starts_with("type<") {
+                    || type_node.as_str() == "type")
+                    && let &mut Expr::LiteralString(ref s) = value
+                        && s.starts_with("type<") {
                             self.env.define(name.clone(), value.clone());
                         }
-                    }
-                }
             }
             Decl::DestructureDecl {
                 type_node,
@@ -1435,15 +1418,12 @@ impl Interpreter {
                 body,
                 ..
             } => {
-                if let BaseType::TypeExpr(_) = return_type {
-                    if let Some(sigs) = self.fn_overloads.get(name) {
-                        if let Some(sig) = sigs.first() {
-                            if !matches!(sig.return_type, BaseType::TypeExpr(_)) {
+                if let BaseType::TypeExpr(_) = return_type
+                    && let Some(sigs) = self.fn_overloads.get(name)
+                        && let Some(sig) = sigs.first()
+                            && !matches!(sig.return_type, BaseType::TypeExpr(_)) {
                                 *return_type = sig.return_type.clone();
                             }
-                        }
-                    }
-                }
                 let prev_in_func = self.in_function_body;
                 self.in_function_body = true;
                 if generics.is_empty() {
@@ -1726,10 +1706,8 @@ impl Interpreter {
                     self.fold_expr(&mut f.value)?;
                 }
             }
-            Decl::DefineDecl { value, .. } => {
-                if let Some(v) = value {
-                    self.fold_expr(v)?;
-                }
+            Decl::DefineDecl { value: Some(v), .. } => {
+                self.fold_expr(v)?;
             }
             _ => {}
         }

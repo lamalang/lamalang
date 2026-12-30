@@ -17,6 +17,7 @@
 #define NOUSER
 #endif
 #include <windows.h>
+#include <io.h>
 #undef NOGDI
 #undef NOUSER
 #undef CloseWindow
@@ -61,6 +62,21 @@ static inline void fastlang_enable_utf8_output(void) {
 static inline int fastlang_color_enabled(void) {
   const char *no_color = getenv("NO_COLOR");
   return !(no_color && *no_color);
+}
+#endif
+
+#ifndef FASTLANG_EPRINT_COLOR_DEFINED
+#define FASTLANG_EPRINT_COLOR_DEFINED
+/* Automatic red wrapping for `eprint`/`eprintln` is emitted only when
+ * stderr is an interactive terminal (and NO_COLOR is unset). Explicit
+ * `std::color` output is not affected. */
+static inline int fastlang_eprint_color_enabled(void) {
+  if (!fastlang_color_enabled()) return 0;
+#ifdef _WIN32
+  return _isatty(_fileno(stderr)) != 0;
+#else
+  return isatty(fileno(stderr)) != 0;
+#endif
 }
 #endif
 
@@ -196,7 +212,7 @@ static inline void fast_println(const Args &...args) {
 template <typename... Args>
 static inline void fast_eprint(const Args &...args) {
   fastlang_enable_utf8_output();
-  int color = fastlang_color_enabled();
+  int color = fastlang_eprint_color_enabled();
   if (color)
     fputs("\x1b[31m", stderr);
   fast_print_to(stderr, args...);
@@ -208,7 +224,7 @@ static inline void fast_eprint(const Args &...args) {
 template <typename... Args>
 static inline void fast_eprintln(const Args &...args) {
   fastlang_enable_utf8_output();
-  int color = fastlang_color_enabled();
+  int color = fastlang_eprint_color_enabled();
   if (color)
     fputs("\x1b[31m", stderr);
   fast_print_to(stderr, args...);

@@ -348,8 +348,8 @@ impl CodeGenerator {
                     .and_then(|t| self.struct_field_counts.get(t))
                     .copied();
 
-                if let Some(total_count) = total_fields {
-                    if total_count > fields.len() {
+                if let Some(total_count) = total_fields
+                    && total_count > fields.len() {
                         self.yield_counter += 1;
                         let mut dummy_names = Vec::new();
                         for i in 0..total_count {
@@ -373,7 +373,6 @@ impl CodeGenerator {
                         }
                         return;
                     }
-                }
 
                 let names: Vec<String> = fields.iter().map(|(_, name)| name.clone()).collect();
                 self.emit(&format!(
@@ -915,10 +914,10 @@ impl CodeGenerator {
                 module_path, abi, ..
             } => {
                 if let Some(_abi_str) = abi {
-                    if let Some(header) = module_path.first() {
-                        if header.ends_with(".h")
+                    if let Some(header) = module_path.first()
+                        && (header.ends_with(".h")
                             || header.ends_with(".hpp")
-                            || !header.contains('/')
+                            || !header.contains('/'))
                         {
                             let inc = if header.starts_with('<') || header.starts_with('"') {
                                 format!("#include {}", header)
@@ -927,9 +926,8 @@ impl CodeGenerator {
                             };
                             self.c_includes.insert(inc);
                         }
-                    }
-                } else if let Some(header) = module_path.first() {
-                    if header.ends_with(".h") || header.ends_with(".hpp") {
+                } else if let Some(header) = module_path.first()
+                    && (header.ends_with(".h") || header.ends_with(".hpp")) {
                         let inc = if header.starts_with('<') || header.starts_with('"') {
                             format!("#include {}", header)
                         } else {
@@ -937,7 +935,6 @@ impl CodeGenerator {
                         };
                         self.c_includes.insert(inc);
                     }
-                }
             }
 
             Decl::ImplDecl { .. } => {
