@@ -29,7 +29,7 @@ Returns a synthetic root node with `tag = "root"`; the parsed top-level nodes ar
 
 - Elements with quoted or unquoted attributes, nested children of the same tag, and closing tags.
 - Void elements (`area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `param`, `source`, `track`, `wbr`) and tags closed with `/>`.
-- Comments (`<!-- ... -->`), text nodes, and `{{ slot_name }}` slots (whitespace inside the braces is ignored).
+- Comments (`<!-- ... -->`), text nodes, and doubled-brace slots (whitespace inside the braces is ignored).
 
 Top-level render output includes the synthetic root: `html("<p>hi</p>").render()` returns `<root><p>hi</p></root>`.
 

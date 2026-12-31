@@ -38,7 +38,7 @@ Public fields: `char content[]`, `bool is_htmx`. Create a value with `HtmlDocume
 
 | Member | Signature | Notes |
 | --- | --- | --- |
-| `set_slot` | `set_slot(name: str, val: str) -> void` | Parses the content into an `HtmlNode`, fills `{{name}}` slots, and re-renders `content` |
+| `set_slot` | `set_slot(name: str, val: str) -> void` | Parses the content into an `HtmlNode`, fills named slots, and re-renders `content` |
 | `to_node` | `to_node() -> HtmlNode` | Parses `content` with `html(...)` |
 
 ## Related

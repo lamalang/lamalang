@@ -22,7 +22,7 @@ println(greeting.len); // -> 5
 
 ## String interpolation and raw templates
 
-A double-quoted string interpolates expressions written inside doubled braces. Single `{` and `}` stay literal without escaping. Write `\{{` and `\}}` for literal `{{` and `}}` without interpolation. Inside `{{...}}`, nested string/char literals (including `"}}"`), comments, and balanced `{ ... }` blocks are respected. Physical multiline strings may contain `{{...}}`, and syntax errors inside the expression report the real source line and column.
+A double-quoted string interpolates expressions inside doubled opening and closing braces. Single braces stay literal without escaping. Prefix doubled braces with a backslash to keep them literal. Nested string/char literals, comments, and balanced brace blocks inside an interpolation are respected. Physical multiline strings may contain interpolations, and syntax errors inside an expression report the real source line and column.
 
 A `#{ ... }` raw template interpolates the same way and keeps the surrounding text as written:
 
@@ -41,7 +41,7 @@ str multi = "line 1
 line 3";
 ```
 
-`u"..."` (`ustr`) literals are **not** interpolated; `{{...}}` inside them is literal text.
+`u"..."` (`ustr`) literals are **not** interpolated; doubled braces inside them are literal text.
 
 ## Character methods
 
@@ -91,7 +91,7 @@ ustr as_unicode = "Lama" as ustr;
 - `u"..."` produces a Unicode string literal; `u'...'` produces an explicit `uchar` literal.
 - `u"..."` (`ustr`) is Rust-style UTF-8 text: `ustr.len` counts **Unicode scalar values**, not bytes.
 - `\xNN` in `u"..."` accepts ASCII escapes `00`–`7F` only. `\x80`–`\xFF` is rejected with a lexer error because `ustr` is UTF-8 and `\xNN` is ASCII-only.
-- `str` and `ustr` convert explicitly with `as`; `ustr` does not interpolate `{{...}}`.
+- `str` and `ustr` convert explicitly with `as`; `ustr` does not interpolate doubled-brace expressions.
 - `array<char>` and `array<uchar>` values can be concatenated with `+`.
 
 ## Numeric parsing and formatting
