@@ -3,7 +3,7 @@ name: Release Lama
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
 
 permissions:
   contents: write
@@ -55,7 +55,7 @@ jobs:
             publish=true
             make_latest=true
             echo "Tag '$TAG' classified as a stable release."
-          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(g|b|a)[0-9]+$ ]]; then
+          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-?(g|b|a)[0-9]+$ ]]; then
             kind="prerelease"
             publish=true
             prerelease=true
