@@ -29,7 +29,7 @@ Blueprint fields: `char tag[]`, `Attribute attrs[]`, `HtmlNode children[]`, `cha
 | `get_attr` | `get_attr(k: str) -> str` | Returns the first match, or `""` |
 | `set_slot` | `set_slot(name: str, val: str) -> void` | Sets `slot_val` on matching slot nodes and recurses into children |
 | `to_htmx` | `to_htmx() -> HtmlNode` | Returns a copy with FastReact attributes rewritten |
-| `render` | `render() -> str` | Comments as `<!--text-->`; slots as `slot_val` or `{{slot_name}}` when empty; text nodes as `text`; elements as `<tag attrs>children</tag>` or `<tag attrs />` when self-closing |
+| `render` | `render() -> str` | Comments as `<!--text-->`; slots as `slot_val` or a brace-delimited placeholder when empty; text nodes as `text`; elements as `<tag attrs>children</tag>` or `<tag attrs />` when self-closing |
 | `display` | handle `display() -> str` | Returns `render()` |
 
 ### `to_htmx()` attribute rules
